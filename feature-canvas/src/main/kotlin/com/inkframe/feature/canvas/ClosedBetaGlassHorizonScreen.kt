@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,7 +71,10 @@ import java.io.ByteArrayInputStream
 import com.inkframe.core.model.RenderedFrameNavigation
 import com.inkframe.core.model.ScrubTarget
 import com.inkframe.core.model.RgbaColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -85,6 +89,7 @@ import kotlin.math.sin
 @Composable
 fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     val context = LocalContext.current
+    val importScope = rememberCoroutineScope()
     val themePreferences = remember(context) {
         context.getSharedPreferences("glass-horizon-world", android.content.Context.MODE_PRIVATE)
     }
@@ -184,36 +189,51 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     }
 
     fun openWebArchive(view: CanvasView, bytes: ByteArray) {
-        val imported = runCatching {
-            val gallery = WebArchiveCodec.decode(
-                bytes.toString(Charsets.UTF_8),
-                LayerIdGenerator(),
-                AndroidPngImageIO(),
-            )
-            WebArchiveImporter.importActive(gallery)
-        }.getOrElse { error ->
-            state.statusMessage = "OPEN FAILED · ${error.message ?: "UNKNOWN ERROR"}"
-            return
-        }
-        val packaged = runCatching { packageImportedArchive(imported) }.getOrElse { error ->
-            state.statusMessage = "OPEN FAILED · ${error.message ?: "UNKNOWN ERROR"}"
-            return
-        }
         state.setBusy(true)
         state.statusMessage = "OPENING ARCHIVE…"
-        view.loadProjectFrom(ByteArrayInputStream(packaged)) { result ->
-            view.post {
-                state.setBusy(false)
-                result.fold(
-                    onSuccess = { loaded ->
-                        state.replaceProject(loaded)
-                        state.bindFrameActiveLayers(imported.activeLayerIds)
-                        view.requestRender()
-                        state.statusMessage = imported.statusLine()
-                    },
-                    onFailure = { state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
-                )
+        importScope.launch {
+            val prepared = withContext(Dispatchers.Default) {
+                runCatching {
+                    val active = WebArchiveCodec.decodeActiveProject(
+                        bytes.toString(Charsets.UTF_8),
+                        LayerIdGenerator(),
+                        AndroidPngImageIO(),
+                    )
+                    val imported = WebArchiveImporter.import(active.project).let { result ->
+                        if (active.total <= 1) {
+                            result
+                        } else {
+                            result.copy(
+                                notes = result.notes +
+                                    "Opened project ${active.index + 1} of ${active.total}; other gallery projects were left unread",
+                            )
+                        }
+                    }
+                    imported to packageImportedArchive(imported)
+                }
             }
+            prepared.fold(
+                onSuccess = { (imported, packaged) ->
+                    view.loadProjectFrom(ByteArrayInputStream(packaged)) { result ->
+                        view.post {
+                            state.setBusy(false)
+                            result.fold(
+                                onSuccess = { loaded ->
+                                    state.replaceProject(loaded)
+                                    state.bindFrameActiveLayers(imported.activeLayerIds)
+                                    view.requestRender()
+                                    state.statusMessage = imported.statusLine()
+                                },
+                                onFailure = { state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
+                            )
+                        }
+                    }
+                },
+                onFailure = { error ->
+                    state.setBusy(false)
+                    state.statusMessage = "OPEN FAILED · ${error.message ?: "UNKNOWN ERROR"}"
+                },
+            )
         }
     }
 

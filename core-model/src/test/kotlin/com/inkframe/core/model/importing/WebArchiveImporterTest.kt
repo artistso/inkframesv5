@@ -7,6 +7,8 @@ import com.inkframe.core.model.Scene
 import com.inkframe.core.model.web.Frame
 import com.inkframe.core.model.web.Gallery
 import com.inkframe.core.model.web.LayerIdGenerator
+import com.inkframe.core.model.web.ImageIoPngImageIO
+import com.inkframe.core.model.web.PngImageIO
 import com.inkframe.core.model.web.WebArchiveCodec
 import com.inkframe.core.model.web.BlendMode as WebBlendMode
 import com.inkframe.core.model.web.Layer as WebLayer
@@ -76,6 +78,48 @@ class WebArchiveImporterTest {
         assertNull(tone.celAt(1))
         assertEquals(tone.id, imported.activeLayerIds[1])
         assertEquals(2, scene.holdAt(1))
+    }
+
+    @Test
+    fun replacementTrackStaysUnderTheLayerThatContinues() {
+        val red = IntArray(4) { 0xFFFF0000.toInt() }
+        val blue = IntArray(4) { 0xFF0000FF.toInt() }
+        val green = IntArray(4) { 0xFF00FF00.toInt() }
+        val source = WebProject(
+            name = "Order",
+            w = 2,
+            h = 2,
+            frames = listOf(
+                Frame(listOf(WebLayer(1, "Bottom", pixels = red), WebLayer(2, "Top", pixels = blue))),
+                Frame(listOf(WebLayer(3, "Replacement", pixels = green), WebLayer(4, "Top", pixels = blue))),
+                Frame(listOf(WebLayer(5, "Replacement", pixels = green), WebLayer(6, "Top", pixels = blue))),
+            ),
+            holds = listOf(1, 1, 1),
+        )
+        val layers = WebArchiveImporter.import(source).project.scenes.single().layers
+        assertEquals(listOf("Bottom", "Replacement", "Top"), layers.map { it.name })
+        val replacement = layers.single { it.name == "Replacement" }
+        assertNotNull(replacement.cels[1])
+        assertNotNull(replacement.cels[2])
+        assertNull(replacement.celAt(0))
+    }
+
+    @Test
+    fun decodeActiveProjectSkipsSiblingRasters() {
+        var decoded = 0
+        val counting = object : PngImageIO {
+            private val delegate = ImageIoPngImageIO()
+            override fun decode(bytes: ByteArray): Pair<IntArray, Pair<Int, Int>>? {
+                decoded += 1
+                return delegate.decode(bytes)
+            }
+            override fun encode(pixels: IntArray, w: Int, h: Int): ByteArray = delegate.encode(pixels, w, h)
+        }
+        val active = WebArchiveCodec.decodeActiveProject(fixture("archive-gallery3.inkframe"), LayerIdGenerator(), counting)
+        assertEquals("Neon loop", active.project.name)
+        assertEquals(2, active.index)
+        assertEquals(3, active.total)
+        assertEquals(1, decoded)
     }
 
     @Test

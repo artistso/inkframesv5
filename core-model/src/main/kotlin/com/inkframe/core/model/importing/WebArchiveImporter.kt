@@ -59,29 +59,41 @@ object WebArchiveImporter {
             notes += "Canvas shape ${source.canvasShape.key} is recorded; the native stage stays rectangular"
         }
 
-        val tracks = mutableListOf<Track>()
+        val order = mutableListOf<Track>()
+        val occupants = mutableListOf<Track?>()
         val activeLayerIds = ArrayList<String>(source.frames.size)
         val rasters = LinkedHashMap<Long, IntArray>()
         var nextSurface = 1L
 
         source.frames.forEachIndexed { frameIndex, frame ->
-            val chosen = ArrayList<Track?>(frame.layers.size)
+            val chosen = ArrayList<Track>(frame.layers.size)
             frame.layers.forEachIndexed { slot, webLayer ->
-                val signature = signature(webLayer)
-                val previous = tracks.getOrNull(slot)
+                val layerSignature = signature(webLayer)
+                val occupant = occupants.getOrNull(slot)
                 val track = if (
-                    previous != null &&
-                    previous.signature == signature &&
-                    previous.lastFrame == frameIndex - 1
+                    occupant != null &&
+                    occupant.signature == layerSignature &&
+                    occupant.lastFrame == frameIndex - 1
                 ) {
-                    previous
+                    occupant
                 } else {
-                    Track(
-                        id = "import-${tracks.size + 1}",
-                        name = webLayer.name.ifBlank { "Layer ${tracks.size + 1}" },
-                        signature = signature,
-                    ).also { tracks += it }
+                    val created = Track(
+                        id = "import-${order.size + 1}",
+                        name = webLayer.name.ifBlank { "Layer ${order.size + 1}" },
+                        signature = layerSignature,
+                    )
+                    val after = when {
+                        occupant != null -> order.indexOf(occupant)
+                        else -> (slot - 1 downTo 0)
+                            .firstNotNullOfOrNull { occupants.getOrNull(it) }
+                            ?.let { order.indexOf(it) }
+                            ?: -1
+                    }
+                    order.add((after + 1).coerceIn(0, order.size), created)
+                    created
                 }
+                while (occupants.size <= slot) occupants.add(null)
+                occupants[slot] = track
                 track.lastFrame = frameIndex
                 val pixels = webLayer.pixels
                 if (pixels != null && pixels.size == width * height && pixels.any { it != 0 }) {
@@ -92,7 +104,7 @@ object WebArchiveImporter {
                 chosen += track
             }
             val activeSlot = frame.active.coerceIn(0, (frame.layers.size - 1).coerceAtLeast(0))
-            activeLayerIds += chosen.getOrNull(activeSlot)?.id ?: tracks.firstOrNull()?.id ?: "import-1"
+            activeLayerIds += chosen.getOrNull(activeSlot)?.id ?: order.firstOrNull()?.id ?: "import-1"
         }
 
         val background = source.background
@@ -112,7 +124,7 @@ object WebArchiveImporter {
 
         val layers = ArrayList<Layer>()
         if (backgroundLayer != null) layers += backgroundLayer
-        for (track in tracks) {
+        for (track in order) {
             layers += Layer(
                 id = track.id,
                 name = track.name,
