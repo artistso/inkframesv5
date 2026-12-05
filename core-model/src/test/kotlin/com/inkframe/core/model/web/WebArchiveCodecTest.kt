@@ -534,14 +534,16 @@ class WebArchiveCodecTest {
     ): String {
         val parts = mutableListOf<String>()
         if (name != null) parts += """"name":"$name""""
-        if (w != null) parts += """"w":$w""""
-        if (h != null) parts += """"h":$h""""
-        if (cur != null) parts += """"cur":$cur""""
-        if (fps != null) parts += """"fps":$fps""""
+        // Numeric and already-encoded fragments must not keep a trailing quote.
+        // A raw string that ends in four quotes puts one of them into the value.
+        if (w != null) parts += """"w":$w"""
+        if (h != null) parts += """"h":$h"""
+        if (cur != null) parts += """"cur":$cur"""
+        if (fps != null) parts += """"fps":$fps"""
         if (paper != null) parts += """"paper":"$paper""""
-        if (holds != null) parts += """"holds":$holds""""
-        parts += """"frames":$frames""""
-        if (background != null) parts += """"background":$background""""
+        if (holds != null) parts += """"holds":$holds"""
+        parts += """"frames":$frames"""
+        if (background != null) parts += """"background":$background"""
         return parts.joinToString(",", "{", "}")
     }
 

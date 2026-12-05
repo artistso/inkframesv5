@@ -7,7 +7,14 @@ plugins {
     alias(libs.plugins.kotlin.jvm)
 }
 
-// Target JVM 17 bytecode to match the Android modules (and the CI JDK).
+// Target JVM 17 bytecode to match the Android modules and the CI JDK.
+// Pin the Java task as well so a newer local JDK does not leave compileJava on 21
+// while compileKotlin stays on 17.
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     kotlinOptions.jvmTarget = "17"
 }
@@ -18,16 +25,11 @@ dependencies {
     testImplementation(libs.junit)
 }
 
-// The default test task is the blocking native-product model gate. Historical browser
-// archive/session fixtures remain valuable migration evidence, but they are isolated from
-// Android release authority and run through legacyWebTest while issue #167 is repaired.
-tasks.named<Test>("test") {
-    exclude("com/inkframe/core/model/web/**")
-}
-
+// Historical browser archive and session fixtures are part of the model suite again.
+// `legacyWebTest` remains a focused alias for the compatibility workflow.
 tasks.register<Test>("legacyWebTest") {
     group = "verification"
-    description = "Runs archived browser/WebView-era archive and session compatibility fixtures."
+    description = "Runs archived browser-era archive and session compatibility fixtures."
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     include("com/inkframe/core/model/web/**")

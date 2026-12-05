@@ -15,39 +15,21 @@
         "visible": false,
         "opacity": 0.7,
         "blend": "screen",
-        "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAJUlEQVR42mP8z8Dwn4EIWESZ4v9PDEiyEVXdhCb9/8DIEJIAAE30Av9/tbvuAAAAAElFTkSuQmCC"
+        "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4XmP4z/C/geE/EJMPADxUBP294Oz8AAAAAElFTkSuQmCC"
       },
       "holds": [1, 1],
       "frames": [
         {
           "active": 0,
           "layers": [
-            {
-              "name": "Layer 1",
-              "visible": true,
-              "opacity": 1,
-              "blend": "source-over",
-              "blob": null
-            }
+            {"name": "Layer 1", "visible": true, "opacity": 1, "blend": "source-over", "blob": null}
           ]
         },
         {
           "active": 1,
           "layers": [
-            {
-              "name": "Ink",
-              "visible": true,
-              "opacity": 1,
-              "blend": "overlay",
-              "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAHklEQVR42mP8z8DwnwEKmBia/yPBEIaGkGkAAB6mAv8JeSY6AAAAAElFTkSuQmCC"
-            },
-            {
-              "name": "Tone",
-              "visible": true,
-              "opacity": 0.25,
-              "blend": "difference",
-              "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAIElEQVR42mP8z8DwnwEKmP5j+M8AVQwMDKg6mBgAAA10BP9oLGi0AAAAAElFTkSuQmCC"
-            }
+            {"name": "Ink", "visible": true, "opacity": 1, "blend": "overlay", "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4XmP4z8DwHxkzkC4AADxAH+HTd0lvAAAAAElFTkSuQmCC"},
+            {"name": "Tone", "visible": true, "opacity": 0.25, "blend": "difference", "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEUlEQVR4XmNgYPj/HxWTLAAAHGAf4UOz0ooAAAAASUVORK5CYII="}
           ]
         }
       ]

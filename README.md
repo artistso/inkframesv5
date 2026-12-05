@@ -38,13 +38,32 @@ The native project and automated Android build are active. A green compile or QA
 
 These are active development areas; automated tests do not imply every interaction has passed physical-device acceptance. See [`docs/NATIVE_STATUS.md`](docs/NATIVE_STATUS.md) for the current implementation boundary and known parity gaps.
 
+## What the native studio does
+
+The artist-facing screen is the Glass Horizon workspace:
+
+- rose/plum and blue atmosphere, centered paper, perimeter frame board, and bottom scrub rail;
+- default blank document 1024×768 at 12 fps after the untouched legacy placeholder is migrated;
+- stylus and finger drawing, physical eraser routing, undo/redo, fit, and 1:1 zoom;
+- frame seek, insert, duplicate, copy, cut, paste, and delete, with each timeline change redrawing the OpenGL canvas;
+- all-rings and current-ring frame boards, drag scrubbing, and per-frame holds from 1 through 8;
+- layers, onion skin, Brush Lab, project new/open/save, and GIF, MP4, and PNG-sequence export;
+- crash-safe local recovery and an offline studio report copied to the clipboard.
+
+Physical Galaxy Tab S10+ and S Pen acceptance is still required before any public release. Automated tests do not replace that pass.
+
 ## Development
 
-Requirements: JDK 17, Android SDK API 36, and Android Build Tools 35.0.0.
+Requirements: JDK 17 (CI) or JDK 21, Android SDK API 36, and Android Build Tools 35.0.0. Point Gradle at the SDK with `ANDROID_HOME` or a gitignored `local.properties` `sdk.dir`. Module bytecode stays on JVM 17.
 
 ```bash
-# JVM/unit tests
+chmod +x ./gradlew ./inkframe-cli
+
+# Unit tests, including historical .inkframe archive fixtures
 ./gradlew test --stacktrace --console=plain
+
+# The same archive/session fixtures on their own
+./gradlew :core-model:legacyWebTest --stacktrace --console=plain
 
 # Release Kotlin compile and tests
 ./gradlew :app:compileReleaseKotlin test --stacktrace --console=plain

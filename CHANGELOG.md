@@ -6,6 +6,13 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Native Android — timeline redraws and studio commands
+- Frame seek and frame insert on the Glass Horizon boards now request one OpenGL redraw per action, including the perimeter board and the scrub rail.
+- The closed-beta command cluster uses TIMING holds (1–8), ALL RINGS / THIS RING, and drag scrubbing. Scrub hits follow the slots on screen, including the blank tail, so a marker selects the frame it shows.
+- Layer opacity steps through 100/75/50/25, the size control restores the current brush preset, and REPORT copies an offline studio summary to the clipboard.
+- Restored the historical `.inkframe` archive and session fixtures so the compatibility tests decode real PNG pixels again, and fixed the archive test helper that was emitting stray JSON quotes.
+- JVM modules pin Java bytecode to 17 so the project compiles on JDK 21 as well as the CI JDK 17.
+
 ### Native Android — physical S Pen eraser
 - Routed Android `TOOL_TYPE_ERASER` contacts through the native eraser brush without changing the artist's selected brush.
 - Added explicit eraser contact/commit QA status and unit tests for stylus-tip, eraser, and finger tool selection.

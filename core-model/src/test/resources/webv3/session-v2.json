@@ -15,17 +15,8 @@
         {
           "active": 1,
           "layers": [
-            {
-              "name": "Sketch",
-              "visible": false,
-              "opacity": 0.5,
-              "blend": "multiply",
-              "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAHklEQVR42mP8z8DwnwEKmBia/yPBEIaGkGkAAB6mAv8JeSY6AAAAAElFTkSuQmCC"
-            },
-            {
-              "name": "Ink",
-              "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAIElEQVR42mP8z8DwnwEKmP5j+M8AVQwMDKg6mBgAAA10BP9oLGi0AAAAAElFTkSuQmCC"
-            }
+            {"name": "Sketch", "visible": false, "opacity": 0.5, "blend": "multiply", "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4XmP4z8DwHxkzkC4AADxAH+HTd0lvAAAAAElFTkSuQmCC"},
+            {"name": "Ink", "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEUlEQVR4XmNgYPj/HxWTLAAAHGAf4UOz0ooAAAAASUVORK5CYII="}
           ]
         }
       ]
@@ -42,11 +33,7 @@
         {
           "active": 0,
           "layers": [
-            {
-              "name": "Only",
-              "blend": "screen",
-              "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAH0lEQVR42mNk+M8ABUwMTAxMDKg2EwMTEzMUMzEAAGvdBf/TqAPmAAAAAElFTkSuQmCC"
-            }
+            {"name": "Only", "blend": "screen", "blob": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAADklEQVR4XmNg+I8EkTkAlYQL9bwc5sUAAAAASUVORK5CYII="}
           ]
         }
       ]
