@@ -18,13 +18,22 @@ class GlassCommandPolicyTest {
     }
 
     @Test
-    fun scrubIndexStaysInsideExistingFrames() {
-        assertEquals(0, GlassCommandPolicy.scrubIndex(-1f, 8))
-        assertEquals(0, GlassCommandPolicy.scrubIndex(0f, 8))
-        assertEquals(4, GlassCommandPolicy.scrubIndex(0.5f, 8))
-        assertEquals(7, GlassCommandPolicy.scrubIndex(0.999f, 8))
-        assertEquals(7, GlassCommandPolicy.scrubIndex(4f, 8))
-        assertEquals(0, GlassCommandPolicy.scrubIndex(0.5f, 0))
+    fun scrubHitFollowsDisplayedSlotsInsteadOfStretchingFrames() {
+        // 36 equal slots, 24 real frames: the marker for frame 24 stays frame 24.
+        assertEquals(ScrubHit(ScrubTarget.FRAME, 0), GlassCommandPolicy.scrubHit(5f, 360f, 36, 0f, 24))
+        assertEquals(ScrubHit(ScrubTarget.FRAME, 23), GlassCommandPolicy.scrubHit(235f, 360f, 36, 0f, 24))
+        assertEquals(ScrubHit(ScrubTarget.INSERT, 24), GlassCommandPolicy.scrubHit(245f, 360f, 36, 0f, 24))
+        assertEquals(ScrubHit(ScrubTarget.NONE, 35), GlassCommandPolicy.scrubHit(355f, 360f, 36, 0f, 24))
+        assertEquals(ScrubHit(ScrubTarget.NONE, 0), GlassCommandPolicy.scrubHit(10f, 100f, 8, 0f, 0))
+    }
+
+    @Test
+    fun scrubHitAccountsForTheGapBetweenMarkers() {
+        // Four slots in 100px with 4px gaps: slot width 22, stride 26.
+        assertEquals(ScrubHit(ScrubTarget.FRAME, 0), GlassCommandPolicy.scrubHit(10f, 100f, 4, 4f, 2))
+        assertEquals(ScrubHit(ScrubTarget.FRAME, 1), GlassCommandPolicy.scrubHit(30f, 100f, 4, 4f, 2))
+        assertEquals(ScrubHit(ScrubTarget.INSERT, 2), GlassCommandPolicy.scrubHit(58f, 100f, 4, 4f, 2))
+        assertEquals(ScrubHit(ScrubTarget.NONE, 3), GlassCommandPolicy.scrubHit(90f, 100f, 4, 4f, 2))
     }
 
     @Test

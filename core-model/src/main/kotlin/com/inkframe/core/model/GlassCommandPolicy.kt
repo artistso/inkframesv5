@@ -22,11 +22,35 @@ object GlassCommandPolicy {
     fun opacityLabel(opacity: Float): String =
         "OP ${(opacity.coerceIn(0f, 1f) * 100f).roundToInt()}"
 
-    /** Maps a horizontal fraction of the scrub rail onto an existing frame index. */
-    fun scrubIndex(fraction: Float, frameCount: Int): Int {
-        if (frameCount <= 0) return 0
-        val clamped = fraction.coerceIn(0f, 0.999999f)
-        return (clamped * frameCount).toInt().coerceIn(0, frameCount - 1)
+    /**
+     * Maps a pointer on the scrub rail onto the slot under that x position.
+     *
+     * The rail can show more slots than frames (the all-rings board keeps a blank tail).
+     * Hits follow those displayed slots, including the gap between them. A slot below
+     * [frameCount] selects that frame, the next slot inserts a frame, and the blank tail
+     * does not seek.
+     */
+    fun scrubHit(
+        xPx: Float,
+        widthPx: Float,
+        slotCount: Int,
+        gapPx: Float,
+        frameCount: Int,
+    ): ScrubHit {
+        if (slotCount <= 0 || widthPx <= 0f || frameCount <= 0) {
+            return ScrubHit(ScrubTarget.NONE, 0)
+        }
+        val gap = gapPx.coerceAtLeast(0f)
+        val gaps = gap * (slotCount - 1).coerceAtLeast(0)
+        val slotWidth = ((widthPx - gaps) / slotCount).coerceAtLeast(1f)
+        val stride = slotWidth + gap
+        val x = xPx.coerceIn(0f, (widthPx - 0.001f).coerceAtLeast(0f))
+        val slot = (x / stride).toInt().coerceIn(0, slotCount - 1)
+        return when {
+            slot < frameCount -> ScrubHit(ScrubTarget.FRAME, slot)
+            slot == frameCount -> ScrubHit(ScrubTarget.INSERT, frameCount)
+            else -> ScrubHit(ScrubTarget.NONE, slot)
+        }
     }
 
     /**
@@ -82,6 +106,14 @@ object GlassCommandPolicy {
  * [GLSurfaceView] in `RENDERMODE_WHEN_DIRTY` does not repaint when Compose state
  * changes on its own. Frame seek and frame insert must both go through this gate.
  */
+enum class ScrubTarget {
+    FRAME,
+    INSERT,
+    NONE,
+}
+
+data class ScrubHit(val target: ScrubTarget, val index: Int)
+
 class RenderedFrameNavigation(
     private val selectFrame: (Int) -> Unit,
     private val insertFrame: () -> Unit,

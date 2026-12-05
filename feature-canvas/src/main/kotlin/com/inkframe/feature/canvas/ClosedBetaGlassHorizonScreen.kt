@@ -62,6 +62,7 @@ import com.inkframe.core.model.GlassCommandPolicy
 import com.inkframe.core.model.InkFrameDefaults
 import com.inkframe.core.model.MediaTypes
 import com.inkframe.core.model.RenderedFrameNavigation
+import com.inkframe.core.model.ScrubTarget
 import com.inkframe.core.model.RgbaColor
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -678,6 +679,8 @@ private enum class BetaNode(val label: String, val glyph: String) {
     REPORT("REPORT", "▣"),
 }
 
+private val ScrubSlotGap = 4.dp
+
 private enum class Fan { RIGHT, LEFT, UP, UP_LEFT, UP_RIGHT, LEFT_UP, LEFT_DOWN, RIGHT_DOWN }
 
 private data class BetaAction(
@@ -977,20 +980,29 @@ private fun ClosedBetaScrubRail(
             .background(Color(0x6614000E))
             .border(1.dp, palette.stroke.copy(alpha = .52f), RoundedCornerShape(999.dp))
             .padding(horizontal = 10.dp)
-            .pointerInput(frameCount, scrubEnabled) {
-                if (!scrubEnabled || frameCount <= 0) return@pointerInput
+            .pointerInput(frameCount, slotCount, scrubEnabled) {
+                if (!scrubEnabled || frameCount <= 0 || slotCount <= 0) return@pointerInput
                 val trackWidth = size.width.toFloat().coerceAtLeast(1f)
+                val gapPx = ScrubSlotGap.toPx()
+                fun seek(x: Float) {
+                    val hit = GlassCommandPolicy.scrubHit(x, trackWidth, slotCount, gapPx, frameCount)
+                    when (hit.target) {
+                        ScrubTarget.FRAME -> onFrame(hit.index)
+                        ScrubTarget.INSERT -> onAddFrame()
+                        ScrubTarget.NONE -> Unit
+                    }
+                }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    onFrame(GlassCommandPolicy.scrubIndex(down.position.x / trackWidth, frameCount))
+                    seek(down.position.x)
                     drag(down.id) { change ->
-                        onFrame(GlassCommandPolicy.scrubIndex(change.position.x / trackWidth, frameCount))
+                        seek(change.position.x)
                         change.consume()
                     }
                 }
             },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(ScrubSlotGap),
     ) {
         repeat(slotCount) { index ->
             val existing = index < frameCount
