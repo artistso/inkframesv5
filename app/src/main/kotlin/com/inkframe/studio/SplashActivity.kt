@@ -7,12 +7,13 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 /**
- * Native Glass Horizon handoff shown before the WebView studio starts.
+ * Native Glass Horizon handoff shown before the studio starts.
  *
  * The supplied portrait artwork is rendered with CENTER_CROP because InkFrame is
  * landscape-first. Its focal nib and orbital arc remain centered on phones and
@@ -47,6 +48,14 @@ class SplashActivity : ComponentActivity() {
         }
 
         setContentView(root)
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    finishAffinity()
+                }
+            },
+        )
         hideSystemBars()
 
         root.animate()
@@ -60,11 +69,6 @@ class SplashActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) hideSystemBars()
-    }
-
-    @Deprecated("Deprecated in Android API 33; retained for the minimum SDK surface.")
-    override fun onBackPressed() {
-        finishAffinity()
     }
 
     private fun launchStudio(root: View) {

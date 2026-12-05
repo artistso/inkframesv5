@@ -56,11 +56,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.inkframe.core.model.BlendMode
 import com.inkframe.core.model.DefaultBrushes
 import com.inkframe.core.model.ExportPlanner
 import com.inkframe.core.model.GlassCommandPolicy
 import com.inkframe.core.model.InkFrameDefaults
 import com.inkframe.core.model.MediaTypes
+import com.inkframe.core.model.importing.ArchiveSniffer
+import com.inkframe.core.model.importing.WebArchiveImporter
+import com.inkframe.core.model.web.LayerIdGenerator
+import com.inkframe.core.model.web.WebArchiveCodec
+import java.io.ByteArrayInputStream
 import com.inkframe.core.model.RenderedFrameNavigation
 import com.inkframe.core.model.ScrubTarget
 import com.inkframe.core.model.RgbaColor
@@ -158,6 +164,59 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 
+    fun openNativeArchive(view: CanvasView, bytes: ByteArray, frameActiveLayers: List<String>?) {
+        state.setBusy(true)
+        state.statusMessage = "OPENING ARCHIVE…"
+        view.loadProjectFrom(ByteArrayInputStream(bytes)) { result ->
+            view.post {
+                state.setBusy(false)
+                result.fold(
+                    onSuccess = { loaded ->
+                        state.replaceProject(loaded)
+                        if (frameActiveLayers != null) state.bindFrameActiveLayers(frameActiveLayers)
+                        view.requestRender()
+                        state.statusMessage = "OPENED ${loaded.name.uppercase()}"
+                    },
+                    onFailure = { state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
+                )
+            }
+        }
+    }
+
+    fun openWebArchive(view: CanvasView, bytes: ByteArray) {
+        val imported = runCatching {
+            val gallery = WebArchiveCodec.decode(
+                bytes.toString(Charsets.UTF_8),
+                LayerIdGenerator(),
+                AndroidPngImageIO(),
+            )
+            WebArchiveImporter.importActive(gallery)
+        }.getOrElse { error ->
+            state.statusMessage = "OPEN FAILED · ${error.message ?: "UNKNOWN ERROR"}"
+            return
+        }
+        val packaged = runCatching { packageImportedArchive(imported) }.getOrElse { error ->
+            state.statusMessage = "OPEN FAILED · ${error.message ?: "UNKNOWN ERROR"}"
+            return
+        }
+        state.setBusy(true)
+        state.statusMessage = "OPENING ARCHIVE…"
+        view.loadProjectFrom(ByteArrayInputStream(packaged)) { result ->
+            view.post {
+                state.setBusy(false)
+                result.fold(
+                    onSuccess = { loaded ->
+                        state.replaceProject(loaded)
+                        state.bindFrameActiveLayers(imported.activeLayerIds)
+                        view.requestRender()
+                        state.statusMessage = imported.statusLine()
+                    },
+                    onFailure = { state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
+                )
+            }
+        }
+    }
+
     val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val view = canvasView
         when {
@@ -168,20 +227,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 if (input == null) {
                     state.statusMessage = "COULD NOT OPEN ARCHIVE"
                 } else {
-                    state.setBusy(true)
-                    state.statusMessage = "OPENING ARCHIVE…"
-                    view.loadProjectFrom(input) { result ->
-                        view.post {
-                            state.setBusy(false)
-                            result.fold(
-                                onSuccess = { loaded ->
-                                    state.replaceProject(loaded)
-                                    view.requestRender()
-                                    state.statusMessage = "OPENED ${loaded.name.uppercase()}"
-                                },
-                                onFailure = { state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
-                            )
-                        }
+                    val bytes = runCatching { input.use { ArchiveSniffer.readBounded(it) } }.getOrElse { error ->
+                        state.statusMessage = "OPEN FAILED · ${error.message ?: "UNKNOWN ERROR"}"
+                        return@rememberLauncherForActivityResult
+                    }
+                    when (ArchiveSniffer.sniff(bytes)) {
+                        ArchiveSniffer.Kind.WEB_JSON -> openWebArchive(view, bytes)
+                        ArchiveSniffer.Kind.NATIVE_ZIP -> openNativeArchive(view, bytes, frameActiveLayers = null)
+                        ArchiveSniffer.Kind.UNKNOWN -> state.statusMessage = "UNRECOGNIZED ARCHIVE"
                     }
                 }
             }
@@ -328,15 +381,22 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         )
 
         val documentAspect = state.project.canvas.aspectRatio
-        val canvasWidthLimit = maxWidth * 0.64f
-        val canvasHeightLimit = maxHeight * 0.74f
+        val canvasWidthLimit = maxWidth * 0.62f
+        // Leave the title and both command rows above the glass. The GL surface is
+        // ordered above Compose, so controls must sit outside the frame, not over it.
+        val canvasHeightLimit = maxHeight * 0.60f
         val canvasWidth = minOf(canvasWidthLimit, canvasHeightLimit * documentAspect)
         val canvasHeight = canvasWidth / documentAspect
         val frameWidth = canvasWidth + 28.dp
         val frameHeight = canvasHeight + 28.dp
-        val stageTop = (maxHeight - frameHeight) / 2 + 6.dp
+        val stageTop = maxOf((maxHeight - frameHeight) / 2 + 24.dp, 168.dp)
         val frameLeft = (maxWidth - frameWidth) / 2
         val frameTop = stageTop
+
+        ClosedBetaTitle(
+            palette = palette,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
 
         ClosedBetaTopCluster(
             palette = palette,
@@ -357,7 +417,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             onToggleTiming = { timingOpen = !timingOpen },
             onAdjustHold = { delta -> state.adjustCurrentHold(delta) },
             onSetHold = state::setCurrentHold,
-            modifier = Modifier.align(Alignment.TopCenter).offset(y = 12.dp),
+            modifier = Modifier.align(Alignment.TopCenter).offset(y = 78.dp),
         )
 
         ClosedBetaStage(
@@ -555,6 +615,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     canvasView?.requestRender()
                 },
                 BetaAction("VISIBLE", selected = state.activeLayer.visible) { state.toggleLayerVisible(state.activeLayerId); canvasView?.requestRender() },
+                BetaAction("BLEND") {
+                    val modes = BlendMode.entries
+                    val next = modes[(modes.indexOf(state.activeLayer.blendMode) + 1) % modes.size]
+                    state.setLayerBlendMode(state.activeLayerId, next)
+                    canvasView?.requestRender()
+                    state.statusMessage = "BLEND · ${next.displayName.uppercase()}"
+                },
                 BetaAction("DELETE") { state.deleteLayer(state.activeLayerId); canvasView?.requestRender() },
             ),
             fan = Fan.UP,
@@ -692,6 +759,34 @@ private data class BetaAction(
 )
 
 private fun BetaNode?.toggle(node: BetaNode): BetaNode? = if (this == node) null else node
+
+@Composable
+private fun ClosedBetaTitle(palette: BetaPalette, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier.padding(top = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        androidx.compose.material3.Text(
+            text = "INKFRAME",
+            style = TextStyle(
+                brush = UiBrush.verticalGradient(listOf(Color.White, palette.rose, palette.accent)),
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 20.sp,
+                letterSpacing = 4.4.sp,
+                shadow = Shadow(Color(0xF02A001A), Offset(0f, 2.5f), blurRadius = 14f),
+            ),
+        )
+        androidx.compose.material3.Text(
+            text = "THE GLASS HORIZON",
+            color = palette.dim,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 2.8.sp,
+            style = TextStyle(shadow = Shadow(Color(0xF02A001A), Offset(0f, 1.5f), blurRadius = 9f)),
+        )
+    }
+}
 
 @Composable
 private fun ClosedBetaTopCluster(

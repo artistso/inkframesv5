@@ -63,9 +63,15 @@ data class Layer(
     val locked: Boolean = false,
     val blendMode: BlendMode = BlendMode.NORMAL,
     /**
+     * When true, a frame without its own cel keeps showing the latest earlier cel.
+     * Frame-local imports set this false so a blank frame does not reveal another
+     * frame's artwork.
+     */
+    val holdPrevious: Boolean = true,
+    /**
      * Sparse map of timeline frame index -> Cel (a drawn image held by the engine).
-     * Frames without an entry "hold" the most recent earlier cel (classic exposure sheet
-     * behaviour). An empty map means the layer is blank across the whole timeline.
+     * Frames without an entry "hold" the most recent earlier cel when [holdPrevious]
+     * is true. An empty map means the layer is blank across the whole timeline.
      */
     val cels: Map<Int, Cel> = emptyMap(),
 ) {
@@ -76,6 +82,7 @@ data class Layer(
     /** Resolves which cel is exposed at [frame], honouring sparse cel holds. */
     fun celAt(frame: Int): Cel? {
         cels[frame]?.let { return it }
+        if (!holdPrevious) return null
         var best: Cel? = null
         var bestKey = Int.MIN_VALUE
         for ((k, v) in cels) {
