@@ -1,5 +1,7 @@
 package com.inkframe.feature.canvas
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -7,6 +9,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,6 +42,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush as UiBrush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
@@ -52,8 +58,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.inkframe.core.model.DefaultBrushes
 import com.inkframe.core.model.ExportPlanner
+import com.inkframe.core.model.GlassCommandPolicy
 import com.inkframe.core.model.InkFrameDefaults
 import com.inkframe.core.model.MediaTypes
+import com.inkframe.core.model.RenderedFrameNavigation
 import com.inkframe.core.model.RgbaColor
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -78,6 +86,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     }
     var canvasView by remember { mutableStateOf<CanvasView?>(null) }
     var openNode by rememberSaveable { mutableStateOf<BetaNode?>(BetaNode.TOOLS) }
+    var showAllRings by rememberSaveable { mutableStateOf(true) }
+    var scrubEnabled by rememberSaveable { mutableStateOf(true) }
+    var timingOpen by rememberSaveable { mutableStateOf(false) }
     var theme by rememberSaveable {
         mutableStateOf(BetaTheme.entries.firstOrNull { it.name == storedTheme } ?: BetaTheme.PLUM)
     }
@@ -258,14 +269,40 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         exportLauncher.launch(MediaTypes.suggestedFileName(state.project.name, kind))
     }
 
-    fun requestFrame(frame: Int) {
-        state.setFrame(frame)
+    val navigate = RenderedFrameNavigation(
+        selectFrame = state::setFrame,
+        insertFrame = state::insertFrame,
+        requestRender = { canvasView?.requestRender() },
+    )
+
+    fun togglePlayback() {
+        state.togglePlay()
         canvasView?.requestRender()
     }
 
-    LaunchedEffect(state.isPlaying) {
+    fun copyOfflineReport() {
+        val report = GlassCommandPolicy.offlineReport(
+            projectName = state.project.name,
+            widthPx = state.project.canvas.widthPx,
+            heightPx = state.project.canvas.heightPx,
+            fps = state.project.canvas.fps,
+            frameIndex = state.currentFrame,
+            frameCount = state.scene.frameCount,
+            hold = state.currentHold,
+            layerName = state.activeLayer.name,
+            layerCount = state.scene.layers.size,
+            brushName = state.brush.name,
+            brushSizePx = state.brush.sizePx.roundToInt(),
+        )
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("InkFrame report", report))
+        state.statusMessage = "REPORT COPIED"
+    }
+
+    LaunchedEffect(state.isPlaying, canvasView) {
         while (state.isPlaying) {
             delay(state.frameDurationMs)
+            if (!state.isPlaying) break
             state.advancePlayback()
             canvasView?.requestRender()
         }
@@ -303,8 +340,22 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         ClosedBetaTopCluster(
             palette = palette,
             state = state,
+            showAllRings = showAllRings,
+            scrubEnabled = scrubEnabled,
+            timingOpen = timingOpen,
             onFit = { canvasView?.fitToScreen() },
-            onTheme = { selectTheme(if (theme == BetaTheme.PLUM) BetaTheme.BLUE else BetaTheme.PLUM) },
+            onTogglePlayback = ::togglePlayback,
+            onToggleAllRings = {
+                showAllRings = !showAllRings
+                state.statusMessage = if (showAllRings) "ALL RINGS" else "THIS RING"
+            },
+            onToggleScrub = {
+                scrubEnabled = !scrubEnabled
+                state.statusMessage = if (scrubEnabled) "SCRUB ON" else "SCRUB OFF"
+            },
+            onToggleTiming = { timingOpen = !timingOpen },
+            onAdjustHold = { delta -> state.adjustCurrentHold(delta) },
+            onSetHold = state::setCurrentHold,
             modifier = Modifier.align(Alignment.TopCenter).offset(y = 12.dp),
         )
 
@@ -315,11 +366,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             canvasHeight = canvasHeight,
             frameWidth = frameWidth,
             frameHeight = frameHeight,
-            onFrame = ::requestFrame,
-            onAddFrame = {
-                state.insertFrame()
-                canvasView?.requestRender()
-            },
+            showAllRings = showAllRings,
+            onFrame = navigate::select,
+            onAddFrame = navigate::insert,
             onCanvasReady = { view ->
                 canvasView = view
                 recoveryController.attach(view)
@@ -331,11 +380,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         ClosedBetaScrubRail(
             state = state,
             palette = palette,
-            onFrame = ::requestFrame,
-            onAddFrame = {
-                state.insertFrame()
-                canvasView?.requestRender()
-            },
+            showAllRings = showAllRings,
+            scrubEnabled = scrubEnabled,
+            onFrame = navigate::select,
+            onAddFrame = navigate::insert,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .offset(y = (-18).dp)
@@ -371,8 +419,19 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             open = openNode == BetaNode.LINE,
             onToggle = { openNode = openNode.toggle(BetaNode.LINE) },
             actions = listOf(
-                BetaAction("OPACITY 100") { state.statusMessage = "OPACITY · 100" },
-                BetaAction("SIZE ${state.brush.sizePx.roundToInt()}") {},
+                BetaAction(GlassCommandPolicy.opacityLabel(state.activeLayer.opacity)) {
+                    val next = GlassCommandPolicy.nextOpacity(state.activeLayer.opacity)
+                    state.setLayerOpacity(state.activeLayerId, next)
+                    canvasView?.requestRender()
+                    state.statusMessage = "OPACITY · ${GlassCommandPolicy.opacityLabel(next).removePrefix("OP ")}"
+                },
+                BetaAction("SIZE ${state.brush.sizePx.roundToInt()}") {
+                    val preset = DefaultBrushes.all.firstOrNull { it.id == state.brush.id }
+                    if (preset != null) {
+                        state.updateBrush { it.copy(sizePx = preset.sizePx) }
+                        state.statusMessage = "SIZE · ${preset.sizePx.roundToInt()}"
+                    }
+                },
                 BetaAction("SIZE +") { state.updateBrush { it.copy(sizePx = (it.sizePx + 2f).coerceAtMost(240f)) } },
                 BetaAction("SIZE −") { state.updateBrush { it.copy(sizePx = (it.sizePx - 2f).coerceAtLeast(1f)) } },
                 BetaAction("ONION", selected = state.onionSkin.enabled) {
@@ -416,7 +475,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 },
                 BetaAction("FIT") { canvasView?.fitToScreen() },
                 BetaAction("100") { canvasView?.resetZoom() },
-                BetaAction("REPORT") { state.statusMessage = "REPORT READY" },
+                BetaAction("REPORT") { copyOfflineReport() },
             ),
             fan = Fan.LEFT,
             modifier = Modifier.align(Alignment.TopStart).offset(x = rightX, y = 196.dp),
@@ -469,8 +528,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             open = openNode == BetaNode.FRAMES,
             onToggle = { openNode = openNode.toggle(BetaNode.FRAMES) },
             actions = listOf(
-                BetaAction("PLAY", selected = state.isPlaying) { state.togglePlay() },
-                BetaAction("ADD") { state.insertFrame(); canvasView?.requestRender() },
+                BetaAction("PLAY", selected = state.isPlaying) { togglePlayback() },
+                BetaAction("ADD") { navigate.insert() },
                 BetaAction("DUP") { state.duplicateCelToNextFrame(); canvasView?.requestRender() },
                 BetaAction("CUT") { state.cutCel(); canvasView?.requestRender() },
                 BetaAction("COPY") { state.copyCel() },
@@ -519,6 +578,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             open = openNode == BetaNode.REPORT,
             onToggle = { openNode = openNode.toggle(BetaNode.REPORT) },
             actions = listOf(
+                BetaAction("COPY") { copyOfflineReport() },
                 BetaAction("STATE") { state.statusMessage = "${state.currentFrame + 1} / ${state.scene.frameCount} · ${state.scene.layers.size} LAYERS" },
                 BetaAction("SAVE") { saveLauncher.launch(MediaTypes.suggestedFileName(state.project.name, MediaTypes.DocumentKind.PROJECT)) },
             ),
@@ -634,8 +694,16 @@ private fun BetaNode?.toggle(node: BetaNode): BetaNode? = if (this == node) null
 private fun ClosedBetaTopCluster(
     palette: BetaPalette,
     state: StudioState,
+    showAllRings: Boolean,
+    scrubEnabled: Boolean,
+    timingOpen: Boolean,
     onFit: () -> Unit,
-    onTheme: () -> Unit,
+    onTogglePlayback: () -> Unit,
+    onToggleAllRings: () -> Unit,
+    onToggleScrub: () -> Unit,
+    onToggleTiming: () -> Unit,
+    onAdjustHold: (Int) -> Unit,
+    onSetHold: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -644,11 +712,22 @@ private fun ClosedBetaTopCluster(
             ClosedBetaPill("Brush Lab", palette, selected = true) { state.showBrushSettings = true }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-            ClosedBetaPill(if (state.isPlaying) "PAUSE" else "PLAY", palette) { state.togglePlay() }
+            ClosedBetaPill(if (state.isPlaying) "PAUSE" else "PLAY", palette, selected = state.isPlaying, onClick = onTogglePlayback)
             ClosedBetaPill("CENTER", palette) { onFit() }
-            ClosedBetaPill("ALL RINGS", palette) { state.statusMessage = "ALL RINGS" }
-            ClosedBetaPill("SCRUB", palette) { state.statusMessage = "SCRUB" }
-            ClosedBetaPill("THEME", palette) { onTheme() }
+            ClosedBetaPill(if (showAllRings) "ALL RINGS" else "THIS RING", palette, selected = showAllRings, onClick = onToggleAllRings)
+            ClosedBetaPill("SCRUB", palette, selected = scrubEnabled, onClick = onToggleScrub)
+            ClosedBetaPill("TIMING", palette, selected = timingOpen, onClick = onToggleTiming)
+        }
+        if (timingOpen) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                ClosedBetaPill("HOLD −", palette) { onAdjustHold(-1) }
+                ClosedBetaPill("HOLD ${state.currentHold}", palette, selected = true) {
+                    state.statusMessage = "HOLD · ${state.currentHold}"
+                }
+                ClosedBetaPill("HOLD +", palette) { onAdjustHold(1) }
+                ClosedBetaPill("1", palette, selected = state.currentHold == 1) { onSetHold(1) }
+                ClosedBetaPill("2", palette, selected = state.currentHold == 2) { onSetHold(2) }
+            }
         }
     }
 }
@@ -681,6 +760,7 @@ private fun ClosedBetaStage(
     canvasHeight: Dp,
     frameWidth: Dp,
     frameHeight: Dp,
+    showAllRings: Boolean,
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
     onCanvasReady: (CanvasView) -> Unit,
@@ -693,6 +773,7 @@ private fun ClosedBetaStage(
             palette = palette,
             width = frameWidth,
             height = frameHeight,
+            showAllRings = showAllRings,
             onFrame = onFrame,
             onAddFrame = onAddFrame,
             modifier = Modifier.align(Alignment.Center),
@@ -772,12 +853,18 @@ private fun ClosedBetaFrameBoard(
     palette: BetaPalette,
     width: Dp,
     height: Dp,
+    showAllRings: Boolean,
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val capacity = 120
-    val slotCount = maxOf(state.scene.frameCount + 1, 24).coerceAtMost(capacity)
+    val slotCount = GlassCommandPolicy.visibleSlots(
+        frameCount = state.scene.frameCount,
+        minimumWhenExpanded = 24,
+        capacity = capacity,
+        showAllRings = showAllRings,
+    )
     Box(modifier.size(width, height)) {
         repeat(slotCount) { index ->
             val point = betaPerimeterPoint(index, slotCount, width, height)
@@ -812,6 +899,16 @@ private fun ClosedBetaFrameBoard(
                     fontWeight = FontWeight.Black,
                     textAlign = TextAlign.Center,
                 )
+                if (existing && GlassCommandPolicy.holdIndicatorVisible(state.scene.holdAt(index))) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 1.dp, y = (-1).dp)
+                            .size(4.dp)
+                            .clip(CircleShape)
+                            .background(palette.rose),
+                    )
+                }
             }
         }
         Box(
@@ -860,23 +957,44 @@ private fun betaPerimeterPoint(index: Int, count: Int, width: Dp, height: Dp): P
 private fun ClosedBetaScrubRail(
     state: StudioState,
     palette: BetaPalette,
+    showAllRings: Boolean,
+    scrubEnabled: Boolean,
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val frameCount = state.scene.frameCount
+    val slotCount = GlassCommandPolicy.visibleSlots(
+        frameCount = frameCount,
+        minimumWhenExpanded = 36,
+        capacity = 120,
+        showAllRings = showAllRings,
+    )
     Row(
         modifier = modifier
             .height(28.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(Color(0x6614000E))
             .border(1.dp, palette.stroke.copy(alpha = .52f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 10.dp)
+            .pointerInput(frameCount, scrubEnabled) {
+                if (!scrubEnabled || frameCount <= 0) return@pointerInput
+                val trackWidth = size.width.toFloat().coerceAtLeast(1f)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    onFrame(GlassCommandPolicy.scrubIndex(down.position.x / trackWidth, frameCount))
+                    drag(down.id) { change ->
+                        onFrame(GlassCommandPolicy.scrubIndex(change.position.x / trackWidth, frameCount))
+                        change.consume()
+                    }
+                }
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        repeat(maxOf(state.scene.frameCount + 1, 36).coerceAtMost(120)) { index ->
-            val existing = index < state.scene.frameCount
-            val next = index == state.scene.frameCount
+        repeat(slotCount) { index ->
+            val existing = index < frameCount
+            val next = index == frameCount
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -890,7 +1008,9 @@ private fun ClosedBetaScrubRail(
                             else -> Color.White.copy(alpha = .18f)
                         },
                     )
-                    .clickable(enabled = existing || next) { if (existing) onFrame(index) else onAddFrame() },
+                    .clickable(enabled = (existing || next) && !scrubEnabled) {
+                        if (existing) onFrame(index) else onAddFrame()
+                    },
             )
         }
     }

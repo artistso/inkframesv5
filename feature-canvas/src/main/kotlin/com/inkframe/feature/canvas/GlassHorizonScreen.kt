@@ -67,6 +67,7 @@ import com.inkframe.core.model.DefaultBrushes
 import com.inkframe.core.model.ExportPlanner
 import com.inkframe.core.model.InkFrameDefaults
 import com.inkframe.core.model.MediaTypes
+import com.inkframe.core.model.RenderedFrameNavigation
 import com.inkframe.core.model.RgbaColor
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -303,9 +304,10 @@ fun GlassHorizonScreen(state: StudioState = viewModel()) {
         exportLauncher.launch(MediaTypes.suggestedFileName(state.project.name, kind))
     }
 
-    LaunchedEffect(state.isPlaying) {
+    LaunchedEffect(state.isPlaying, canvasView) {
         while (state.isPlaying) {
             delay(state.frameDurationMs)
+            if (!state.isPlaying) break
             state.advancePlayback()
             canvasView?.requestRender()
         }
@@ -351,12 +353,20 @@ fun GlassHorizonScreen(state: StudioState = viewModel()) {
             canvasBottom = frameBottom,
         )
 
+        val navigate = RenderedFrameNavigation(
+            selectFrame = state::setFrame,
+            insertFrame = state::insertFrame,
+            requestRender = { canvasView?.requestRender() },
+        )
+
         GlassStage(
             state = state,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight,
             frameWidth = frameWidth,
             frameHeight = frameHeight,
+            onFrame = navigate::select,
+            onAddFrame = navigate::insert,
             onCanvasReady = { view ->
                 canvasView = view
                 recoveryController.attach(view)
@@ -370,11 +380,15 @@ fun GlassHorizonScreen(state: StudioState = viewModel()) {
         TimelineRail(
             state = state,
             onPrevious = {
-                state.setFrame((state.currentFrame - 1).coerceAtLeast(0))
-                canvasView?.requestRender()
+                navigate.select((state.currentFrame - 1).coerceAtLeast(0))
             },
             onNext = {
-                state.setFrame((state.currentFrame + 1).coerceAtMost(state.scene.frameCount - 1))
+                navigate.select((state.currentFrame + 1).coerceAtMost(state.scene.frameCount - 1))
+            },
+            onSelectFrame = navigate::select,
+            onInsertFrame = navigate::insert,
+            onTogglePlay = {
+                state.togglePlay()
                 canvasView?.requestRender()
             },
             modifier = Modifier
@@ -498,15 +512,16 @@ fun GlassHorizonScreen(state: StudioState = viewModel()) {
             isOpen = openNode == PrimaryNode.FRAMES,
             actions = listOf(
                 RadialAction("‹") {
-                    state.setFrame((state.currentFrame - 1).coerceAtLeast(0)); canvasView?.requestRender()
+                    navigate.select((state.currentFrame - 1).coerceAtLeast(0))
                 },
                 RadialAction(if (state.isPlaying) "Ⅱ" else "▶", selected = state.isPlaying) {
                     state.togglePlay()
+                    canvasView?.requestRender()
                 },
                 RadialAction("›") {
-                    state.setFrame((state.currentFrame + 1).coerceAtMost(state.scene.frameCount - 1)); canvasView?.requestRender()
+                    navigate.select((state.currentFrame + 1).coerceAtMost(state.scene.frameCount - 1))
                 },
-                RadialAction("+") { state.insertFrame(); canvasView?.requestRender() },
+                RadialAction("+") { navigate.insert() },
                 RadialAction("−") { state.removeFrame(); canvasView?.requestRender() },
                 RadialAction(if (state.scene.loop) "Loop On" else "Loop Off", selected = state.scene.loop) {
                     state.toggleLoop()
@@ -727,6 +742,8 @@ private fun GlassStage(
     canvasHeight: Dp,
     frameWidth: Dp,
     frameHeight: Dp,
+    onFrame: (Int) -> Unit,
+    onAddFrame: () -> Unit,
     onCanvasReady: (CanvasView) -> Unit,
     onArtworkChanged: () -> Unit,
     modifier: Modifier = Modifier,
@@ -741,8 +758,8 @@ private fun GlassStage(
             filledFrames = state.activeLayer.cels.keys,
             width = frameWidth,
             height = frameHeight,
-            onFrame = state::setFrame,
-            onAddFrame = state::insertFrame,
+            onFrame = onFrame,
+            onAddFrame = onAddFrame,
             modifier = Modifier.align(Alignment.Center),
         )
 
@@ -945,6 +962,9 @@ private fun TimelineRail(
     state: StudioState,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    onSelectFrame: (Int) -> Unit,
+    onInsertFrame: () -> Unit,
+    onTogglePlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(20.dp)
@@ -960,7 +980,7 @@ private fun TimelineRail(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         RailStep("‹", onPrevious)
-        RailStep(if (state.isPlaying) "Ⅱ" else "▶") { state.togglePlay() }
+        RailStep(if (state.isPlaying) "Ⅱ" else "▶", onTogglePlay)
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -1003,7 +1023,7 @@ private fun TimelineRail(
                             )
                             .border(0.5.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(1.dp))
                             .clickable(enabled = existing || next) {
-                                if (existing) state.setFrame(frame) else state.insertFrame()
+                                if (existing) onSelectFrame(frame) else onInsertFrame()
                             },
                         contentAlignment = Alignment.Center,
                     ) {
