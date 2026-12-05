@@ -103,6 +103,35 @@ class StudioStatePlaybackTest {
         assertNotEquals(source.surfaceId, pasted.surfaceId)
     }
 
+    @Test
+    fun frameChangeRestoresTheImportedActiveLayer() {
+        val state = StudioState()
+        val ink = Layer(id = "ink", name = "Ink", holdPrevious = false)
+        val shadow = Layer(id = "shadow", name = "Shadow", holdPrevious = false)
+        val scene = Scene(
+            id = "scene",
+            name = "Scene",
+            frameCount = 2,
+            layers = listOf(ink, shadow),
+            holds = listOf(1, 1),
+        )
+        state.replaceProject(
+            Project(
+                id = "project",
+                name = "Project",
+                canvas = CanvasSpec(8, 8, 12),
+                scenes = listOf(scene),
+                activeSceneId = scene.id,
+            ),
+        )
+        state.bindFrameActiveLayers(listOf("ink", "shadow"))
+        assertEquals("ink", state.activeLayerId)
+        state.setFrame(1)
+        assertEquals("shadow", state.activeLayerId)
+        state.advancePlayback()
+        assertEquals("ink", state.activeLayerId)
+    }
+
     private fun twoFrameProject(): Project {
         val layer = Layer(
             id = "layer",

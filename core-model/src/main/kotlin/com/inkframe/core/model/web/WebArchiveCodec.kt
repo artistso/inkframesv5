@@ -128,6 +128,30 @@ object WebArchiveCodec {
         return Gallery(projects, active)
     }
 
+    /**
+     * Decodes only the active project. Gallery siblings stay as unread JSON so their
+     * PNG payloads are not expanded into pixel buffers.
+     */
+    fun decodeActiveProject(json: String, ids: LayerIdGenerator, png: PngImageIO = defaultPng): ActiveWebProject {
+        val payload = parseJson(json)
+        if (payload !is JsonValue.Obj && payload !is JsonValue.Arr) throw IllegalArgumentException("Invalid archive")
+        val root = payload as? JsonValue.Obj
+        val projectsArr = root?.entries?.get("projects") as? JsonValue.Arr
+        val legacy = root?.entries?.get("project")?.takeIf { jsTruthy(it) }
+        val list = projectsArr?.items ?: legacy?.let { listOf(it) }
+        if (list.isNullOrEmpty()) throw IllegalArgumentException("No projects in archive")
+        val capped = list.take(Caps.MAX_PROJECTS)
+        val active = jsToInt32(root?.let { num(it, "active") } ?: 0.0).coerceIn(0, capped.lastIndex)
+        val isV4 = (root?.entries?.get("v") as? JsonValue.Num)?.value == 4.0
+        return ActiveWebProject(
+            project = decodeProject(capped[active], isV4, ids, png),
+            index = active,
+            total = capped.size,
+        )
+    }
+
+    data class ActiveWebProject(val project: Project, val index: Int, val total: Int)
+
     private fun decodeProject(v: JsonValue, isV4: Boolean, ids: LayerIdGenerator, png: PngImageIO): Project {
         // Property access on a non-object JS value yields undefined; mirror with an empty object.
         val p = v as? JsonValue.Obj ?: EMPTY_OBJ

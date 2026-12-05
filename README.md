@@ -48,7 +48,7 @@ The artist-facing screen is the Glass Horizon workspace:
 - frame seek, insert, duplicate, copy, cut, paste, and delete, with each timeline change redrawing the OpenGL canvas;
 - all-rings and current-ring frame boards, drag scrubbing, and per-frame holds from 1 through 8;
 - layers, onion skin, Brush Lab, project new/open/save, and GIF, MP4, and PNG-sequence export;
-- crash-safe local recovery and an offline studio report copied to the clipboard.
+- crash-safe local recovery, an offline studio report copied to the clipboard, and read-only import of historical JSON `.inkframe` web archives without merging unrelated frame-local layers.
 
 Physical Galaxy Tab S10+ and S Pen acceptance is still required before any public release. Automated tests do not replace that pass.
 
