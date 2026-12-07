@@ -63,6 +63,7 @@ import com.inkframe.core.model.ExportPlanner
 import com.inkframe.core.model.GlassCommandPolicy
 import com.inkframe.core.model.InkFrameDefaults
 import com.inkframe.core.model.MediaTypes
+import com.inkframe.core.model.importing.ArchiveIntegrity
 import com.inkframe.core.model.importing.ArchiveSniffer
 import com.inkframe.core.model.importing.WebArchiveImporter
 import com.inkframe.core.model.web.LayerIdGenerator
@@ -248,13 +249,20 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     state.statusMessage = "COULD NOT OPEN ARCHIVE"
                 } else {
                     val bytes = runCatching { input.use { ArchiveSniffer.readBounded(it) } }.getOrElse { error ->
-                        state.statusMessage = "OPEN FAILED · ${error.message ?: "UNKNOWN ERROR"}"
+                        state.statusMessage = "QUARANTINED · ${error.message ?: "UNREADABLE ARCHIVE"}"
                         return@rememberLauncherForActivityResult
                     }
-                    when (ArchiveSniffer.sniff(bytes)) {
-                        ArchiveSniffer.Kind.WEB_JSON -> openWebArchive(view, bytes)
-                        ArchiveSniffer.Kind.NATIVE_ZIP -> openNativeArchive(view, bytes, frameActiveLayers = null)
-                        ArchiveSniffer.Kind.UNKNOWN -> state.statusMessage = "UNRECOGNIZED ARCHIVE"
+                    when (val decision = runCatching { ArchiveIntegrity.inspect(bytes) }.getOrElse { error ->
+                        ArchiveIntegrity.Decision.Quarantine(error.message ?: "UNREADABLE ARCHIVE")
+                    }) {
+                        is ArchiveIntegrity.Decision.Quarantine ->
+                            state.statusMessage = "QUARANTINED · ${decision.reason}"
+                        is ArchiveIntegrity.Decision.Accept -> when (decision.kind) {
+                            ArchiveSniffer.Kind.WEB_JSON -> openWebArchive(view, bytes)
+                            ArchiveSniffer.Kind.NATIVE_ZIP -> openNativeArchive(view, bytes, frameActiveLayers = null)
+                            ArchiveSniffer.Kind.UNKNOWN ->
+                                state.statusMessage = "QUARANTINED · Unrecognized archive"
+                        }
                     }
                 }
             }

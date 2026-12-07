@@ -6,6 +6,10 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Native Android — frame-local compositor and archive quarantine
+- Live drawing, onion skin, and export all composite each frame from that frame's own layer stack. Visibility, opacity, and supported blend modes come from the stack; an unsupported blend fails closed.
+- Imported archives are checked for size, structure, ZIP damage, and SHA-256 checksums before they can replace the open project. A bad archive is quarantined and the current project stays put.
+
 ### Native Android — frame-local web archive import
 - Opening a historical JSON `.inkframe` archive keeps each frame's own layer stack. A layer continues only when the same slot still has the same name, visibility, opacity, and blend; otherwise it becomes its own track and does not hold another frame's pixels.
 - Blends with no native compositor equivalent fail closed instead of being flattened. Circle canvases are reported and stay rectangular.

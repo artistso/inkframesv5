@@ -9,10 +9,9 @@ import com.inkframe.core.model.Brush
 import com.inkframe.core.model.CanvasSpec
 import com.inkframe.core.model.Cel
 import com.inkframe.core.model.DefaultBrushes
+import com.inkframe.core.model.FrameLocalCompositor
 import com.inkframe.core.model.Layer
 import com.inkframe.core.model.LayerOps
-import com.inkframe.core.model.OnionGhost
-import com.inkframe.core.model.OnionSkinPlanner
 import com.inkframe.core.model.OnionSkinSettings
 import com.inkframe.core.model.PlaybackOps
 import com.inkframe.core.model.Project
@@ -114,42 +113,26 @@ class StudioState : ViewModel() {
         return sid
     }
 
-    fun buildExportDrawList(frame: Int): List<PaintEngine.LayerDrawSpec> {
-        val specs = ArrayList<PaintEngine.LayerDrawSpec>()
-        for (layer in scene.layers) {
-            if (!layer.visible) continue
-            val cel = layer.celAt(frame) ?: continue
-            specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
-        }
-        return specs
-    }
+    fun buildExportDrawList(frame: Int): List<PaintEngine.LayerDrawSpec> =
+        FrameLocalCompositor.exportFrame(FrameLocalCompositor.sourcesOf(scene), frame).map { it.toDrawSpec() }
 
-    fun buildDrawList(): List<PaintEngine.LayerDrawSpec> {
-        val specs = ArrayList<PaintEngine.LayerDrawSpec>()
-        for (layer in scene.layers) {
-            if (!layer.visible) continue
-            if (layer.id == activeLayerId) {
-                val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin) { frame ->
-                    layer.cels[frame]?.surfaceId
-                }
-                for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
-            }
-            val cel = layer.celAt(currentFrame) ?: continue
-            specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
-        }
-        return specs
-    }
+    fun buildDrawList(): List<PaintEngine.LayerDrawSpec> =
+        FrameLocalCompositor.liveFrame(
+            layers = FrameLocalCompositor.sourcesOf(scene),
+            frameCount = scene.frameCount,
+            currentFrame = currentFrame,
+            onion = onionSkin,
+        ).map { it.toDrawSpec() }
 
-    private fun OnionGhost.toSpec(layerOpacity: Float, blendOrdinal: Int) =
-        PaintEngine.LayerDrawSpec(
-            surfaceId = surfaceId,
-            opacity = (opacity * layerOpacity).coerceIn(0f, 1f),
-            blendOrdinal = blendOrdinal,
-            tintR = tint.r,
-            tintG = tint.g,
-            tintB = tint.b,
-            tintStrength = tintStrength,
-        )
+    private fun FrameLocalCompositor.Cel.toDrawSpec() = PaintEngine.LayerDrawSpec(
+        surfaceId = surfaceId,
+        opacity = opacity,
+        blendOrdinal = blendMode.ordinal,
+        tintR = tint.r,
+        tintG = tint.g,
+        tintB = tint.b,
+        tintStrength = tintStrength,
+    )
 
     fun setBusy(busy: Boolean) { _isBusy = busy }
 
