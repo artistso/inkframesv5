@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Bare, no-actionbar theme. The WebView renders the entire UI, so the
-         only thing this style controls is the pre-load / edge-swipe area. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Bare, no-actionbar theme. The native studio renders the UI; this style
+         only covers the pre-load and edge-swipe area. -->
     <style name="Theme.InkFrame" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
         <item name="android:statusBarColor">@color/window_background</item>
         <item name="android:navigationBarColor">@color/window_background</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
     </style>
 
     <!-- Pre-Android 12 launch theme for the full-bleed Glass Horizon handoff. -->
@@ -19,6 +19,6 @@
         <item name="android:statusBarColor">@color/window_background</item>
         <item name="android:navigationBarColor">@color/window_background</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
     </style>
 </resources>

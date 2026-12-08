@@ -153,11 +153,20 @@ class StudioState : ViewModel() {
 
     fun setBusy(busy: Boolean) { _isBusy = busy }
 
+    var frameActiveLayerIds: List<String> = emptyList()
+        private set
+
+    fun bindFrameActiveLayers(ids: List<String>) {
+        frameActiveLayerIds = ids
+        revealFrameLayer()
+    }
+
     fun replaceProject(loaded: Project) {
         // Cel clipboard entries are engine surface references. Any project replacement may
         // reset or recreate the engine, so retaining them would produce phantom paste cels.
         clipboardCel = null
         clipboardHold = Scene.MIN_HOLD
+        frameActiveLayerIds = emptyList()
         project = loaded
         val firstScene = loaded.activeScene ?: loaded.scenes.firstOrNull()
         activeLayerId = firstScene?.layers?.firstOrNull()?.id ?: activeLayerId
@@ -174,6 +183,12 @@ class StudioState : ViewModel() {
     fun setFrame(frame: Int) {
         currentFrame = frame.coerceIn(0, scene.frameCount - 1)
         playbackTicksRemaining = currentHold
+        revealFrameLayer()
+    }
+
+    private fun revealFrameLayer() {
+        val id = frameActiveLayerIds.getOrNull(currentFrame) ?: return
+        if (scene.layers.any { it.id == id }) activeLayerId = id
     }
 
     fun togglePlay() {
@@ -210,6 +225,7 @@ class StudioState : ViewModel() {
         )
         currentFrame = tick.frame
         playbackTicksRemaining = tick.ticksRemaining.coerceAtLeast(1)
+        revealFrameLayer()
         if (!tick.stillPlaying) isPlaying = false
     }
 

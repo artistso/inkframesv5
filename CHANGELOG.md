@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Native Android — frame-local web archive import
+- Opening a historical JSON `.inkframe` archive keeps each frame's own layer stack. A layer continues only when the same slot still has the same name, visibility, opacity, and blend; otherwise it becomes its own track and does not hold another frame's pixels.
+- Blends with no native compositor equivalent fail closed instead of being flattened. Circle canvases are reported and stay rectangular.
+- The closed-beta workspace shows the title `INKFRAME` / `THE GLASS HORIZON`, and the Layers node can cycle blend mode.
+
 ### Native Android — timeline redraws and studio commands
 - Frame seek and frame insert on the Glass Horizon boards now request one OpenGL redraw per action, including the perimeter board and the scrub rail.
 - The closed-beta command cluster uses TIMING holds (1–8), ALL RINGS / THIS RING, and drag scrubbing. Scrub hits follow the slots on screen, including the blank tail, so a marker selects the frame it shows.
