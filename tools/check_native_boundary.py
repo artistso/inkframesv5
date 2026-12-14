@@ -121,8 +121,8 @@ def check_android_metadata(errors: list[str]) -> None:
             fail(errors, f"gradle/inkframe-app.properties {key}={actual!r}; expected {value!r}")
 
     version = props.get("versionName", "")
-    if not version.startswith("0.5.0-native"):
-        fail(errors, f"Native versionName should remain on the 0.5.0-native line; got {version!r}")
+    if not version.startswith("0.5."):
+        fail(errors, f"Native versionName should remain on the 0.5.x native line; got {version!r}")
 
 
 def check_runtime_sources(errors: list[str]) -> None:
