@@ -102,6 +102,7 @@ class Compositor(context: Context, private val width: Int, private val height: I
             // Swap: result becomes the new "below".
             val tmp = below; below = scratch; scratch = tmp
         }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         return below
     }
 

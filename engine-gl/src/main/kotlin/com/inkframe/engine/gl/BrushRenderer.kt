@@ -121,8 +121,9 @@ class BrushRenderer(context: Context) {
         GLES30.glDisableVertexAttribArray(3)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
 
-        // Restore default blend equation for subsequent passes.
+        // Restore default blend equation and unbind offscreen FBO for subsequent passes.
         GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
     /**
@@ -152,6 +153,7 @@ class BrushRenderer(context: Context) {
         GLES30.glUniform1i(oStroke, 0)
         GLES30.glUniform1f(oOpacity, opacity.coerceIn(0f, 1f))
         drawQuad(overlayProgram)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
     /**
@@ -167,6 +169,7 @@ class BrushRenderer(context: Context) {
         GLES30.glUniform1i(oStroke, 0)
         GLES30.glUniform1f(oOpacity, 1f)
         drawQuad(overlayProgram)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
     private fun drawQuad(@Suppress("UNUSED_PARAMETER") program: Int) {

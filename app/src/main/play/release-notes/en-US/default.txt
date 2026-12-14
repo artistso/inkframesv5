@@ -1,5 +1,4 @@
-InkFrame Studio 0.5.2 — Drawing & Auto-Fit Fix:
-• Fixed single-finger and S Pen drawing strokes being canceled on touch-down
-• Auto-fitted canvas paper cleanly inside the stage on launch and while dragging resize handles
-• Hardened OpenGL texture upload state across Android GPU drivers
-• Includes TextureView + EGL14 pinch-zoom, draggable glass orbs with vector icons, corner/side resize handles, and the proportional film-rail scrubber
+InkFrame Studio 0.5.3 — Critical Drawing Fix:
+• Fixed an OpenGL framebuffer bug where glClear wiped the active cel/scratch buffer right after drawing or flood-filling
+• Real-time wet strokes, committed strokes, S Pen pressure/tilt/eraser, and bucket fill now render immediately
+• Includes smooth two-finger pinch-zoom/pan, auto-fitted stage, draggable glass orbs with vector icons, corner/side resize handles, and the film-rail scrubber

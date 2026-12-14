@@ -51,6 +51,7 @@ class GlSurface(val width: Int, val height: Int) {
         bind()
         GLES30.glClearColor(r, g, b, a)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
     /**
@@ -63,6 +64,7 @@ class GlSurface(val width: Int, val height: Int) {
         bind()
         GLES30.glPixelStorei(GLES30.GL_PACK_ALIGNMENT, 1)
         GLES30.glReadPixels(x, y, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         buf.position(0)
         return buf
     }

@@ -6,6 +6,12 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+## [0.5.3] — 2026-12-14
+
+### Fixed — Critical OpenGL FBO Clear Bug Wiping Drawn Strokes
+- Fixed `CanvasRenderer.onDrawFrame` calling `glClear(GL_COLOR_BUFFER_BIT)` immediately after `drainEvents(e)` without re-binding default framebuffer `0`, which wiped the still-bound offscreen stroke `scratch` or committed `cel` FBO to opaque paper color on every draw frame (making live strokes, committed strokes, and flood fills invisible).
+- Explicitly unbound `GL_FRAMEBUFFER` back to `0` at the end of `GlSurface.clear`, `GlSurface.readPixels`, `BrushRenderer.stampToScratch`, `BrushRenderer.compositeScratchToCel`, `BrushRenderer.blit`, and `Compositor.flatten` so offscreen FBOs are never left dangling bound.
+
 ## [0.5.2] — 2026-12-14
 
 ### Fixed — Single-Finger & Stylus Drawing + Auto-Fit Viewport
