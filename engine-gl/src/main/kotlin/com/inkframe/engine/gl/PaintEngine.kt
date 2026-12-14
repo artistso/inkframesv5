@@ -164,6 +164,17 @@ class PaintEngine(
         return didCommit
     }
 
+    /** Discards an in-progress wet stroke without committing pixels (e.g. when a 2nd finger lands for pinch-zoom or 2-finger undo). */
+    fun cancelStroke() {
+        activeStroke = null
+        strokeCel = null
+        strokeCelId = -1L
+        strokeBrush = null
+        strokeDabs.clear()
+        dirty.reset()
+        strokeScratch?.clear(0f, 0f, 0f, 0f)
+    }
+
     /**
      * Flood-fills the connected region at canvas pixel ([x], [y]) on the cel
      * [surfaceId] with [color], matching the seed colour within [tolerance] (0..255 per
@@ -311,6 +322,7 @@ class PaintEngine(
         showChecker: Boolean,
         backgroundColor: RgbaColor,
         invCoeffs: FloatArray,
+        isCircular: Boolean = false,
     ) {
         // If a stroke is wet, build a preview (cel + scratch) and substitute it for the
         // cel being drawn so the artist sees the in-progress stroke without modifying
@@ -340,7 +352,7 @@ class PaintEngine(
             )
         }
         val flat = compositor.flatten(draws)
-        compositor.present(flat, screenW, screenH, showChecker, backgroundColor, invCoeffs)
+        compositor.present(flat, screenW, screenH, showChecker, backgroundColor, invCoeffs, isCircular)
     }
 
     /**

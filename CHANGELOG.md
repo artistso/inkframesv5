@@ -6,6 +6,22 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-14
+
+### Fixed — Canvas Drawing, Pinch-Zoom & Multi-Touch
+- Replaced `GLSurfaceView` (`SurfaceView` + `setZOrderOnTop(true)`) with a `TextureView` + dedicated `EGL14` OpenGL ES 3.0 render thread in `CanvasView`, fixing broken touch/stylus drawing, Z-order clipping, and circular mask rendering on Android tablets and phones.
+- Wired Compose `pointerInteropFilter` directly to `CanvasView.handleCanvasMotionEvent` with deduplication so single-finger/stylus strokes, two-finger pan + pinch-zoom, and two/three-finger Undo/Redo work reliably without breaking overlapping Compose controls.
+- Added `PaintEngine.cancelStroke()` so landing a second finger for pinch-zoom or Undo cleanly cancels any accidental wet dot before committing.
+- Updated `present.frag` with a dark plum stage matte, crisp rose paper-edge rim, and GPU `uIsCircular` circular canvas clipping so pan and zoom are unmistakably visible even on blank paper.
+
+### Changed — v0.4.0 Glass Horizon UI Parity
+- Upgraded the 6 primary Glass Horizon nodes into draggable 58dp circular glass orbs with custom thin white vector glyphs (`GlassHorizonIcons`), persistent saved positions (`SharedPreferences`), Reset UI, edge-aware golden-ratio fan-outs, luminous dashed connector wires, and long-press Brush Lab access on brush orbs.
+- Added 4 corner scale handles and 4 side reshape handles (`StageResizeHandles`) around the floating stage.
+- Rebuilt the bottom scrubber (`ClosedBetaScrubRail`) as the v0.4.0 proportional film-rail scrubber with previous/play/next buttons, held-frame segments, draggable glowing playhead knob, add-frame button, and frame counter.
+- Added a circular `CollapseAllOrb` at bottom-right and defaulted startup to all orbs collapsed for an unobstructed canvas.
+
+## [0.5.0] — 2026-12-14
+
 ### Native Android — Glass Horizon consolidation & Play Store feature parity
 - Cleaned ~27 MB of stray repository root artifacts, retired one-off migration workflows and legacy web injection scripts, and deleted 2,711 lines of unreferenced Compose screens (`GlassHorizonScreen`, `StudioScreen`).
 - Modularized `ClosedBetaGlassHorizonScreen` into `GlassHorizonPalette`, `GlassHorizonChrome`, and `GlassHorizonStage`, and wired the top `Brush Lab` pill and gallery `NEW` action to their native dialogs.

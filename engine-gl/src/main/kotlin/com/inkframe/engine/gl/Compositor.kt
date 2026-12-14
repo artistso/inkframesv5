@@ -33,6 +33,7 @@ class Compositor(context: Context, private val width: Int, private val height: I
     private val pCanvasSize = GLES30.glGetUniformLocation(presentProgram, "uCanvasSize")
     private val pInv = GLES30.glGetUniformLocation(presentProgram, "uInv")
     private val pChecker = GLES30.glGetUniformLocation(presentProgram, "uShowChecker")
+    private val pCircular = GLES30.glGetUniformLocation(presentProgram, "uIsCircular")
     private val pBackground = GLES30.glGetUniformLocation(presentProgram, "uBackground")
 
     // Fullscreen quad: pos.xy, uv.xy
@@ -117,6 +118,7 @@ class Compositor(context: Context, private val width: Int, private val height: I
         showChecker: Boolean,
         backgroundColor: RgbaColor,
         invCoeffs: FloatArray,
+        isCircular: Boolean = false,
     ) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, screenW, screenH)
@@ -130,6 +132,7 @@ class Compositor(context: Context, private val width: Int, private val height: I
         GLES30.glUniform2f(pCanvasSize, width.toFloat(), height.toFloat())
         GLES30.glUniform4f(pInv, invCoeffs[0], invCoeffs[1], invCoeffs[2], invCoeffs[3])
         GLES30.glUniform1i(pChecker, if (showChecker) 1 else 0)
+        if (pCircular >= 0) GLES30.glUniform1i(pCircular, if (isCircular) 1 else 0)
         GLES30.glUniform3f(pBackground, backgroundColor.r, backgroundColor.g, backgroundColor.b)
 
         drawQuad(presentProgram)

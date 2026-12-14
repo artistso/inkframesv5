@@ -2,14 +2,19 @@ package com.inkframe.feature.canvas
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.PixelFormat
-import android.opengl.GLSurfaceView
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
 import android.util.AtomicFile
 import android.view.MotionEvent
+import android.view.TextureView
 import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.ViewportTransform
 import com.inkframe.core.model.Brush
-import com.inkframe.core.model.DefaultBrushes
 import com.inkframe.core.model.ExportPlanner
 import com.inkframe.core.model.Project
 import com.inkframe.core.model.ProjectPackage
@@ -25,11 +30,18 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import kotlin.math.hypot
 
 /**
- * A GLSurfaceView that hosts the GPU paint engine and translates stylus/touch
- * MotionEvents (including historical batched samples and pressure) into engine
- * stroke events. Configured for OpenGL ES 3.0, RGBA8888, dirty rendering.
+ * Hardware-accelerated OpenGL ES 3.0 drawing surface backed by [TextureView] + [EGL14].
+ *
+ * Unlike `GLSurfaceView` (`SurfaceView`), `TextureView` participates directly in Android's
+ * normal View/Compose hardware layer tree:
+ *  - Rounded and circular paper masks clip cleanly on GPU.
+ *  - Draggable glass orbs, connector wires, resize handles, radial menus, and frosted panels
+ *    composite above the canvas without punched-out Z-order holes.
+ *  - Touch, S Pen (historical samples, pressure, tilt, orientation, hardware eraser),
+ *    two-finger pinch-zoom/pan, and 2/3-finger tap Undo/Redo work reliably inside Compose.
  */
 @SuppressLint("ViewConstructor")
 class CanvasView(
@@ -40,29 +52,19 @@ class CanvasView(
     private val backgroundColorProvider: () -> RgbaColor = { RgbaColor.WHITE },
     private val strokeConfig: () -> StrokeConfig,
     private val onEngineReady: (PaintEngine) -> Unit,
-) : GLSurfaceView(context) {
+) : TextureView(context), TextureView.SurfaceTextureListener {
 
     /** What to draw with right now and where (the active cel's surface). */
     data class StrokeConfig(val targetSurfaceId: Long, val brush: Brush, val color: RgbaColor)
 
     private val renderer: CanvasRenderer
-
-    /** CPU-side artwork backup; survives EGL-context loss so we can restore after it. */
     private val backupStore = SurfaceBackupStore()
+    private var glThread: GlRenderThread? = null
 
     init {
-        setEGLContextClientVersion(3)
-        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
-        // The native renderer must sit above the Compose window; otherwise the opaque
-        // Glass Horizon paper host hides every live and committed GL pixel on device.
-        setZOrderOnTop(true)
-        holder.setFormat(PixelFormat.RGBA_8888)
+        isOpaque = false
         isClickable = true
         isFocusable = true
-        // First line of defence: ask the system to keep the EGL context across pauses.
-        // Many devices honour this, avoiding loss entirely; the backup store covers the
-        // rest (low-memory devices / forced context loss).
-        preserveEGLContextOnPause = true
         renderer = CanvasRenderer(
             context = context,
             canvasWidth = canvasWidth,
@@ -73,31 +75,83 @@ class CanvasView(
             backupStore = backupStore,
             onContextRestored = { post { onContextRestored?.invoke() } },
         )
-        setRenderer(renderer)
-        renderMode = RENDERMODE_WHEN_DIRTY
+        surfaceTextureListener = this
     }
 
-    /** Invoked after the GL context was lost and artwork re-uploaded (on the main thread). */
     var onContextRestored: (() -> Unit)? = null
-
-    /** When true, a single-finger tap samples a colour instead of drawing (eyedropper). */
     @Volatile var eyedropperActive: Boolean = false
-
-    /** When true, a single-finger tap flood-fills instead of drawing (bucket). */
     @Volatile var fillActive: Boolean = false
-
-    /** Invoked (main thread) after a fill; arg = whether anything changed. */
     var onFilled: ((Boolean) -> Unit)? = null
-
-    /** Visible QA signal proving that Android contact reached the native canvas. */
     var onStrokeInput: ((String) -> Unit)? = null
-
-    /** Invoked on the main thread after pixels have changed and recovery should be refreshed. */
     var onArtworkChanged: (() -> Unit)? = null
+    var onColorSampled: ((RgbaColor?) -> Unit)? = null
 
-    /** Flood-fills the active cel at a view-space point with the current stroke colour. */
-    private fun floodFillAtView(vx: Float, vy: Float) {
-        val cfg = strokeConfig()
+    fun requestRender() {
+        glThread?.requestRender()
+    }
+
+    fun onPause() {
+        renderer.backupSurfaces()
+        glThread?.flushAndPause()
+    }
+
+    fun onResume() {
+        glThread?.resumeRendering()
+        requestRender()
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        glThread?.shutdown()
+        glThread = GlRenderThread(surface, width.coerceAtLeast(1), height.coerceAtLeast(1)).also {
+            it.start()
+        }
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        glThread?.onSizeChanged(width.coerceAtLeast(1), height.coerceAtLeast(1))
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        renderer.backupSurfaces()
+        glThread?.shutdown(flushBackup = true)
+        glThread = null
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    fun setShowChecker(show: Boolean) {
+        if (renderer.showChecker != show) {
+            renderer.showChecker = show
+            requestRender()
+        }
+    }
+
+    fun setCircularMask(circular: Boolean) {
+        if (renderer.isCircular != circular) {
+            renderer.isCircular = circular
+            requestRender()
+        }
+    }
+
+    fun runOnEngine(block: (PaintEngine) -> Unit) {
+        renderer.post(CanvasRenderer.EngineEvent.Run(block))
+        requestRender()
+    }
+
+    fun undo() {
+        renderer.post(CanvasRenderer.EngineEvent.Undo)
+        onArtworkChanged?.invoke()
+        requestRender()
+    }
+
+    fun redo() {
+        renderer.post(CanvasRenderer.EngineEvent.Redo)
+        onArtworkChanged?.invoke()
+        requestRender()
+    }
+
+    private fun floodFillAtView(vx: Float, vy: Float, cfg: StrokeConfig) {
         val canvas = toCanvas(vx, vy)
         val px = canvas.x.toInt()
         val py = canvas.y.toInt()
@@ -113,13 +167,6 @@ class CanvasView(
         requestRender()
     }
 
-    /**
-     * Invoked (on the main thread) when the eyedropper samples a colour. `null` means the
-     * tap hit a transparent / off-canvas area.
-     */
-    var onColorSampled: ((RgbaColor?) -> Unit)? = null
-
-    /** Samples the composited colour at a view-space point and reports it via [onColorSampled]. */
     private fun sampleColorAtView(vx: Float, vy: Float) {
         val canvas = toCanvas(vx, vy)
         val px = canvas.x.toInt()
@@ -134,49 +181,6 @@ class CanvasView(
         requestRender()
     }
 
-    override fun onPause() {
-        // Snapshot artwork to the CPU-side store *before* the GL thread pauses, so it can
-        // be restored if the EGL context is destroyed while backgrounded.
-        renderer.backupSurfaces()
-        requestRender()  // flush the queued backup before the GL thread idles
-        super.onPause()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        requestRender()
-    }
-
-    fun setShowChecker(show: Boolean) {
-        renderer.showChecker = show
-        requestRender()
-    }
-
-    /** Posts an arbitrary engine command (e.g. allocate a surface) to the GL thread. */
-    fun runOnEngine(block: (PaintEngine) -> Unit) {
-        renderer.post(CanvasRenderer.EngineEvent.Run(block))
-        requestRender()
-    }
-
-    /** Requests an undo on the GL thread. */
-    fun undo() {
-        renderer.post(CanvasRenderer.EngineEvent.Undo)
-        onArtworkChanged?.invoke()
-        requestRender()
-    }
-
-    /** Requests a redo on the GL thread. */
-    fun redo() {
-        renderer.post(CanvasRenderer.EngineEvent.Redo)
-        onArtworkChanged?.invoke()
-        requestRender()
-    }
-
-    /**
-     * Saves [project] (document + cel pixels) to [file] as an `.inkframe` package. The
-     * pixel read-back happens on the GL thread; [onResult] is invoked there with success
-     * or the thrown error. The caller should marshal UI updates back to the main thread.
-     */
     fun saveProject(project: Project, file: File, onResult: (Result<Unit>) -> Unit) {
         runOnEngine { engine ->
             val result = runCatching {
@@ -189,11 +193,6 @@ class CanvasView(
         }
     }
 
-    /**
-     * Writes a complete recovery package with Android's two-phase [AtomicFile] protocol.
-     * A killed process therefore leaves either the previous valid archive or the new one,
-     * never a partially written ZIP. The callback runs on the GL thread.
-     */
     fun saveProjectAtomically(project: Project, file: File, onResult: (Result<Unit>) -> Unit) {
         runOnEngine { engine ->
             val result = runCatching {
@@ -215,11 +214,6 @@ class CanvasView(
         }
     }
 
-    /**
-     * Loads an `.inkframe` package from [file], restoring cel pixels onto fresh GPU
-     * surfaces. Returns the decoded [Project] via [onResult] (on the GL thread). The
-     * engine's existing surfaces and undo history are discarded first.
-     */
     fun loadProject(file: File, onResult: (Result<Project>) -> Unit) {
         runOnEngine { engine ->
             val result = runCatching {
@@ -233,12 +227,6 @@ class CanvasView(
         }
     }
 
-    /**
-     * Exports an animation to [file] in the given [format]. Rendering each frame happens
-     * on the GL thread; [drawListFor] maps a timeline frame index to its export draw list
-     * (typically `StudioState::buildExportDrawList`). [onResult] is invoked on the GL
-     * thread; the host marshals UI updates back to the main thread.
-     */
     fun exportAnimation(
         plan: ExportPlanner.ExportPlan,
         format: ExportManager.ExportFormat,
@@ -250,19 +238,18 @@ class CanvasView(
         runOnEngine { engine ->
             val result = runCatching {
                 file.parentFile?.mkdirs()
-                val renderer: (Int) -> IntArray = { frameIndex ->
+                val frameFn: (Int) -> IntArray = { frameIndex ->
                     engine.renderFrameToArgb(drawListFor(frameIndex))
                 }
                 val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
                 when (format) {
-                    // MP4 needs a real file path (MediaMuxer), not a stream.
                     ExportManager.ExportFormat.MP4 ->
-                        ExportManager.exportMp4(plan, file, renderer, progress)
+                        ExportManager.exportMp4(plan, file, frameFn, progress)
                     ExportManager.ExportFormat.GIF ->
-                        FileOutputStream(file).use { out -> ExportManager.exportGif(plan, out, renderer, progress) }
+                        FileOutputStream(file).use { out -> ExportManager.exportGif(plan, out, frameFn, progress) }
                     ExportManager.ExportFormat.PNG_SEQUENCE ->
                         FileOutputStream(file).use { out ->
-                            ExportManager.exportPngSequence(plan, out, frameRenderer = renderer, progress = progress)
+                            ExportManager.exportPngSequence(plan, out, frameRenderer = frameFn, progress = progress)
                         }
                 }
                 file
@@ -271,11 +258,6 @@ class CanvasView(
         }
     }
 
-    // --- Storage Access Framework (stream/fd) variants ----------------------
-    // SAF hands us content:// Uris; the host opens streams/fds from a ContentResolver and
-    // passes them here. These mirror the File-based methods but write to the given target.
-
-    /** Saves the project to a SAF [out] stream (caller owns/closes the underlying Uri). */
     fun saveProjectTo(project: Project, out: OutputStream, onResult: (Result<Unit>) -> Unit) {
         runOnEngine { engine ->
             val result = runCatching {
@@ -285,7 +267,6 @@ class CanvasView(
         }
     }
 
-    /** Loads a project from a SAF [input] stream. */
     fun loadProjectFrom(input: InputStream, onResult: (Result<Project>) -> Unit) {
         runOnEngine { engine ->
             val result = runCatching {
@@ -297,10 +278,6 @@ class CanvasView(
         }
     }
 
-    /**
-     * Exports to a SAF target. GIF/PNG use the [out] stream; MP4 uses [fd] (MediaMuxer
-     * needs a seekable file descriptor). The caller supplies whichever the format needs.
-     */
     fun exportAnimationTo(
         plan: ExportPlanner.ExportPlan,
         format: ExportManager.ExportFormat,
@@ -312,22 +289,22 @@ class CanvasView(
     ) {
         runOnEngine { engine ->
             val result = runCatching {
-                val renderer: (Int) -> IntArray = { frameIndex ->
+                val frameFn: (Int) -> IntArray = { frameIndex ->
                     engine.renderFrameToArgb(drawListFor(frameIndex))
                 }
                 val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
                 when (format) {
                     ExportManager.ExportFormat.MP4 -> {
                         val descriptor = requireNotNull(fd) { "MP4 export needs a FileDescriptor" }
-                        ExportManager.exportMp4(plan, descriptor, renderer, progress)
+                        ExportManager.exportMp4(plan, descriptor, frameFn, progress)
                     }
                     ExportManager.ExportFormat.GIF -> {
                         val stream = requireNotNull(out) { "GIF export needs an OutputStream" }
-                        ExportManager.exportGif(plan, stream, renderer, progress)
+                        ExportManager.exportGif(plan, stream, frameFn, progress)
                     }
                     ExportManager.ExportFormat.PNG_SEQUENCE -> {
                         val stream = requireNotNull(out) { "PNG export needs an OutputStream" }
-                        ExportManager.exportPngSequence(plan, stream, frameRenderer = renderer, progress = progress)
+                        ExportManager.exportPngSequence(plan, stream, frameRenderer = frameFn, progress = progress)
                     }
                 }
             }
@@ -335,13 +312,14 @@ class CanvasView(
         }
     }
 
-    // --- Viewport (pan / zoom / rotate) -------------------------------------
+    // --- Viewport (pan / pinch-zoom) ----------------------------------------
 
     private var viewW = 1f
     private var viewH = 1f
     private val canvasW = canvasWidth.toFloat()
     private val canvasH = canvasHeight.toFloat()
     private var viewportInitialized = false
+    private var userModifiedViewport = false
 
     private var viewport: ViewportTransform = ViewportTransform.IDENTITY
         set(value) {
@@ -350,20 +328,19 @@ class CanvasView(
             onViewportChanged?.invoke(value.scale)
         }
 
-    /** Notifies the host of zoom changes (e.g. to show a zoom %). */
     var onViewportChanged: ((scale: Float) -> Unit)? = null
 
-    private var minScale = 0.05f
-    private var maxScale = 32f
+    private val minScale = 0.08f
+    private val maxScale = 24f
 
-    /** Resets the view to frame the whole canvas (aspect-fit, no rotation). */
     fun fitToScreen() {
+        userModifiedViewport = false
         viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
         requestRender()
     }
 
-    /** Resets to 1:1 (100%) centered. */
     fun resetZoom() {
+        userModifiedViewport = true
         val bx = (viewW - canvasW) * 0.5f
         val by = (viewH - canvasH) * 0.5f
         viewport = ViewportTransform(1f, 0f, bx, by)
@@ -374,20 +351,22 @@ class CanvasView(
         super.onSizeChanged(w, h, oldw, oldh)
         viewW = w.toFloat().coerceAtLeast(1f)
         viewH = h.toFloat().coerceAtLeast(1f)
-        if (!viewportInitialized) {
+        if (!viewportInitialized || !userModifiedViewport) {
             viewportInitialized = true
-            fitToScreen()
+            viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+            requestRender()
         }
     }
 
-    // --- Input arbitration: 1 pointer draws, 2 pointers navigate ------------
+    // --- Input arbitration: 1 pointer draws, 2+ pointers pinch/pan/tap ------
 
     private enum class Mode { IDLE, DRAW, NAVIGATE }
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
+    private var activeStrokeCfg: StrokeConfig? = null
     private val multiFingerTap = MultiFingerTapDetector()
+    private var lastEventSignature: Long = -1L
 
-    // Cached previous positions of the two navigation pointers (by pointer id).
     private var navIdA = -1
     private var navIdB = -1
     private var prevAx = 0f; private var prevAy = 0f
@@ -396,8 +375,19 @@ class CanvasView(
     private fun toCanvas(vx: Float, vy: Float): Vec2 = viewport.viewToCanvas(Vec2(vx, vy))
 
     @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        val cfg = strokeConfig()
+    override fun onTouchEvent(event: MotionEvent): Boolean = handleCanvasMotionEvent(event)
+
+    /**
+     * Unified entry point for direct View touch dispatch and Compose `pointerInteropFilter`.
+     * Deduplicates identical `(downTime, eventTime, action)` packets so dual wiring can never
+     * double-stamp a dab while guaranteeing touch delivery across all Android OEMs.
+     */
+    fun handleCanvasMotionEvent(event: MotionEvent): Boolean {
+        val sig = (event.downTime xor (event.eventTime shl 16)) xor event.action.toLong()
+        if (sig == lastEventSignature && event.actionMasked != MotionEvent.ACTION_MOVE) {
+            return true
+        }
+        lastEventSignature = sig
 
         fun sample(idx: Int, hist: Int = -1): InputSample {
             val x: Float; val y: Float; val p: Float; val tilt: Float; val orient: Float
@@ -429,27 +419,30 @@ class CanvasView(
                 )
                 when {
                     eyedropperActive -> {
-                        // Eyedropper: sample the colour under the finger; don't draw.
                         mode = Mode.IDLE
                         physicalEraserStroke = false
+                        activeStrokeCfg = null
                         sampleColorAtView(event.getX(0), event.getY(0))
                     }
                     fillActive -> {
-                        // Bucket: flood-fill the active cel at the tap; don't draw.
                         mode = Mode.IDLE
                         physicalEraserStroke = false
-                        floodFillAtView(event.getX(0), event.getY(0))
+                        val cfg = strokeConfig()
+                        activeStrokeCfg = null
+                        floodFillAtView(event.getX(0), event.getY(0), cfg)
                     }
                     else -> {
+                        val cfg = strokeConfig()
+                        activeStrokeCfg = cfg
                         mode = Mode.DRAW
                         val toolType = event.getToolType(0)
                         physicalEraserStroke = isPhysicalEraserTool(toolType)
                         val contactBrush = brushForStylusTool(cfg.brush, toolType)
                         onStrokeInput?.invoke(
                             if (physicalEraserStroke) {
-                                "ERASER CONTACT · ${contactBrush.sizePx.toInt()} PX"
+                                "Eraser · ${contactBrush.sizePx.toInt()} px"
                             } else {
-                                "INK CONTACT · ${contactBrush.name.uppercase()} · ${contactBrush.sizePx.toInt()} PX"
+                                "${contactBrush.name} · ${contactBrush.sizePx.toInt()} px"
                             },
                         )
                         renderer.post(
@@ -471,16 +464,14 @@ class CanvasView(
                     event.pointerCount,
                     event.eventTime,
                 )
-                // A second finger arrived: abandon any wet stroke and start navigating.
                 if (mode == Mode.DRAW) {
-                    renderer.post(
-                        CanvasRenderer.EngineEvent.End { committed ->
-                            if (committed) post { onArtworkChanged?.invoke() }
-                        },
-                    )
+                    // Abandon wet single-finger tap/stroke cleanly when a second finger arrives for pinch/tap.
+                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
                     physicalEraserStroke = false
+                    activeStrokeCfg = null
                 }
                 if (event.pointerCount >= 2) beginNavigation(event)
+                requestRender()
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -499,13 +490,20 @@ class CanvasView(
                         updateNavigation(event)
                         requestRender()
                     }
-                    Mode.IDLE -> {}
+                    Mode.IDLE -> Unit
                 }
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                // Dropped to one finger: stay in navigation but rebind pointers, or idle.
-                if (event.pointerCount <= 2) {
+                if (event.pointerCount - 1 >= 2) {
+                    // Rebind to the first two remaining pointers so 3->2 finger transitions stay smooth.
+                    val upIdx = event.actionIndex
+                    val remaining = (0 until event.pointerCount).filter { it != upIdx }
+                    navIdA = event.getPointerId(remaining[0])
+                    navIdB = event.getPointerId(remaining[1])
+                    prevAx = event.getX(remaining[0]); prevAy = event.getY(remaining[0])
+                    prevBx = event.getX(remaining[1]); prevBy = event.getY(remaining[1])
+                } else {
                     mode = Mode.IDLE
                     navIdA = -1; navIdB = -1
                 }
@@ -513,37 +511,27 @@ class CanvasView(
 
             MotionEvent.ACTION_UP -> {
                 if (mode == Mode.DRAW) {
-                    val wasEraser = physicalEraserStroke
                     renderer.post(
                         CanvasRenderer.EngineEvent.End { committed ->
-                            post {
-                                onStrokeInput?.invoke(
-                                    when {
-                                        committed && wasEraser -> "ERASER DRAWN · CEL ${cfg.targetSurfaceId}"
-                                        committed -> "INK DRAWN · CEL ${cfg.targetSurfaceId}"
-                                        wasEraser -> "ERASER · NO PIXELS COMMITTED"
-                                        else -> "INK · NO PIXELS COMMITTED"
-                                    },
-                                )
-                                if (committed) onArtworkChanged?.invoke()
-                            }
+                            if (committed) post { onArtworkChanged?.invoke() }
                         },
                     )
                 } else {
                     when (multiFingerTap.onAllPointersUp(event.eventTime)) {
                         MultiFingerTapDetector.TapAction.UNDO -> {
                             undo()
-                            onStrokeInput?.invoke("GESTURE · UNDO")
+                            onStrokeInput?.invoke("Undo")
                         }
                         MultiFingerTapDetector.TapAction.REDO -> {
                             redo()
-                            onStrokeInput?.invoke("GESTURE · REDO")
+                            onStrokeInput?.invoke("Redo")
                         }
                         MultiFingerTapDetector.TapAction.NONE -> Unit
                     }
                 }
                 multiFingerTap.reset()
                 physicalEraserStroke = false
+                activeStrokeCfg = null
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1
                 requestRender()
@@ -551,10 +539,11 @@ class CanvasView(
 
             MotionEvent.ACTION_CANCEL -> {
                 if (mode == Mode.DRAW) {
-                    renderer.post(CanvasRenderer.EngineEvent.End {})
+                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
                 }
                 multiFingerTap.reset()
                 physicalEraserStroke = false
+                activeStrokeCfg = null
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1
                 requestRender()
@@ -573,6 +562,10 @@ class CanvasView(
         prevBx = event.getX(1); prevBy = event.getY(1)
     }
 
+    /**
+     * Pure two-finger pan + pinch-zoom (rotation-free, matching Glass Horizon GH-055 so
+     * pinching never accidentally twists the paper).
+     */
     private fun updateNavigation(event: MotionEvent) {
         val ia = event.findPointerIndex(navIdA)
         val ib = event.findPointerIndex(navIdB)
@@ -580,17 +573,183 @@ class CanvasView(
         val curAx = event.getX(ia); val curAy = event.getY(ia)
         val curBx = event.getX(ib); val curBy = event.getY(ib)
 
-        var next = viewport.applyGesture(
-            Vec2(prevAx, prevAy), Vec2(prevBx, prevBy),
-            Vec2(curAx, curAy), Vec2(curBx, curBy),
-        )
-        // Clamp zoom about the gesture midpoint so it doesn't run away.
-        val pivotX = (curAx + curBx) * 0.5f
-        val pivotY = (curAy + curBy) * 0.5f
-        next = next.withScaleClamped(minScale, maxScale, pivotX, pivotY)
+        val prevMidX = (prevAx + prevBx) * 0.5f
+        val prevMidY = (prevAy + prevBy) * 0.5f
+        val curMidX = (curAx + curBx) * 0.5f
+        val curMidY = (curAy + curBy) * 0.5f
+
+        val prevDist = hypot((prevBx - prevAx).toDouble(), (prevBy - prevAy).toDouble()).toFloat()
+        val curDist = hypot((curBx - curAx).toDouble(), (curBy - curAy).toDouble()).toFloat()
+        val zoom = if (prevDist > 6f && curDist > 6f) (curDist / prevDist).coerceIn(0.5f, 2.0f) else 1f
+
+        val mBx = curMidX - zoom * prevMidX
+        val mBy = curMidY - zoom * prevMidY
+        var next = viewport.preCompose(zoom, 0f, mBx, mBy)
+        next = next.withScaleClamped(minScale, maxScale, curMidX, curMidY)
+
+        userModifiedViewport = true
         viewport = next
 
         prevAx = curAx; prevAy = curAy
         prevBx = curBx; prevBy = curBy
+    }
+
+    // --- Dedicated EGL14 OpenGL ES 3.0 render thread ------------------------
+
+    private inner class GlRenderThread(
+        private val surfaceTexture: SurfaceTexture,
+        initialWidth: Int,
+        initialHeight: Int,
+    ) : Thread("InkFrame-GLThread") {
+        private val lock = Object()
+        private var width = initialWidth
+        private var height = initialHeight
+        private var sizeChanged = true
+        private var dirty = true
+        private var paused = false
+        private var stopped = false
+        private var flushRequested = false
+
+        fun requestRender() {
+            synchronized(lock) {
+                dirty = true
+                lock.notifyAll()
+            }
+        }
+
+        fun onSizeChanged(w: Int, h: Int) {
+            synchronized(lock) {
+                width = w
+                height = h
+                sizeChanged = true
+                dirty = true
+                lock.notifyAll()
+            }
+        }
+
+        fun flushAndPause() {
+            synchronized(lock) {
+                flushRequested = true
+                dirty = true
+                paused = true
+                lock.notifyAll()
+            }
+        }
+
+        fun resumeRendering() {
+            synchronized(lock) {
+                paused = false
+                dirty = true
+                lock.notifyAll()
+            }
+        }
+
+        fun shutdown(flushBackup: Boolean = false) {
+            synchronized(lock) {
+                if (flushBackup) flushRequested = true
+                stopped = true
+                lock.notifyAll()
+            }
+            runCatching { join(1500L) }
+        }
+
+        override fun run() {
+            var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
+            var context: EGLContext = EGL14.EGL_NO_CONTEXT
+            var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+            try {
+                display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+                val version = IntArray(2)
+                check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
+
+                val config = chooseEglConfig(display)
+                val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
+                context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
+                if (context == EGL14.EGL_NO_CONTEXT) {
+                    val es2Attribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+                    context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, es2Attribs, 0)
+                }
+                check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
+
+                val surfAttribs = intArrayOf(EGL14.EGL_NONE)
+                eglSurface = EGL14.eglCreateWindowSurface(display, config, surfaceTexture, surfAttribs, 0)
+                check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface failed" }
+                check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent failed" }
+
+                renderer.onSurfaceCreated(null, null)
+
+                while (true) {
+                    var w = 1
+                    var h = 1
+                    var doResize = false
+                    var doFlushOnly = false
+
+                    var shouldExit = false
+
+                    synchronized(lock) {
+                        while (!stopped && ((paused && !flushRequested) || (!dirty && !sizeChanged && !flushRequested))) {
+                            lock.wait()
+                        }
+                        if (stopped && !flushRequested) {
+                            shouldExit = true
+                        } else {
+                            w = width
+                            h = height
+                            doResize = sizeChanged
+                            doFlushOnly = flushRequested
+                            sizeChanged = false
+                            dirty = false
+                            flushRequested = false
+                        }
+                    }
+                    if (shouldExit) break
+
+                    if (doResize) {
+                        renderer.onSurfaceChanged(null, w, h)
+                    }
+                    renderer.onDrawFrame(null)
+                    EGL14.eglSwapBuffers(display, eglSurface)
+
+                    if (doFlushOnly && stopped) break
+                }
+            } catch (_: InterruptedException) {
+                // Normal shutdown
+            } finally {
+                if (display != EGL14.EGL_NO_DISPLAY) {
+                    EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                    if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, eglSurface)
+                    if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
+                    EGL14.eglTerminate(display)
+                }
+            }
+        }
+
+        private fun chooseEglConfig(display: EGLDisplay): EGLConfig {
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfig = IntArray(1)
+            val es3Attribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT or EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+                EGL14.EGL_NONE,
+            )
+            if (EGL14.eglChooseConfig(display, es3Attribs, 0, configs, 0, 1, numConfig, 0) && numConfig[0] > 0) {
+                return requireNotNull(configs[0])
+            }
+            val es2Attribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_NONE,
+            )
+            check(EGL14.eglChooseConfig(display, es2Attribs, 0, configs, 0, 1, numConfig, 0) && numConfig[0] > 0) {
+                "No suitable RGBA8888 EGLConfig found"
+            }
+            return requireNotNull(configs[0])
+        }
     }
 }

@@ -36,7 +36,8 @@ class CanvasRenderer(
     private val events = ConcurrentLinkedQueue<EngineEvent>()
     @Volatile private var screenW = 1
     @Volatile private var screenH = 1
-    @Volatile var showChecker = true
+    @Volatile var showChecker = false
+    @Volatile var isCircular = false
 
     /** True once at least one GL context has been created (to detect *re*-creation). */
     @Volatile private var hadContext = false
@@ -95,12 +96,13 @@ class CanvasRenderer(
         GLES30.glClearColor(background.r, background.g, background.b, background.a)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         e.composeAndPresent(
-  sceneProvider(),
-  screenW,
-  screenH,
-  showChecker,
-  background,
-  viewport.inverseCoeffs(),
+            sceneProvider(),
+            screenW,
+            screenH,
+            showChecker,
+            background,
+            viewport.inverseCoeffs(),
+            isCircular,
         )
     }
 

@@ -1,8 +1,6 @@
-InkFrame Studio 0.5.0 — Native Android Glass Horizon release:
-• Native Kotlin, Jetpack Compose, and OpenGL ES drawing & animation engine
-• S Pen pressure, tilt, orientation, and physical eraser support
-• Brush Lab with saved custom presets
-• Multi-frame timing (Holds 1–8, Twos, Reverse, Ping-Pong) & onion skin
-• Circular & Rectangular canvases, Zen mode, and 2/3-finger Undo/Redo
-• Offline multi-project gallery, crash-safe recovery, and GIF/MP4/PNG export
-• 100% offline with no ads, accounts, or internet permission
+InkFrame Studio 0.5.1 — Drawing, Pinch-Zoom & Glass Horizon Parity:
+• Fixed touch & stylus drawing and two-finger pan/pinch-zoom with a new TextureView + EGL14 OpenGL ES 3.0 canvas
+• Added draggable circular glass orbs with crisp vector icons, connector wires, and saved positions
+• Added 4 corner & 4 side interactive stage resize handles
+• Rebuilt the bottom proportional film-rail scrubber with draggable playhead
+• Added dark stage matte, crisp paper rim, and GPU circular canvas clipping
