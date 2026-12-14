@@ -173,4 +173,32 @@ class TimelineOpsTest {
     fun insertFrames_rejectsNonPositiveCount() {
         TimelineOps.insertFrames(scene(3, listOf(layer())), at = 0, count = 0)
     }
+
+    @Test
+    fun setAllHolds_setsEveryFrameToTwos() {
+        val s = scene(4, listOf(layer(0 to 1L)))
+        val twos = TimelineOps.setAllHolds(s, 2)
+        assertEquals(listOf(2, 2, 2, 2), twos.holds)
+    }
+
+    @Test
+    fun reverseFrames_reversesCelsAndHolds() {
+        val a = layer(0 to 10L, 2 to 12L)
+        val s = scene(4, listOf(a)).copy(holds = listOf(1, 2, 3, 4))
+        val rev = TimelineOps.reverseFrames(s)
+        assertEquals(listOf(4, 3, 2, 1), rev.holds)
+        assertEquals(10L, rev.layers[0].cels[3]!!.surfaceId)
+        assertEquals(12L, rev.layers[0].cels[1]!!.surfaceId)
+    }
+
+    @Test
+    fun pingPong_appendsMirroredInteriorFrames() {
+        val a = layer(0 to 10L, 1 to 11L, 2 to 12L, 3 to 13L)
+        val s = scene(4, listOf(a)).copy(holds = listOf(1, 2, 3, 1))
+        val pp = TimelineOps.pingPong(s)
+        assertEquals(6, pp.frameCount)
+        assertEquals(listOf(1, 2, 3, 1, 3, 2), pp.holds)
+        assertEquals(12L, pp.layers[0].cels[4]!!.surfaceId)
+        assertEquals(11L, pp.layers[0].cels[5]!!.surfaceId)
+    }
 }

@@ -46,6 +46,23 @@ import com.inkframe.core.model.BrushLabPresets
  */
 @Composable
 fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val presetPrefs = remember(context) {
+        context.getSharedPreferences("glass-horizon-brush-presets", android.content.Context.MODE_PRIVATE)
+    }
+    var savedPresets by remember(presetPrefs) {
+        mutableStateOf(
+            com.inkframe.core.model.BrushPresetCodec.decodeList(
+                presetPrefs.getString("presets_json", "").orEmpty(),
+            ),
+        )
+    }
+    fun persistPresets(next: List<com.inkframe.core.model.NamedBrushPreset>) {
+        savedPresets = next
+        presetPrefs.edit()
+            .putString("presets_json", com.inkframe.core.model.BrushPresetCodec.encodeList(next))
+            .apply()
+    }
     val brushSession = remember(state) { BrushLabSessionRegistry.forState(state) }
     var showBrushLab by rememberSaveable { mutableStateOf(false) }
     var showProjectCreator by rememberSaveable { mutableStateOf(false) }
@@ -62,6 +79,25 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
     LaunchedEffect(observedBrush) {
         val restored = brushSession.observe(observedBrush)
         if (restored != observedBrush) state.updateBrush { restored }
+    }
+
+    LaunchedEffect(state.showBrushSettings) {
+        if (state.showBrushSettings) {
+            state.showBrushSettings = false
+            state.updateBrush { current ->
+                brushSession.record(BrushAdjustments.normalized(current))
+            }
+            showProjectCreator = false
+            showBrushLab = true
+        }
+    }
+
+    LaunchedEffect(state.showProjectCreator) {
+        if (state.showProjectCreator) {
+            state.showProjectCreator = false
+            showBrushLab = false
+            showProjectCreator = true
+        }
     }
 
     // Archive open/recovery restores pixels into the existing engine before replacing the
@@ -81,48 +117,50 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
         }
         val compactHeight = maxHeight < 420.dp
 
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (compactHeight) {
-                CompactHoldControl(
-                    hold = state.currentHold,
-                    onIncrease = { state.adjustCurrentHold(1) },
-                    onDecrease = { state.adjustCurrentHold(-1) },
-                )
-            } else {
-                HoldControl(
-                    hold = state.currentHold,
-                    onIncrease = { state.adjustCurrentHold(1) },
-                    onDecrease = { state.adjustCurrentHold(-1) },
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                GlassCommandButton(
-                    label = "NEW",
-                    actionLabel = "Create a new project",
-                    selected = showProjectCreator,
-                    onClick = {
-                        showBrushLab = false
-                        showProjectCreator = true
-                    },
-                )
-                GlassCommandButton(
-                    label = "LAB",
-                    actionLabel = "Open Brush Lab",
-                    selected = showBrushLab,
-                    onClick = {
-                        state.updateBrush { current ->
-                            brushSession.record(BrushAdjustments.normalized(current))
-                        }
-                        showProjectCreator = false
-                        showBrushLab = true
-                    },
-                )
+        if (!state.zenMode) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (compactHeight) {
+                    CompactHoldControl(
+                        hold = state.currentHold,
+                        onIncrease = { state.adjustCurrentHold(1) },
+                        onDecrease = { state.adjustCurrentHold(-1) },
+                    )
+                } else {
+                    HoldControl(
+                        hold = state.currentHold,
+                        onIncrease = { state.adjustCurrentHold(1) },
+                        onDecrease = { state.adjustCurrentHold(-1) },
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassCommandButton(
+                        label = "NEW",
+                        actionLabel = "Create a new project",
+                        selected = showProjectCreator,
+                        onClick = {
+                            showBrushLab = false
+                            showProjectCreator = true
+                        },
+                    )
+                    GlassCommandButton(
+                        label = "LAB",
+                        actionLabel = "Open Brush Lab",
+                        selected = showBrushLab,
+                        onClick = {
+                            state.updateBrush { current ->
+                                brushSession.record(BrushAdjustments.normalized(current))
+                            }
+                            showProjectCreator = false
+                            showBrushLab = true
+                        },
+                    )
+                }
             }
         }
     }
@@ -130,6 +168,7 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
     if (showBrushLab) {
         GlassBrushLabDialog(
             brush = state.brush,
+            savedPresets = savedPresets,
             onChange = { transform ->
                 state.updateBrush { current -> brushSession.record(transform(current)) }
             },
@@ -138,6 +177,25 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
                     brushSession.record(BrushLabPresets.apply(current, preset))
                 }
                 state.statusMessage = "BRUSH LAB · ${preset.displayName.uppercase()}"
+            },
+            onSavePreset = {
+                val normalized = BrushAdjustments.normalized(state.brush)
+                val label = "${normalized.name} #${savedPresets.size + 1}"
+                val entry = com.inkframe.core.model.NamedBrushPreset(
+                    id = java.util.UUID.randomUUID().toString(),
+                    name = label,
+                    brush = normalized,
+                )
+                persistPresets(listOf(entry) + savedPresets)
+                state.statusMessage = "SAVED PRESET · ${label.uppercase()}"
+            },
+            onApplyNamedPreset = { preset ->
+                state.updateBrush { brushSession.record(preset.brush) }
+                state.statusMessage = "PRESET · ${preset.name.uppercase()}"
+            },
+            onDeletePreset = { preset ->
+                persistPresets(savedPresets.filterNot { it.id == preset.id })
+                state.statusMessage = "DELETED PRESET · ${preset.name.uppercase()}"
             },
             onReset = {
                 state.updateBrush { current -> brushSession.reset(current) }

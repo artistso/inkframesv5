@@ -107,4 +107,21 @@ class StrokeProcessorTest {
         // All dabs should remain on/near the horizontal line (y ~ 0).
         all.forEach { assertTrue("dab strayed: ${it.center.y}", abs(it.center.y) < 5f) }
     }
+
+    @Test
+    fun tiltAndOrientation_broadenAndRotateDabs() {
+        val sp = StrokeProcessor(brush())
+        val tilted = sp.add(
+            InputSample(
+                pos = Vec2(10f, 10f),
+                pressure = 1f,
+                timeMs = 0L,
+                tiltRad = 0.8f,
+                orientationRad = 1.2f,
+            ),
+        )
+        assertEquals(1, tilted.size)
+        assertTrue("expected tilted dab wider than base 20px", tilted[0].size > 25f)
+        assertEquals(1.2f, tilted[0].rotationRad, 1e-3f)
+    }
 }

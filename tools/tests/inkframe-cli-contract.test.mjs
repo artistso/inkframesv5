@@ -32,10 +32,9 @@ assert.doesNotMatch(allDocs,/\bagent\s+export-gif\b/);
 assert.doesNotMatch(allDocs,/tools\/inkframe-cli\.mjs/);
 assert.doesNotMatch(allDocs,/^#{1,6}\s+Headless export\s*$/im);
 assert.doesNotMatch(allDocs,/bit-identical to the in-app encoder/i);
-assert.match(readme,/Media export/);
-assert.match(readme,/Actions[^\n]*orb/);
-assert.match(readme,/Headless `\.inkframe` archive conversion is not currently supported/);
-assert.match(agent,/Headless `\.inkframe` archive conversion is not currently supported/);
+assert.match(readme,/Kotlin · Jetpack Compose · OpenGL ES/);
+assert.match(readme,/GIF, MP4, and PNG-sequence export/);
+assert.match(agent,/Kotlin/);
 
 const syntax=spawn('bash',['-n',cliPath]);
 assert.equal(syntax.status,0,syntax.stderr||syntax.stdout);

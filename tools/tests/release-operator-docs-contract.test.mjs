@@ -21,19 +21,17 @@ for (const [path, content] of [
   assert.doesNotMatch(content, /\b0\.2\.0\b/, `${path} must not hard-code obsolete 0.2.0 release instructions`);
 }
 
-for (const job of [
-  'Web and Brush Engine V2',
-  'Unit tests (JVM)',
-  'Build debug APK',
-  'Verify signed production APK and AAB',
+for (const gate of [
+  'native Glass Horizon boundary check',
+  'release Kotlin compile and native tests',
+  'stable non-debuggable QA APK build',
+  'android.permission.INTERNET',
 ]) {
-  assert.match(checklist, new RegExp(`\\*\\*${job.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\*\\*`));
+  assert.ok(checklist.includes(gate), `RELEASE_CHECKLIST.md must include native release gate: ${gate}`);
 }
 
-const metadataVersionCommand = 'VERSION="$(node -p "require(\'./web/metadata.json\').version")"';
-assert.ok(checklist.includes(metadataVersionCommand), 'release checklist must derive the tag from metadata');
-assert.ok(releasing.includes(metadataVersionCommand), 'release guide must derive the tag from metadata');
-assert.match(workflow, /description: Exact version from web\/metadata\.json/);
-assert.match(workflow, /if \[\[ "\$GITHUB_REF_NAME" != "v\$VERSION" \]\]/);
+assert.ok(releasing.includes('gradle/inkframe-app.properties'), 'RELEASING.md must reference gradle/inkframe-app.properties');
+assert.ok(workflow.includes('gradle/inkframe-app.properties'), '.github/workflows/release.yml must read version metadata from gradle/inkframe-app.properties');
+assert.match(workflow, /bundleRelease/);
 
-console.log('✅ Release operator documentation contract passed.');
+console.log('✅ Native release operator documentation contract passed.');

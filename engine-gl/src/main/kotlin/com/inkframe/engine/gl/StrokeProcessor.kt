@@ -4,12 +4,20 @@ import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.catmullRom
 import com.inkframe.core.common.lerp
 import com.inkframe.core.model.Brush
+import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.sin
 
-/** A single sampled point of a stylus stroke. */
-data class InputSample(val pos: Vec2, val pressure: Float, val timeMs: Long)
+/** A single sampled point of a stylus stroke, including optional tilt and orientation radians. */
+data class InputSample(
+    val pos: Vec2,
+    val pressure: Float,
+    val timeMs: Long,
+    val tiltRad: Float = 0f,
+    val orientationRad: Float = 0f,
+)
 
 /**
  * One brush dab ready to be stamped: position, diameter, rotation and per-dab [flow].
@@ -47,11 +55,20 @@ class StrokeProcessor(private val brush: Brush) {
         val prev = smoothed
         val sm = if (prev == null) sample.pos else lerp(prev, sample.pos, 1f - s)
         smoothed = sm
-        raw.add(InputSample(sm, sample.pressure.coerceIn(0f, 1f), sample.timeMs))
+        raw.add(
+            InputSample(
+                pos = sm,
+                pressure = sample.pressure.coerceIn(0f, 1f),
+                timeMs = sample.timeMs,
+                tiltRad = sample.tiltRad.coerceIn(0f, (PI * 0.5).toFloat()),
+                orientationRad = sample.orientationRad,
+            ),
+        )
 
         if (raw.size == 1) {
-            val dab = dabAt(raw.first().pos, raw.first().pressure, 0f)
-            lastCurvePoint = raw.first().pos
+            val first = raw.first()
+            val dab = dabAt(first.pos, first.pressure, first.orientationRad, first.tiltRad, first.orientationRad)
+            lastCurvePoint = first.pos
             lastDabPoint = dab.center
             return listOf(dab)
         }
@@ -82,7 +99,8 @@ class StrokeProcessor(private val brush: Brush) {
         val dabs = ArrayList<Dab>()
         val chord = s1.pos.distanceTo(s2.pos)
         val avgPressure = (s1.pressure + s2.pressure) * 0.5f
-        val diameter = brush.diameterForPressure(avgPressure).coerceAtLeast(0.5f)
+        val avgTilt = (s1.tiltRad + s2.tiltRad) * 0.5f
+        val diameter = effectiveDiameter(avgPressure, avgTilt).coerceAtLeast(0.5f)
         val step = max(0.5f, brush.spacing.coerceAtLeast(0.01f) * diameter)
 
         if (chord <= 0.001f) {
@@ -97,6 +115,8 @@ class StrokeProcessor(private val brush: Brush) {
             val t = i.toFloat() / subdivisions.toFloat()
             val p = catmullRom(s0.pos, s1.pos, s2.pos, s3.pos, t)
             val pressure = lerp(s1.pressure, s2.pressure, t).coerceIn(0f, 1f)
+            val tilt = lerp(s1.tiltRad, s2.tiltRad, t)
+            val orient = lerp(s1.orientationRad, s2.orientationRad, t)
             val delta = previous.distanceTo(p)
             distanceSinceLastDab += delta
 
@@ -105,7 +125,7 @@ class StrokeProcessor(private val brush: Brush) {
                 val ratio = ((delta - overshoot) / delta).coerceIn(0f, 1f)
                 val center = lerp(previous, p, ratio)
                 val angle = atan2(p.y - previous.y, p.x - previous.x)
-                dabs.add(dabAt(center, pressure, angle))
+                dabs.add(dabAt(center, pressure, angle, tilt, orient))
                 lastDabPoint = center
                 distanceSinceLastDab = overshoot
             }
@@ -125,17 +145,32 @@ class StrokeProcessor(private val brush: Brush) {
         val lastDab = lastDabPoint
         if (lastDab == null || lastDab.distanceTo(last.pos) > step * 0.45f) {
             val prevPoint = if (raw.size >= 2) raw[raw.size - 2].pos else last.pos
-            dabs.add(dabAt(last.pos, last.pressure, atan2(last.pos.y - prevPoint.y, last.pos.x - prevPoint.x)))
+            val travelAngle = atan2(last.pos.y - prevPoint.y, last.pos.x - prevPoint.x)
+            dabs.add(dabAt(last.pos, last.pressure, travelAngle, last.tiltRad, last.orientationRad))
             lastDabPoint = last.pos
             lastCurvePoint = last.pos
             distanceSinceLastDab = 0f
         }
     }
 
-    private fun dabAt(p: Vec2, pressure: Float, rotationRad: Float): Dab = Dab(
+    private fun effectiveDiameter(pressure: Float, tiltRad: Float): Float {
+        val base = brush.diameterForPressure(pressure.coerceIn(0f, 1f))
+        if (tiltRad <= 0.1f) return base
+        // Tilting the stylus broadens the stroke smoothly up to +65% at steep shading angles.
+        val tiltFactor = 1f + sin(tiltRad.coerceIn(0f, (PI * 0.5).toFloat())) * 0.65f
+        return base * tiltFactor
+    }
+
+    private fun dabAt(
+        p: Vec2,
+        pressure: Float,
+        travelAngleRad: Float,
+        tiltRad: Float,
+        orientationRad: Float,
+    ): Dab = Dab(
         center = p,
-        size = brush.diameterForPressure(pressure.coerceIn(0f, 1f)),
-        rotationRad = rotationRad,
+        size = effectiveDiameter(pressure, tiltRad),
+        rotationRad = if (tiltRad > 0.1f) orientationRad else travelAngleRad,
         flow = brush.flowForPressure(pressure.coerceIn(0f, 1f)),
     )
 }

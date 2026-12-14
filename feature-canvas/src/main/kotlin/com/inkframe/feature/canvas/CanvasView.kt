@@ -385,6 +385,7 @@ class CanvasView(
     private enum class Mode { IDLE, DRAW, NAVIGATE }
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
+    private val multiFingerTap = MultiFingerTapDetector()
 
     // Cached previous positions of the two navigation pointers (by pointer id).
     private var navIdA = -1
@@ -399,22 +400,33 @@ class CanvasView(
         val cfg = strokeConfig()
 
         fun sample(idx: Int, hist: Int = -1): InputSample {
-            val x: Float; val y: Float; val p: Float
+            val x: Float; val y: Float; val p: Float; val tilt: Float; val orient: Float
             if (hist >= 0) {
                 x = event.getHistoricalX(idx, hist)
                 y = event.getHistoricalY(idx, hist)
                 p = event.getHistoricalPressure(idx, hist).coerceIn(0f, 1f)
+                tilt = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, idx, hist)
+                orient = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, idx, hist)
             } else {
                 x = event.getX(idx); y = event.getY(idx)
                 p = event.getPressure(idx).coerceIn(0f, 1f)
+                tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx)
+                orient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
             }
             val pressure = if (p <= 0f) 0.5f else p
-            return InputSample(toCanvas(x, y), pressure, event.eventTime)
+            return InputSample(toCanvas(x, y), pressure, event.eventTime, tilt, orient)
         }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
+                multiFingerTap.onPointerDown(
+                    event.getPointerId(0),
+                    event.getX(0),
+                    event.getY(0),
+                    event.pointerCount,
+                    event.eventTime,
+                )
                 when {
                     eyedropperActive -> {
                         // Eyedropper: sample the colour under the finger; don't draw.
@@ -451,6 +463,14 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                val idx = event.actionIndex
+                multiFingerTap.onPointerDown(
+                    event.getPointerId(idx),
+                    event.getX(idx),
+                    event.getY(idx),
+                    event.pointerCount,
+                    event.eventTime,
+                )
                 // A second finger arrived: abandon any wet stroke and start navigating.
                 if (mode == Mode.DRAW) {
                     renderer.post(
@@ -463,19 +483,24 @@ class CanvasView(
                 if (event.pointerCount >= 2) beginNavigation(event)
             }
 
-            MotionEvent.ACTION_MOVE -> when (mode) {
-                Mode.DRAW -> {
-                    for (h in 0 until event.historySize) {
-                        renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0, h)))
+            MotionEvent.ACTION_MOVE -> {
+                for (i in 0 until event.pointerCount) {
+                    multiFingerTap.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i))
+                }
+                when (mode) {
+                    Mode.DRAW -> {
+                        for (h in 0 until event.historySize) {
+                            renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0, h)))
+                        }
+                        renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0)))
+                        requestRender()
                     }
-                    renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0)))
-                    requestRender()
+                    Mode.NAVIGATE -> {
+                        updateNavigation(event)
+                        requestRender()
+                    }
+                    Mode.IDLE -> {}
                 }
-                Mode.NAVIGATE -> {
-                    updateNavigation(event)
-                    requestRender()
-                }
-                Mode.IDLE -> {}
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
@@ -486,7 +511,7 @@ class CanvasView(
                 }
             }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
                 if (mode == Mode.DRAW) {
                     val wasEraser = physicalEraserStroke
                     renderer.post(
@@ -504,7 +529,31 @@ class CanvasView(
                             }
                         },
                     )
+                } else {
+                    when (multiFingerTap.onAllPointersUp(event.eventTime)) {
+                        MultiFingerTapDetector.TapAction.UNDO -> {
+                            undo()
+                            onStrokeInput?.invoke("GESTURE · UNDO")
+                        }
+                        MultiFingerTapDetector.TapAction.REDO -> {
+                            redo()
+                            onStrokeInput?.invoke("GESTURE · REDO")
+                        }
+                        MultiFingerTapDetector.TapAction.NONE -> Unit
+                    }
                 }
+                multiFingerTap.reset()
+                physicalEraserStroke = false
+                mode = Mode.IDLE
+                navIdA = -1; navIdB = -1
+                requestRender()
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                if (mode == Mode.DRAW) {
+                    renderer.post(CanvasRenderer.EngineEvent.End {})
+                }
+                multiFingerTap.reset()
                 physicalEraserStroke = false
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1

@@ -34,6 +34,7 @@ data class CanvasSpec(
     val fps: Int = 24,
     val pixelAspect: Float = 1.0f,
     val backgroundColor: RgbaColor = RgbaColor.WHITE,
+    val isCircular: Boolean = false,
 ) {
     init {
         require(widthPx in 1..16384) { "widthPx out of range: $widthPx" }

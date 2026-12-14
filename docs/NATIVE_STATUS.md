@@ -34,9 +34,15 @@ The active Kotlin runtime currently includes these bounded parity slices:
 - a five-layer native Glass Horizon theme world: horizon, rays, fine grain, vignette, and transient glint;
 - the exact binding rose/plum horizon progression plus a complete blue counterpart with persistent native theme selection;
 - landscape corner-derived gradient geometry and draw-time ray feathering that remain consistent across API 26 through API 36;
-- crash-safe local project recovery and native archive save/open.
+- crash-safe local project recovery and native archive save/open;
+- offline multi-project gallery (`LocalProjectGallery` + `GlassProjectGalleryDialog`) with save, open, duplicate, and delete;
+- frosted About and Quick Help modal overlays, Collapse-All control, and Zen canvas-expanded mode;
+- 120-frame perimeter capacity badge and multi-frame timing operations (Twos, Reverse, Ping-Pong);
+- two-finger tap Undo and three-finger tap Redo canvas gestures;
+- stylus tilt and orientation dynamics in `StrokeProcessor` and `CanvasView`;
+- persistent named Brush Lab presets (`BrushPresetCodec`) and persisted Circular Canvas mode with elliptical perimeter frame orbit.
 
-Brush Lab named-preset persistence, `.inkbrush` import/export, Ghost Trail, advanced diagnostic controls, multi-project gallery persistence, thumbnails, duplicate/rename/delete management, durable custom-template storage, final title typography, approved frame-glass optics, eight-node drag persistence, spring radial animation, and the complete live stylus lens are not yet native parity claims.
+`.inkbrush` file import/export, Ghost Trail, canvas edge resize handles, nested radial branches, eight-node drag persistence, and final physical-tablet acceptance remain pending before public Google Play publication.
 
 ## Web reference boundary
 

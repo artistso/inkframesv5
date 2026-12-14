@@ -62,8 +62,12 @@ private val LabAccent = Color(0xFFBB0037)
 @Composable
 internal fun GlassBrushLabDialog(
     brush: Brush,
+    savedPresets: List<com.inkframe.core.model.NamedBrushPreset> = emptyList(),
     onChange: (((Brush) -> Brush) -> Unit),
     onPreset: (BrushLabPreset) -> Unit,
+    onSavePreset: () -> Unit = {},
+    onApplyNamedPreset: (com.inkframe.core.model.NamedBrushPreset) -> Unit = {},
+    onDeletePreset: (com.inkframe.core.model.NamedBrushPreset) -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -191,6 +195,41 @@ internal fun GlassBrushLabDialog(
                     checked = displayBrush.buildUp,
                     onChecked = { enabled -> onChange { BrushAdjustments.withBuildUp(it, enabled) } },
                 )
+
+                LabSectionTitle(
+                    title = "SAVED PRESETS",
+                    subtitle = "Saved locally on this device (${savedPresets.size})",
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LabAction(
+                        label = "SAVE CURRENT PRESET",
+                        selected = false,
+                        modifier = Modifier.weight(1f),
+                        onClick = onSavePreset,
+                    )
+                }
+                savedPresets.forEach { saved ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LabAction(
+                            label = "${saved.name.uppercase()} · ${saved.brush.sizePx.roundToInt()}PX",
+                            selected = false,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onApplyNamedPreset(saved) },
+                        )
+                        LabAction(
+                            label = "DEL",
+                            selected = false,
+                            onClick = { onDeletePreset(saved) },
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

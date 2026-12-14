@@ -6,6 +6,17 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Native Android — Glass Horizon consolidation & Play Store feature parity
+- Cleaned ~27 MB of stray repository root artifacts, retired one-off migration workflows and legacy web injection scripts, and deleted 2,711 lines of unreferenced Compose screens (`GlassHorizonScreen`, `StudioScreen`).
+- Modularized `ClosedBetaGlassHorizonScreen` into `GlassHorizonPalette`, `GlassHorizonChrome`, and `GlassHorizonStage`, and wired the top `Brush Lab` pill and gallery `NEW` action to their native dialogs.
+- Added offline multi-project gallery (`LocalProjectGallery` + `GlassProjectGalleryDialog`) with save, open, duplicate, and delete, plus frosted `GlassAboutDialog` and `GlassQuickHelpDialog` overlays.
+- Added Zen canvas-expanded mode, Collapse-All control, and 120-frame capacity badge on the perimeter frame board.
+- Added multi-frame timing operations (`Twos`, `Reverse`, `Ping-Pong`) in `TimelineOps` and the top `TIMING` drawer.
+- Added two-finger tap Undo and three-finger tap Redo canvas gestures via `MultiFingerTapDetector`.
+- Added stylus tilt and orientation dynamics in `StrokeProcessor` and `CanvasView`.
+- Added persistent named Brush Lab presets (`BrushPresetCodec`) and persisted Circular Canvas mode (`CanvasSpec.isCircular`) with elliptical perimeter frame orbit.
+- Updated Google Play Store listing metadata (`app/src/main/play/listings/en-US/full-description.txt`) to reflect the native Kotlin/Compose/OpenGL ES runtime.
+
 ### Native Android — frame-local web archive import
 - Opening a historical JSON `.inkframe` archive keeps each frame's own layer stack. A layer continues only when the same slot still has the same name, visibility, opacity, and blend; otherwise it becomes its own track and does not hold another frame's pixels.
 - Blends with no native compositor equivalent fail closed instead of being flattened. Circle canvases are reported and stay rectangular.

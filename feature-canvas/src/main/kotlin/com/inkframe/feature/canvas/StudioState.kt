@@ -45,6 +45,8 @@ class StudioState : ViewModel() {
     var eyedropperActive by mutableStateOf(false)
     var fillActive by mutableStateOf(false)
     var showBrushSettings by mutableStateOf(false)
+    var showProjectCreator by mutableStateOf(false)
+    var zenMode by mutableStateOf(false)
     var renamingLayerId by mutableStateOf<String?>(null)
 
     fun commitColor(newColor: RgbaColor) {
@@ -252,6 +254,15 @@ class StudioState : ViewModel() {
         )
     }
 
+    fun toggleCircularCanvas() {
+        val next = !project.canvas.isCircular
+        project = project.copy(
+            canvas = project.canvas.copy(isCircular = next),
+            modifiedAtEpochMs = System.currentTimeMillis(),
+        )
+        statusMessage = if (next) "CANVAS · CIRCLE" else "CANVAS · RECTANGLE"
+    }
+
     fun setCurrentHold(hold: Int) {
         updateScene { TimelineOps.setHold(it, currentFrame, hold) }
         playbackTicksRemaining = currentHold
@@ -372,6 +383,30 @@ class StudioState : ViewModel() {
         updateScene { TimelineOps.extendExposure(it, currentFrame, holdFrames) }
         playbackTicksRemaining = currentHold
         statusMessage = "HOLD · $currentHold"
+    }
+
+    fun applyAllHolds(hold: Int) {
+        updateScene { TimelineOps.setAllHolds(it, hold) }
+        playbackTicksRemaining = currentHold
+        statusMessage = if (hold == 2) "TIMING · ON TWOS" else "TIMING · ALL HOLD $hold"
+    }
+
+    fun reverseScene() {
+        updateScene { TimelineOps.reverseFrames(it) }
+        currentFrame = (scene.frameCount - 1 - currentFrame).coerceIn(0, scene.frameCount - 1)
+        playbackTicksRemaining = currentHold
+        statusMessage = "TIMING · REVERSED"
+    }
+
+    fun pingPongScene() {
+        val before = scene.frameCount
+        updateScene { TimelineOps.pingPong(it) }
+        playbackTicksRemaining = currentHold
+        statusMessage = if (scene.frameCount > before) {
+            "TIMING · PING-PONG (${scene.frameCount} FRAMES)"
+        } else {
+            "TIMING · NEED 3+ FRAMES FOR PING-PONG"
+        }
     }
 
     fun updateLayer(id: String, transform: (Layer) -> Layer) {

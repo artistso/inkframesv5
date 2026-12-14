@@ -171,6 +171,56 @@ object TimelineOps {
         return adjustHold(scene, frame, holdFrames)
     }
 
+    /** Sets every frame's hold count to [hold] (clamped to 1..8), e.g. 1 for ones or 2 for twos. */
+    fun setAllHolds(scene: Scene, hold: Int): Scene {
+        val value = hold.coerceIn(Scene.MIN_HOLD, Scene.MAX_HOLD)
+        return scene.copy(holds = List(scene.frameCount) { value })
+    }
+
+    /** Reverses frame order, cels across all layers, and per-frame holds. */
+    fun reverseFrames(scene: Scene): Scene {
+        val n = scene.frameCount
+        if (n <= 1) return scene
+        val reversedLayers = scene.layers.map { layer ->
+            val remapped = HashMap<Int, Cel>(layer.cels.size)
+            for ((k, v) in layer.cels) {
+                if (k in 0 until n) remapped[n - 1 - k] = v
+            }
+            layer.copy(cels = remapped)
+        }
+        return scene.copy(
+            layers = reversedLayers,
+            holds = scene.holds.reversed(),
+        )
+    }
+
+    /**
+     * Appends mirrored interior frames (`n-2 downTo 1`) to create a seamless ping-pong cycle,
+     * capped at [maxFrames].
+     */
+    fun pingPong(scene: Scene, maxFrames: Int = 120): Scene {
+        val n = scene.frameCount
+        if (n <= 2) return scene
+        val mirrorIndices = (n - 2 downTo 1).take((maxFrames - n).coerceAtLeast(0))
+        if (mirrorIndices.isEmpty()) return scene
+
+        val newCount = n + mirrorIndices.size
+        val mirroredLayers = scene.layers.map { layer ->
+            val remapped = HashMap<Int, Cel>(layer.cels)
+            mirrorIndices.forEachIndexed { offset, srcFrame ->
+                layer.cels[srcFrame]?.let { cel -> remapped[n + offset] = cel }
+            }
+            layer.copy(cels = remapped)
+        }
+        val mirroredHolds = scene.holds + mirrorIndices.map { scene.holdAt(it) }
+        return scene.copy(
+            layers = mirroredLayers,
+            frameCount = newCount,
+            holds = mirroredHolds,
+            playbackRange = 0 until newCount,
+        )
+    }
+
     // ---- Range helpers ------------------------------------------------------
 
     private fun expandRange(range: IntRange, at: Int, count: Int, newFrameCount: Int): IntRange {

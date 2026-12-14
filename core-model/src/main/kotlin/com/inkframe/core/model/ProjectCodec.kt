@@ -46,6 +46,7 @@ object ProjectCodec {
         "fps" to JsonValue.of(c.fps),
         "pixelAspect" to JsonValue.of(c.pixelAspect),
         "background" to encodeColor(c.backgroundColor),
+        "circular" to JsonValue.of(c.isCircular),
     )
 
     private fun encodeColor(c: RgbaColor): JsonValue = JsonValue.arr(
@@ -118,6 +119,7 @@ object ProjectCodec {
         fps = v["fps"].asInt(),
         pixelAspect = v.optional("pixelAspect")?.asFloat() ?: 1f,
         backgroundColor = v.optional("background")?.let { decodeColor(it) } ?: RgbaColor.WHITE,
+        isCircular = v.optional("circular")?.asBool() ?: false,
     )
 
     private fun decodeColor(v: JsonValue): RgbaColor {
