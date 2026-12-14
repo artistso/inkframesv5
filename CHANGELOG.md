@@ -6,6 +6,13 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-14
+
+### Fixed — Single-Finger & Stylus Drawing + Auto-Fit Viewport
+- Removed the redundant outer `pointerInteropFilter` on `AndroidView` in `GlassHorizonStage` that caused Compose to dispatch `ACTION_CANCEL` into `CanvasView.onTouchEvent` immediately after `ACTION_DOWN`, canceling single-finger/stylus strokes before the first dab could commit.
+- Auto-fitted the canvas viewport in `CanvasView.onSurfaceTextureAvailable` and `onSurfaceTextureSizeChanged` and re-fitted on stage resize handle drags so the paper starts centered and fills the stage cleanly without needing to tap `FIT`.
+- Unbound `GL_FRAMEBUFFER` and selected `GL_TEXTURE0` before `glTexSubImage2D` in `GlSurface.writePixels` for driver safety across Android GPUs.
+
 ## [0.5.1] — 2026-12-14
 
 ### Fixed — Canvas Drawing, Pinch-Zoom & Multi-Touch

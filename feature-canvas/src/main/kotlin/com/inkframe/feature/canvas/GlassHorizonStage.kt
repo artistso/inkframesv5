@@ -48,7 +48,6 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun ClosedBetaStage(
     state: StudioState,
@@ -66,7 +65,6 @@ internal fun ClosedBetaStage(
     modifier: Modifier = Modifier,
 ) {
     val isCircular = state.project.canvas.isCircular
-    var hostView by remember { mutableStateOf<CanvasView?>(null) }
 
     Box(modifier.size(frameWidth, frameHeight), contentAlignment = Alignment.Center) {
         ClosedBetaFrameBoard(
@@ -99,11 +97,7 @@ internal fun ClosedBetaStage(
                     .border(1.dp, Color(0x6614000E), paperShape),
             ) {
                 AndroidView(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInteropFilter { motionEvent ->
-                            hostView?.handleCanvasMotionEvent(motionEvent) ?: false
-                        },
+                    modifier = Modifier.fillMaxSize(),
                     factory = { context ->
                         CanvasView(
                             context = context,
@@ -120,7 +114,6 @@ internal fun ClosedBetaStage(
                             },
                             onEngineReady = state::bindEngine,
                         ).also { view ->
-                            hostView = view
                             onCanvasReady(view)
                             view.setShowChecker(state.showChecker)
                             view.setCircularMask(isCircular)
@@ -145,7 +138,6 @@ internal fun ClosedBetaStage(
                         }
                     },
                     update = { view ->
-                        hostView = view
                         view.eyedropperActive = state.eyedropperActive
                         view.fillActive = state.fillActive
                         view.setShowChecker(state.showChecker)

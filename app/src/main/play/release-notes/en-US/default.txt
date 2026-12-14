@@ -1,6 +1,5 @@
-InkFrame Studio 0.5.1 — Drawing, Pinch-Zoom & Glass Horizon Parity:
-• Fixed touch & stylus drawing and two-finger pan/pinch-zoom with a new TextureView + EGL14 OpenGL ES 3.0 canvas
-• Added draggable circular glass orbs with crisp vector icons, connector wires, and saved positions
-• Added 4 corner & 4 side interactive stage resize handles
-• Rebuilt the bottom proportional film-rail scrubber with draggable playhead
-• Added dark stage matte, crisp paper rim, and GPU circular canvas clipping
+InkFrame Studio 0.5.2 — Drawing & Auto-Fit Fix:
+• Fixed single-finger and S Pen drawing strokes being canceled on touch-down
+• Auto-fitted canvas paper cleanly inside the stage on launch and while dragging resize handles
+• Hardened OpenGL texture upload state across Android GPU drivers
+• Includes TextureView + EGL14 pinch-zoom, draggable glass orbs with vector icons, corner/side resize handles, and the proportional film-rail scrubber

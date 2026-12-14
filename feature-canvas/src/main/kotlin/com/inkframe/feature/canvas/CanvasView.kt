@@ -101,14 +101,30 @@ class CanvasView(
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        viewW = w.toFloat()
+        viewH = h.toFloat()
+        if (!viewportInitialized || !userModifiedViewport) {
+            viewportInitialized = true
+            viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+        }
         glThread?.shutdown()
-        glThread = GlRenderThread(surface, width.coerceAtLeast(1), height.coerceAtLeast(1)).also {
+        glThread = GlRenderThread(surface, w, h).also {
             it.start()
         }
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-        glThread?.onSizeChanged(width.coerceAtLeast(1), height.coerceAtLeast(1))
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        viewW = w.toFloat()
+        viewH = h.toFloat()
+        if (!viewportInitialized || !userModifiedViewport) {
+            viewportInitialized = true
+            viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+        }
+        glThread?.onSizeChanged(w, h)
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {

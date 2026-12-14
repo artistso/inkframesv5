@@ -73,6 +73,8 @@ class GlSurface(val width: Int, val height: Int) {
      */
     fun writePixels(x: Int, y: Int, w: Int, h: Int, pixels: ByteBuffer) {
         pixels.position(0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
         GLES30.glTexSubImage2D(

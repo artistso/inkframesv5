@@ -504,8 +504,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     stageHeightDeltaDp = (stageHeightDeltaDp + dominant / documentAspect).coerceIn(-140f, 280f)
                 } else {
                     stageWidthDeltaDp = (stageWidthDeltaDp + dw).coerceIn(-180f, 340f)
-                    stageHeightDeltaDp = (stageHeightDeltaDp + dh).coerceIn(-140f, 280f)
+                    stageHeightDeltaDp = (stageHeightDeltaDp + dh).coerceAtLeast(-140f).coerceAtMost(280f)
                 }
+                canvasView?.fitToScreen()
             },
             onCanvasReady = { view ->
                 canvasView = view
