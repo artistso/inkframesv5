@@ -30,6 +30,7 @@ class CanvasRenderer(
     private val backupStore: SurfaceBackupStore,
     /** Invoked (on the GL thread) after surfaces are restored following context loss. */
     private val onContextRestored: () -> Unit = {},
+    val telemetry: DrawingTelemetry = DrawingTelemetry(),
 ) : GLSurfaceView.Renderer {
 
     private var engine: PaintEngine? = null
@@ -58,9 +59,13 @@ class CanvasRenderer(
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        telemetry.recordGlInfo(
+            GLES30.glGetString(GLES30.GL_RENDERER),
+            GLES30.glGetString(GLES30.GL_VERSION),
+        )
         // A new EGL context: every prior GL surface/texture is now invalid, so always
         // build a fresh engine. The old one's GL handles are gone — nothing to release.
-        val e = PaintEngine(context, canvasWidth, canvasHeight)
+        val e = PaintEngine(context, canvasWidth, canvasHeight, telemetry = telemetry)
         engine = e
 
         val isRecreation = hadContext && backupStore.size > 0
@@ -74,6 +79,7 @@ class CanvasRenderer(
         hadContext = true
         // Always notify the host so it can (re)bind callbacks to the new engine instance.
         onEngineReady(e)
+        pollGlError("onSurfaceCreated")
     }
 
     /**
@@ -92,6 +98,7 @@ class CanvasRenderer(
     override fun onDrawFrame(gl: GL10?) {
         val e = engine ?: return
         drainEvents(e)
+        val specs = sceneProvider()
         val background = backgroundColorProvider()
         // Always re-bind the default window framebuffer before clearing; drainEvents() binds
         // offscreen cel/scratch FBOs (for stamping, compositing, and readPixels), so clearing
@@ -101,7 +108,7 @@ class CanvasRenderer(
         GLES30.glClearColor(0.09f, 0.01f, 0.07f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         e.composeAndPresent(
-            sceneProvider(),
+            specs,
             screenW,
             screenH,
             showChecker,
@@ -109,19 +116,37 @@ class CanvasRenderer(
             viewport.inverseCoeffs(),
             isCircular,
         )
+        telemetry.recordFrame(specs.size)
+        pollGlError("onDrawFrame")
     }
 
     private fun drainEvents(e: PaintEngine) {
         while (true) {
             val ev = events.poll() ?: break
             when (ev) {
-                is EngineEvent.Begin -> e.beginStroke(ev.surfaceId, ev.brush, ev.color, ev.sample)
-                is EngineEvent.Extend -> e.extendStroke(ev.sample)
-                is EngineEvent.End -> ev.onComplete?.invoke(e.endStroke())
+                is EngineEvent.Begin -> {
+                    e.beginStroke(ev.surfaceId, ev.brush, ev.color, ev.sample)
+                    pollGlError("beginStroke")
+                }
+                is EngineEvent.Extend -> {
+                    e.extendStroke(ev.sample)
+                    pollGlError("extendStroke")
+                }
+                is EngineEvent.End -> {
+                    ev.onComplete?.invoke(e.endStroke())
+                    pollGlError("endStroke")
+                }
                 EngineEvent.Undo -> e.undo()
                 EngineEvent.Redo -> e.redo()
                 is EngineEvent.Run -> ev.block(e)
             }
+        }
+    }
+
+    private fun pollGlError(op: String) {
+        val err = GLES30.glGetError()
+        if (err != GLES30.GL_NO_ERROR) {
+            telemetry.recordGlError(op, err)
         }
     }
 }

@@ -20,6 +20,8 @@ class UndoStack(private val capacity: Int = 200) {
 
     val canUndo: Boolean get() = undo.isNotEmpty()
     val canRedo: Boolean get() = redo.isNotEmpty()
+    val undoCount: Int get() = undo.size
+    val redoCount: Int get() = redo.size
     val undoLabel: String? get() = undo.lastOrNull()?.label
     val redoLabel: String? get() = redo.lastOrNull()?.label
 

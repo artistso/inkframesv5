@@ -221,6 +221,35 @@ object TimelineOps {
         )
     }
 
+    /** Reorders authored frame [from] to index [to] across all layers and hold entries. */
+    fun moveFrame(scene: Scene, from: Int, to: Int): Scene {
+        val n = scene.frameCount
+        if (n <= 1) return scene
+        val src = from.coerceIn(0, n - 1)
+        val dst = to.coerceIn(0, n - 1)
+        if (src == dst) return scene
+
+        val order = (0 until n).toMutableList()
+        val moved = order.removeAt(src)
+        order.add(dst, moved)
+        // oldIndex -> newIndex map
+        val newIndexOf = IntArray(n)
+        order.forEachIndexed { newIdx, oldIdx -> newIndexOf[oldIdx] = newIdx }
+
+        val remappedLayers = scene.layers.map { layer ->
+            val remapped = HashMap<Int, Cel>(layer.cels.size)
+            for ((k, v) in layer.cels) {
+                if (k in 0 until n) remapped[newIndexOf[k]] = v
+            }
+            layer.copy(cels = remapped)
+        }
+        val remappedHolds = order.map { oldIdx -> scene.holdAt(oldIdx) }
+        return scene.copy(
+            layers = remappedLayers,
+            holds = remappedHolds,
+        )
+    }
+
     // ---- Range helpers ------------------------------------------------------
 
     private fun expandRange(range: IntRange, at: Int, count: Int, newFrameCount: Int): IntRange {

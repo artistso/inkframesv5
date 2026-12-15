@@ -108,6 +108,38 @@ internal fun GlassQuickHelpDialog(
 }
 
 @Composable
+internal fun GlassReportDialog(
+    palette: BetaPalette,
+    drawingSummary: String,
+    projectSummary: String,
+    copied: Boolean,
+    onCopyReport: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    GlassModalShell(
+        title = "STUDIO REPORT",
+        subtitle = "LIVE DRAWING, TOUCH & OPENGL VERIFICATION",
+        palette = palette,
+        onDismiss = onDismiss,
+    ) {
+        InfoBlock(
+            heading = "DRAWING & ENGINE TELEMETRY",
+            body = drawingSummary,
+            palette = palette,
+        )
+        InfoBlock(
+            heading = "WORKSPACE STATE",
+            body = projectSummary,
+            palette = palette,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ModalPill(if (copied) "COPIED" else "COPY REPORT", palette, selected = true, onClick = onCopyReport)
+            ModalPill("CLOSE", palette, selected = false, onClick = onDismiss)
+        }
+    }
+}
+
+@Composable
 private fun GlassModalShell(
     title: String,
     subtitle: String,

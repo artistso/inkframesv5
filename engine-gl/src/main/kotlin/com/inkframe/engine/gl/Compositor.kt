@@ -102,6 +102,10 @@ class Compositor(context: Context, private val width: Int, private val height: I
             // Swap: result becomes the new "below".
             val tmp = below; below = scratch; scratch = tmp
         }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         return below
     }

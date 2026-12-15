@@ -68,7 +68,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var canvasView by remember { mutableStateOf<CanvasView?>(null) }
     var openNode by rememberSaveable { mutableStateOf<BetaNode?>(null) }
     var showAllRings by rememberSaveable { mutableStateOf(true) }
-    var scrubEnabled by rememberSaveable { mutableStateOf(true) }
+    var timelineOpen by rememberSaveable { mutableStateOf(false) }
     var timingOpen by rememberSaveable { mutableStateOf(false) }
     var theme by rememberSaveable {
         mutableStateOf(BetaTheme.entries.firstOrNull { it.name == storedTheme } ?: BetaTheme.PLUM)
@@ -80,6 +80,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var showGallery by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showHelp by rememberSaveable { mutableStateOf(false) }
+    var showReport by rememberSaveable { mutableStateOf(false) }
+    var reportCopied by remember { mutableStateOf(false) }
+    val rippleController = rememberPrismaticRippleController()
 
     fun refreshGallery() {
         importScope.launch {
@@ -334,23 +337,32 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         canvasView?.requestRender()
     }
 
+    fun buildWorkspaceSummary(): String = GlassCommandPolicy.offlineReport(
+        projectName = state.project.name,
+        widthPx = state.project.canvas.widthPx,
+        heightPx = state.project.canvas.heightPx,
+        fps = state.project.canvas.fps,
+        frameIndex = state.currentFrame,
+        frameCount = state.scene.frameCount,
+        hold = state.currentHold,
+        layerName = state.activeLayer.name,
+        layerCount = state.scene.layers.size,
+        brushName = state.brush.name,
+        brushSizePx = state.brush.sizePx.roundToInt(),
+    )
+
+    fun buildDrawingTelemetrySummary(): String =
+        canvasView?.drawingReport()?.formatForReport() ?: "CanvasView not attached yet"
+
     fun copyOfflineReport() {
-        val report = GlassCommandPolicy.offlineReport(
-            projectName = state.project.name,
-            widthPx = state.project.canvas.widthPx,
-            heightPx = state.project.canvas.heightPx,
-            fps = state.project.canvas.fps,
-            frameIndex = state.currentFrame,
-            frameCount = state.scene.frameCount,
-            hold = state.currentHold,
-            layerName = state.activeLayer.name,
-            layerCount = state.scene.layers.size,
-            brushName = state.brush.name,
-            brushSizePx = state.brush.sizePx.roundToInt(),
-        )
+        val report = buildString {
+            appendLine(buildWorkspaceSummary())
+            appendLine("---")
+            append(buildDrawingTelemetrySummary())
+        }
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         clipboard?.setPrimaryClip(ClipData.newPlainText("InkFrame report", report))
-        state.statusMessage = "REPORT COPIED"
+        reportCopied = true
     }
 
     LaunchedEffect(state.isPlaying, canvasView) {
@@ -393,6 +405,28 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 },
             )
         }
+        var timelineOffset by remember {
+            mutableStateOf(
+                androidx.compose.ui.geometry.Offset(
+                    themePreferences.getFloat("floating_timeline_dx", 0f),
+                    themePreferences.getFloat("floating_timeline_dy", 0f),
+                ),
+            )
+        }
+        var detachedActionOffsets by remember {
+            mutableStateOf(
+                buildMap<String, androidx.compose.ui.geometry.Offset> {
+                    val keys = themePreferences.getStringSet("detached_action_keys", emptySet()).orEmpty()
+                    keys.forEach { key ->
+                        val dx = themePreferences.getFloat("detach_${key}_dx", Float.NaN)
+                        val dy = themePreferences.getFloat("detach_${key}_dy", Float.NaN)
+                        if (!dx.isNaN() && !dy.isNaN()) {
+                            put(key, androidx.compose.ui.geometry.Offset(dx, dy))
+                        }
+                    }
+                },
+            )
+        }
         fun saveNodeOffset(node: BetaNode, offset: androidx.compose.ui.geometry.Offset) {
             nodeOffsets = nodeOffsets + (node to offset)
             themePreferences.edit()
@@ -400,22 +434,54 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 .putFloat("node_${node.name}_dy", offset.y)
                 .apply()
         }
+        fun saveTimelineOffset(offset: androidx.compose.ui.geometry.Offset) {
+            timelineOffset = offset
+            themePreferences.edit()
+                .putFloat("floating_timeline_dx", offset.x)
+                .putFloat("floating_timeline_dy", offset.y)
+                .apply()
+        }
+        fun detachAction(key: String, offset: androidx.compose.ui.geometry.Offset) {
+            val next = detachedActionOffsets + (key to offset)
+            detachedActionOffsets = next
+            themePreferences.edit()
+                .putStringSet("detached_action_keys", next.keys.toSet())
+                .putFloat("detach_${key}_dx", offset.x)
+                .putFloat("detach_${key}_dy", offset.y)
+                .apply()
+        }
+        fun reattachAction(key: String) {
+            val next = detachedActionOffsets - key
+            detachedActionOffsets = next
+            themePreferences.edit()
+                .putStringSet("detached_action_keys", next.keys.toSet())
+                .remove("detach_${key}_dx")
+                .remove("detach_${key}_dy")
+                .apply()
+        }
         fun resetNodeLayout() {
             val editor = themePreferences.edit()
             BetaNode.entries.forEach { n ->
                 editor.remove("node_${n.name}_dx").remove("node_${n.name}_dy")
             }
-            editor.apply()
+            detachedActionOffsets.keys.forEach { key ->
+                editor.remove("detach_${key}_dx").remove("detach_${key}_dy")
+            }
+            editor.remove("detached_action_keys")
+                .remove("floating_timeline_dx")
+                .remove("floating_timeline_dy")
+                .apply()
             nodeOffsets = BetaNode.entries.associateWith { androidx.compose.ui.geometry.Offset.Zero }
+            detachedActionOffsets = emptyMap()
+            timelineOffset = androidx.compose.ui.geometry.Offset.Zero
             stageWidthDeltaDp = 0f
             stageHeightDeltaDp = 0f
             canvasView?.fitToScreen()
-            state.statusMessage = "UI LAYOUT RESET"
         }
 
         val documentAspect = state.project.canvas.aspectRatio
-        val canvasWidthLimit = maxWidth * if (state.zenMode) 0.86f else 0.62f
-        val canvasHeightLimit = maxHeight * if (state.zenMode) 0.84f else 0.58f
+        val canvasWidthLimit = maxWidth * if (state.zenMode) 0.88f else 0.64f
+        val canvasHeightLimit = maxHeight * if (state.zenMode) 0.86f else 0.64f
         val baseCanvasWidth = minOf(canvasWidthLimit, canvasHeightLimit * documentAspect)
         val baseCanvasHeight = baseCanvasWidth / documentAspect
         val canvasWidth = (baseCanvasWidth + stageWidthDeltaDp.dp).coerceIn(200.dp, maxWidth * 0.90f)
@@ -425,7 +491,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val stageTop = if (state.zenMode) {
             maxOf((maxHeight - frameHeight) / 2, 16.dp)
         } else {
-            maxOf((maxHeight - frameHeight) / 2 + 12.dp, 128.dp)
+            maxOf((maxHeight - frameHeight) / 2 + 16.dp, 114.dp)
         }
         val frameLeft = (maxWidth - frameWidth) / 2
         val frameTop = stageTop
@@ -439,24 +505,24 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             ClosedBetaTopCluster(
                 palette = palette,
                 state = state,
+                rippleController = rippleController,
                 showAllRings = showAllRings,
-                scrubEnabled = scrubEnabled,
+                timelineOpen = timelineOpen,
                 timingOpen = timingOpen,
                 onFit = {
                     stageWidthDeltaDp = 0f
                     stageHeightDeltaDp = 0f
                     canvasView?.fitToScreen()
                 },
+                onResetRotation = { canvasView?.snapRotationZero() },
                 onTogglePlayback = ::togglePlayback,
-                onToggleAllRings = {
-                    showAllRings = !showAllRings
-                    state.statusMessage = if (showAllRings) "ALL RINGS" else "THIS RING"
-                },
-                onToggleScrub = {
-                    scrubEnabled = !scrubEnabled
-                    state.statusMessage = if (scrubEnabled) "SCRUB ON" else "SCRUB OFF"
-                },
+                onToggleAllRings = { showAllRings = !showAllRings },
+                onToggleTimeline = { timelineOpen = !timelineOpen },
                 onToggleTiming = { timingOpen = !timingOpen },
+                onOpenReport = {
+                    reportCopied = false
+                    showReport = true
+                },
                 onAdjustHold = { delta -> state.adjustCurrentHold(delta) },
                 onApplyTwos = {
                     state.applyAllHolds(2)
@@ -470,24 +536,23 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     state.pingPongScene()
                     canvasView?.requestRender()
                 },
-                modifier = Modifier.align(Alignment.TopCenter).offset(y = 64.dp),
+                modifier = Modifier.align(Alignment.TopCenter).offset(y = 58.dp),
             )
         } else {
             ClosedBetaPill(
                 text = "EXIT ZEN",
                 palette = palette,
+                rippleController = rippleController,
                 selected = true,
                 modifier = Modifier.align(Alignment.TopEnd).offset(x = (-16).dp, y = 16.dp),
-                onClick = {
-                    state.zenMode = false
-                    state.statusMessage = "STUDIO MODE"
-                },
+                onClick = { state.zenMode = false },
             )
         }
 
         ClosedBetaStage(
             state = state,
             palette = palette,
+            rippleController = rippleController,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight,
             frameWidth = frameWidth,
@@ -495,6 +560,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             showAllRings = showAllRings,
             onFrame = navigate::select,
             onAddFrame = navigate::insert,
+            onMoveFrame = { from, to ->
+                state.moveFrame(from, to)
+                canvasView?.requestRender()
+            },
             onResizeStageDelta = { dwPx, dhPx, proportional ->
                 val dw = with(density) { dwPx.toDp().value }
                 val dh = with(density) { dhPx.toDp().value }
@@ -508,6 +577,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 }
                 canvasView?.fitToScreen()
             },
+            onRotateDeltaDeg = { deltaDeg -> canvasView?.rotateByDegrees(deltaDeg) },
+            onResetRotation = { canvasView?.snapRotationZero() },
             onCanvasReady = { view ->
                 canvasView = view
                 recoveryController.attach(view)
@@ -516,38 +587,24 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             modifier = Modifier.align(Alignment.TopStart).offset(x = frameLeft, y = frameTop),
         )
 
-        if (!state.zenMode) {
-            ClosedBetaScrubRail(
-                state = state,
-                palette = palette,
-                showAllRings = showAllRings,
-                scrubEnabled = scrubEnabled,
-                onPrevious = { navigate.select((state.currentFrame - 1).coerceAtLeast(0)) },
-                onTogglePlay = ::togglePlayback,
-                onNext = { navigate.select((state.currentFrame + 1).coerceAtMost(state.scene.frameCount - 1)) },
-                onFrame = navigate::select,
-                onAddFrame = navigate::insert,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .offset(y = (-10).dp)
-                    .fillMaxWidth(0.76f),
-            )
-        }
-
-        val leftX = 24.dp
-        val rightX = maxWidth - 82.dp
-        val bottomY = maxHeight - 134.dp
-        fun bottomNodeX(slot: Int): Dp = maxWidth * ((slot + 0.5f) / 6f) - 29.dp
+        // Left & right upper/mid concave puck arcs — NOTHING pinned along the bottom edge!
+        val leftX = 20.dp
+        val rightX = maxWidth - 78.dp
+        val leftStep = ((maxHeight * 0.62f - 84.dp) / 4f).coerceIn(72.dp, 102.dp)
+        val rightStep = ((maxHeight * 0.68f - 84.dp) / 5f).coerceIn(66.dp, 92.dp)
 
         if (!state.zenMode) {
             ClosedBetaNode(
                 node = BetaNode.TOOLS,
                 palette = palette,
+                rippleController = rippleController,
                 open = openNode == BetaNode.TOOLS,
                 onToggle = { openNode = openNode.toggle(BetaNode.TOOLS) },
                 actions = DefaultBrushes.all.take(6).map { brush ->
                     BetaAction(
+                        id = brush.id,
                         label = brush.name.uppercase(),
+                        glyph = brush.name.take(2),
                         selected = state.brush.id == brush.id,
                         onLongClick = {
                             state.brush = brush
@@ -555,290 +612,385 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         },
                     ) {
                         state.brush = brush
-                        state.statusMessage = "BRUSH · ${brush.name.uppercase()} (HOLD FOR LAB)"
                     }
                 },
                 fan = Fan.RIGHT,
                 baseX = leftX,
-                baseY = 92.dp,
+                baseY = 84.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.TOOLS] ?: androidx.compose.ui.geometry.Offset.Zero,
                 onDragOffsetChange = { saveNodeOffset(BetaNode.TOOLS, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
             )
             ClosedBetaNode(
                 node = BetaNode.LINE,
                 palette = palette,
+                rippleController = rippleController,
                 open = openNode == BetaNode.LINE,
                 onToggle = { openNode = openNode.toggle(BetaNode.LINE) },
                 actions = listOf(
-                    BetaAction(GlassCommandPolicy.opacityLabel(state.activeLayer.opacity)) {
+                    BetaAction(id = "op", label = GlassCommandPolicy.opacityLabel(state.activeLayer.opacity), glyph = "OP") {
                         val next = GlassCommandPolicy.nextOpacity(state.activeLayer.opacity)
                         state.setLayerOpacity(state.activeLayerId, next)
                         canvasView?.requestRender()
-                        state.statusMessage = "OPACITY · ${GlassCommandPolicy.opacityLabel(next).removePrefix("OP ")}"
                     },
-                    BetaAction("SIZE ${state.brush.sizePx.roundToInt()}") {
+                    BetaAction(id = "sz_reset", label = "SIZE ${state.brush.sizePx.roundToInt()}", glyph = "SZ") {
                         val preset = DefaultBrushes.all.firstOrNull { it.id == state.brush.id }
-                        if (preset != null) {
-                            state.updateBrush { it.copy(sizePx = preset.sizePx) }
-                            state.statusMessage = "SIZE · ${preset.sizePx.roundToInt()}"
-                        }
+                        if (preset != null) state.updateBrush { it.copy(sizePx = preset.sizePx) }
                     },
-                    BetaAction("SIZE +") { state.updateBrush { it.copy(sizePx = (it.sizePx + 2f).coerceAtMost(240f)) } },
-                    BetaAction("SIZE −") { state.updateBrush { it.copy(sizePx = (it.sizePx - 2f).coerceAtLeast(1f)) } },
-                    BetaAction("ONION", selected = state.onionSkin.enabled) {
+                    BetaAction(id = "sz_up", label = "SIZE +", glyph = "+") {
+                        state.updateBrush { it.copy(sizePx = (it.sizePx + 4f).coerceAtMost(512f)) }
+                    },
+                    BetaAction(id = "sz_dn", label = "SIZE −", glyph = "−") {
+                        state.updateBrush { it.copy(sizePx = (it.sizePx - 4f).coerceAtLeast(1f)) }
+                    },
+                    BetaAction(id = "onion", label = "ONION", glyph = "ON", selected = state.onionSkin.enabled) {
                         state.onionSkin = state.onionSkin.copy(enabled = !state.onionSkin.enabled)
+                        state.refreshRenderSnapshot()
                         canvasView?.requestRender()
                     },
-                    BetaAction("CLEAR") {
+                    BetaAction(id = "clear", label = "CLEAR", glyph = "CL") {
                         state.clearCelAtCurrentFrame()
                         canvasView?.requestRender()
                     },
-                    BetaAction("UNDO", selected = state.canUndo) { canvasView?.undo() },
-                    BetaAction("REDO", selected = state.canRedo) { canvasView?.redo() },
+                    BetaAction(id = "undo", label = "UNDO", glyph = "↶", selected = state.canUndo) { canvasView?.undo() },
+                    BetaAction(id = "redo", label = "REDO", glyph = "↷", selected = state.canRedo) { canvasView?.redo() },
                 ),
                 fan = Fan.RIGHT_DOWN,
                 baseX = leftX,
-                baseY = 224.dp,
+                baseY = 84.dp + leftStep,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.LINE] ?: androidx.compose.ui.geometry.Offset.Zero,
                 onDragOffsetChange = { saveNodeOffset(BetaNode.LINE, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
+            )
+            ClosedBetaNode(
+                node = BetaNode.FRAMES,
+                palette = palette,
+                rippleController = rippleController,
+                open = openNode == BetaNode.FRAMES,
+                onToggle = { openNode = openNode.toggle(BetaNode.FRAMES) },
+                actions = listOf(
+                    BetaAction(id = "rail", label = "TIMELINE", glyph = "TL", selected = timelineOpen) { timelineOpen = !timelineOpen },
+                    BetaAction(id = "play", label = "PLAY", glyph = "▶", selected = state.isPlaying) { togglePlayback() },
+                    BetaAction(id = "add", label = "ADD", glyph = "+") { navigate.insert() },
+                    BetaAction(id = "dup", label = "DUP", glyph = "DP") { state.duplicateCelToNextFrame(); canvasView?.requestRender() },
+                    BetaAction(id = "copy", label = "COPY", glyph = "CP") { state.copyCel() },
+                    BetaAction(id = "paste", label = "PASTE", glyph = "PS", selected = state.canPaste) { state.pasteCel(); canvasView?.requestRender() },
+                    BetaAction(id = "del", label = "DEL", glyph = "×") { state.removeFrame(); canvasView?.requestRender() },
+                    BetaAction(id = "loop", label = "LOOP", glyph = "∞", selected = state.scene.loop) { state.toggleLoop() },
+                ),
+                fan = Fan.RIGHT,
+                baseX = leftX,
+                baseY = 84.dp + leftStep * 2f,
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                dragOffsetPx = nodeOffsets[BetaNode.FRAMES] ?: androidx.compose.ui.geometry.Offset.Zero,
+                onDragOffsetChange = { saveNodeOffset(BetaNode.FRAMES, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
+            )
+            ClosedBetaNode(
+                node = BetaNode.LAYERS,
+                palette = palette,
+                rippleController = rippleController,
+                open = openNode == BetaNode.LAYERS,
+                onToggle = { openNode = openNode.toggle(BetaNode.LAYERS) },
+                actions = listOf(
+                    BetaAction(id = "add", label = "ADD", glyph = "+") { state.addLayer(); canvasView?.requestRender() },
+                    BetaAction(id = "next", label = "NEXT", glyph = "NX") {
+                        val layers = state.scene.layers
+                        val current = layers.indexOfFirst { it.id == state.activeLayerId }.coerceAtLeast(0)
+                        state.activeLayerId = layers[(current + 1) % layers.size].id
+                        state.refreshRenderSnapshot()
+                        canvasView?.requestRender()
+                    },
+                    BetaAction(id = "vis", label = "VISIBLE", glyph = "VS", selected = state.activeLayer.visible) {
+                        state.toggleLayerVisible(state.activeLayerId)
+                        canvasView?.requestRender()
+                    },
+                    BetaAction(id = "blend", label = state.activeLayer.blendMode.displayName.take(6).uppercase(), glyph = "BL") {
+                        val modes = BlendMode.entries
+                        val next = modes[(modes.indexOf(state.activeLayer.blendMode) + 1) % modes.size]
+                        state.setLayerBlendMode(state.activeLayerId, next)
+                        canvasView?.requestRender()
+                    },
+                    BetaAction(id = "del", label = "DELETE", glyph = "×") { state.deleteLayer(state.activeLayerId); canvasView?.requestRender() },
+                ),
+                fan = Fan.RIGHT,
+                baseX = leftX,
+                baseY = 84.dp + leftStep * 3f,
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                dragOffsetPx = nodeOffsets[BetaNode.LAYERS] ?: androidx.compose.ui.geometry.Offset.Zero,
+                onDragOffsetChange = { saveNodeOffset(BetaNode.LAYERS, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
+            )
+            ClosedBetaNode(
+                node = BetaNode.STUDIO,
+                palette = palette,
+                rippleController = rippleController,
+                open = openNode == BetaNode.STUDIO,
+                onToggle = { openNode = openNode.toggle(BetaNode.STUDIO) },
+                actions = listOf(
+                    BetaAction(id = "about", label = "ABOUT", glyph = "i") { showAbout = true },
+                    BetaAction(id = "help", label = "HELP", glyph = "?") { showHelp = true },
+                    BetaAction(id = "zen", label = "ZEN", glyph = "ZN", selected = state.zenMode) {
+                        openNode = null
+                        state.zenMode = !state.zenMode
+                    },
+                    BetaAction(id = "reset_ui", label = "RESET UI", glyph = "RS") { resetNodeLayout() },
+                ),
+                fan = Fan.RIGHT,
+                baseX = leftX,
+                baseY = 84.dp + leftStep * 4f,
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                dragOffsetPx = nodeOffsets[BetaNode.STUDIO] ?: androidx.compose.ui.geometry.Offset.Zero,
+                onDragOffsetChange = { saveNodeOffset(BetaNode.STUDIO, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
             )
 
+            // Right arc concave pucks
             ClosedBetaNode(
                 node = BetaNode.COLOR,
                 palette = palette,
+                rippleController = rippleController,
                 open = openNode == BetaNode.COLOR,
                 onToggle = { openNode = openNode.toggle(BetaNode.COLOR) },
-                actions = betaSwatches.map { argb ->
-                    BetaAction("COLOR", color = Color(argb), selected = state.color.toArgb() == argb) {
+                actions = betaSwatches.mapIndexed { idx, argb ->
+                    BetaAction(
+                        id = "swatch_$idx",
+                        label = "#%06X".format(argb and 0xFFFFFF),
+                        color = Color(argb),
+                        selected = state.color.toArgb() == argb,
+                    ) {
                         state.commitColor(RgbaColor.fromArgb(argb))
                         canvasView?.requestRender()
                     }
                 },
                 fan = Fan.LEFT_DOWN,
                 baseX = rightX,
-                baseY = 92.dp,
+                baseY = 84.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.COLOR] ?: androidx.compose.ui.geometry.Offset.Zero,
                 onDragOffsetChange = { saveNodeOffset(BetaNode.COLOR, it) },
-            )
-            ClosedBetaNode(
-                node = BetaNode.FX,
-                palette = palette,
-                open = openNode == BetaNode.FX,
-                onToggle = { openNode = openNode.toggle(BetaNode.FX) },
-                actions = listOf(
-                    BetaAction("CHECKER", selected = state.showChecker) {
-                        state.showChecker = !state.showChecker
-                        canvasView?.setShowChecker(state.showChecker)
-                    },
-                    BetaAction("CIRCLE", selected = state.project.canvas.isCircular) {
-                        state.toggleCircularCanvas()
-                        canvasView?.requestRender()
-                    },
-                    BetaAction("FIT") { canvasView?.fitToScreen() },
-                    BetaAction("100") { canvasView?.resetZoom() },
-                    BetaAction("REPORT") { copyOfflineReport() },
-                ),
-                fan = Fan.LEFT,
-                baseX = rightX,
-                baseY = 196.dp,
-                maxWidth = maxWidth,
-                maxHeight = maxHeight,
-                dragOffsetPx = nodeOffsets[BetaNode.FX] ?: androidx.compose.ui.geometry.Offset.Zero,
-                onDragOffsetChange = { saveNodeOffset(BetaNode.FX, it) },
-            )
-            ClosedBetaNode(
-                node = BetaNode.THEMES,
-                palette = palette,
-                open = openNode == BetaNode.THEMES,
-                onToggle = { openNode = openNode.toggle(BetaNode.THEMES) },
-                actions = listOf(
-                    BetaAction("PLUM", color = betaPalette(BetaTheme.PLUM).accent, selected = theme == BetaTheme.PLUM) { selectTheme(BetaTheme.PLUM) },
-                    BetaAction("BLUE", color = betaPalette(BetaTheme.BLUE).accent, selected = theme == BetaTheme.BLUE) { selectTheme(BetaTheme.BLUE) },
-                ),
-                fan = Fan.LEFT_UP,
-                baseX = rightX,
-                baseY = maxHeight * 0.50f,
-                maxWidth = maxWidth,
-                maxHeight = maxHeight,
-                dragOffsetPx = nodeOffsets[BetaNode.THEMES] ?: androidx.compose.ui.geometry.Offset.Zero,
-                onDragOffsetChange = { saveNodeOffset(BetaNode.THEMES, it) },
-            )
-
-            ClosedBetaNode(
-                node = BetaNode.STUDIO,
-                palette = palette,
-                open = openNode == BetaNode.STUDIO,
-                onToggle = { openNode = openNode.toggle(BetaNode.STUDIO) },
-                actions = listOf(
-                    BetaAction("ABOUT") { showAbout = true },
-                    BetaAction("HELP") { showHelp = true },
-                    BetaAction("ZEN", selected = state.zenMode) {
-                        openNode = null
-                        state.zenMode = !state.zenMode
-                        state.statusMessage = if (state.zenMode) "ZEN MODE" else "STUDIO MODE"
-                    },
-                    BetaAction("RESET UI") { resetNodeLayout() },
-                ),
-                fan = Fan.UP,
-                baseX = bottomNodeX(0),
-                baseY = bottomY,
-                maxWidth = maxWidth,
-                maxHeight = maxHeight,
-                dragOffsetPx = nodeOffsets[BetaNode.STUDIO] ?: androidx.compose.ui.geometry.Offset.Zero,
-                onDragOffsetChange = { saveNodeOffset(BetaNode.STUDIO, it) },
-            )
-            ClosedBetaNode(
-                node = BetaNode.GALLERY,
-                palette = palette,
-                open = openNode == BetaNode.GALLERY,
-                onToggle = { openNode = openNode.toggle(BetaNode.GALLERY) },
-                actions = listOf(
-                    BetaAction("PROJECTS") {
-                        refreshGallery()
-                        showGallery = true
-                    },
-                    BetaAction("NEW") { state.showProjectCreator = true },
-                    BetaAction("OPEN") { openLauncher.launch(MediaTypes.PROJECT_OPEN_MIME_TYPES) },
-                    BetaAction("SAVE") { saveLauncher.launch(MediaTypes.suggestedFileName(state.project.name, MediaTypes.DocumentKind.PROJECT)) },
-                    BetaAction("GIF") { launchExport(ExportManager.ExportFormat.GIF) },
-                    BetaAction("VIDEO") { launchExport(ExportManager.ExportFormat.MP4) },
-                    BetaAction("PNG") { launchExport(ExportManager.ExportFormat.PNG_SEQUENCE) },
-                ),
-                fan = Fan.UP_RIGHT,
-                baseX = bottomNodeX(1),
-                baseY = bottomY,
-                maxWidth = maxWidth,
-                maxHeight = maxHeight,
-                dragOffsetPx = nodeOffsets[BetaNode.GALLERY] ?: androidx.compose.ui.geometry.Offset.Zero,
-                onDragOffsetChange = { saveNodeOffset(BetaNode.GALLERY, it) },
-            )
-            ClosedBetaNode(
-                node = BetaNode.FRAMES,
-                palette = palette,
-                open = openNode == BetaNode.FRAMES,
-                onToggle = { openNode = openNode.toggle(BetaNode.FRAMES) },
-                actions = listOf(
-                    BetaAction("PLAY", selected = state.isPlaying) { togglePlayback() },
-                    BetaAction("ADD") { navigate.insert() },
-                    BetaAction("DUP") { state.duplicateCelToNextFrame(); canvasView?.requestRender() },
-                    BetaAction("CUT") { state.cutCel(); canvasView?.requestRender() },
-                    BetaAction("COPY") { state.copyCel() },
-                    BetaAction("PASTE", selected = state.canPaste) { state.pasteCel(); canvasView?.requestRender() },
-                    BetaAction("DEL") { state.removeFrame(); canvasView?.requestRender() },
-                    BetaAction("LOOP", selected = state.scene.loop) { state.toggleLoop() },
-                ),
-                fan = Fan.UP_RIGHT,
-                baseX = bottomNodeX(2),
-                baseY = bottomY,
-                maxWidth = maxWidth,
-                maxHeight = maxHeight,
-                dragOffsetPx = nodeOffsets[BetaNode.FRAMES] ?: androidx.compose.ui.geometry.Offset.Zero,
-                onDragOffsetChange = { saveNodeOffset(BetaNode.FRAMES, it) },
-            )
-            ClosedBetaNode(
-                node = BetaNode.LAYERS,
-                palette = palette,
-                open = openNode == BetaNode.LAYERS,
-                onToggle = { openNode = openNode.toggle(BetaNode.LAYERS) },
-                actions = listOf(
-                    BetaAction("ADD") { state.addLayer(); canvasView?.requestRender() },
-                    BetaAction("NEXT") {
-                        val layers = state.scene.layers
-                        val current = layers.indexOfFirst { it.id == state.activeLayerId }.coerceAtLeast(0)
-                        state.activeLayerId = layers[(current + 1) % layers.size].id
-                        canvasView?.requestRender()
-                    },
-                    BetaAction("VISIBLE", selected = state.activeLayer.visible) { state.toggleLayerVisible(state.activeLayerId); canvasView?.requestRender() },
-                    BetaAction("BLEND") {
-                        val modes = BlendMode.entries
-                        val next = modes[(modes.indexOf(state.activeLayer.blendMode) + 1) % modes.size]
-                        state.setLayerBlendMode(state.activeLayerId, next)
-                        canvasView?.requestRender()
-                        state.statusMessage = "BLEND · ${next.displayName.uppercase()}"
-                    },
-                    BetaAction("DELETE") { state.deleteLayer(state.activeLayerId); canvasView?.requestRender() },
-                ),
-                fan = Fan.UP,
-                baseX = bottomNodeX(3),
-                baseY = bottomY,
-                maxWidth = maxWidth,
-                maxHeight = maxHeight,
-                dragOffsetPx = nodeOffsets[BetaNode.LAYERS] ?: androidx.compose.ui.geometry.Offset.Zero,
-                onDragOffsetChange = { saveNodeOffset(BetaNode.LAYERS, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
             )
             ClosedBetaNode(
                 node = BetaNode.SELECT,
                 palette = palette,
+                rippleController = rippleController,
                 open = openNode == BetaNode.SELECT,
                 onToggle = { openNode = openNode.toggle(BetaNode.SELECT) },
                 actions = listOf(
-                    BetaAction("FILL", selected = state.fillActive) {
+                    BetaAction(id = "fill", label = "FILL", glyph = "FL", selected = state.fillActive) {
                         state.eyedropperActive = false
                         state.fillActive = !state.fillActive
-                        state.statusMessage = if (state.fillActive) "BUCKET FILL ACTIVE" else "DRAW MODE"
                     },
-                    BetaAction("PICK", selected = state.eyedropperActive) {
+                    BetaAction(id = "pick", label = "PICK", glyph = "PK", selected = state.eyedropperActive) {
                         state.fillActive = false
                         state.eyedropperActive = !state.eyedropperActive
-                        state.statusMessage = if (state.eyedropperActive) "EYEDROPPER ACTIVE" else "DRAW MODE"
                     },
-                    BetaAction("FIT") { canvasView?.fitToScreen() },
-                    BetaAction("100") { canvasView?.resetZoom() },
+                    BetaAction(id = "rot_l", label = "ROT -15°", glyph = "↺") { canvasView?.rotateByDegrees(-15f) },
+                    BetaAction(id = "rot_r", label = "ROT +15°", glyph = "↻") { canvasView?.rotateByDegrees(15f) },
+                    BetaAction(id = "rot_0", label = "ROT 0°", glyph = "0°") { canvasView?.snapRotationZero() },
                 ),
-                fan = Fan.UP_LEFT,
-                baseX = bottomNodeX(4),
-                baseY = bottomY,
+                fan = Fan.LEFT,
+                baseX = rightX,
+                baseY = 84.dp + rightStep,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.SELECT] ?: androidx.compose.ui.geometry.Offset.Zero,
                 onDragOffsetChange = { saveNodeOffset(BetaNode.SELECT, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
+            )
+            ClosedBetaNode(
+                node = BetaNode.FX,
+                palette = palette,
+                rippleController = rippleController,
+                open = openNode == BetaNode.FX,
+                onToggle = { openNode = openNode.toggle(BetaNode.FX) },
+                actions = listOf(
+                    BetaAction(id = "checker", label = "CHECKER", glyph = "CK", selected = state.showChecker) {
+                        state.showChecker = !state.showChecker
+                        canvasView?.setShowChecker(state.showChecker)
+                    },
+                    BetaAction(id = "circle", label = "CIRCLE", glyph = "○", selected = state.project.canvas.isCircular) {
+                        state.toggleCircularCanvas()
+                        canvasView?.requestRender()
+                    },
+                    BetaAction(id = "fit", label = "FIT", glyph = "FT") { canvasView?.fitToScreen() },
+                    BetaAction(id = "zoom100", label = "100%", glyph = "1:1") { canvasView?.resetZoom() },
+                    BetaAction(id = "report", label = "REPORT", glyph = "RP") {
+                        reportCopied = false
+                        showReport = true
+                    },
+                ),
+                fan = Fan.LEFT,
+                baseX = rightX,
+                baseY = 84.dp + rightStep * 2f,
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                dragOffsetPx = nodeOffsets[BetaNode.FX] ?: androidx.compose.ui.geometry.Offset.Zero,
+                onDragOffsetChange = { saveNodeOffset(BetaNode.FX, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
+            )
+            ClosedBetaNode(
+                node = BetaNode.GALLERY,
+                palette = palette,
+                rippleController = rippleController,
+                open = openNode == BetaNode.GALLERY,
+                onToggle = { openNode = openNode.toggle(BetaNode.GALLERY) },
+                actions = listOf(
+                    BetaAction(id = "projects", label = "PROJECTS", glyph = "PR") {
+                        refreshGallery()
+                        showGallery = true
+                    },
+                    BetaAction(id = "new", label = "NEW", glyph = "+") { state.showProjectCreator = true },
+                    BetaAction(id = "open", label = "OPEN", glyph = "OP") { openLauncher.launch(MediaTypes.PROJECT_OPEN_MIME_TYPES) },
+                    BetaAction(id = "save", label = "SAVE", glyph = "SV") {
+                        saveLauncher.launch(MediaTypes.suggestedFileName(state.project.name, MediaTypes.DocumentKind.PROJECT))
+                    },
+                    BetaAction(id = "gif", label = "GIF", glyph = "GF") { launchExport(ExportManager.ExportFormat.GIF) },
+                    BetaAction(id = "mp4", label = "VIDEO", glyph = "MP") { launchExport(ExportManager.ExportFormat.MP4) },
+                    BetaAction(id = "png", label = "PNG", glyph = "PN") { launchExport(ExportManager.ExportFormat.PNG_SEQUENCE) },
+                ),
+                fan = Fan.LEFT,
+                baseX = rightX,
+                baseY = 84.dp + rightStep * 3f,
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                dragOffsetPx = nodeOffsets[BetaNode.GALLERY] ?: androidx.compose.ui.geometry.Offset.Zero,
+                onDragOffsetChange = { saveNodeOffset(BetaNode.GALLERY, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
             )
             ClosedBetaNode(
                 node = BetaNode.REPORT,
                 palette = palette,
+                rippleController = rippleController,
                 open = openNode == BetaNode.REPORT,
                 onToggle = { openNode = openNode.toggle(BetaNode.REPORT) },
                 actions = listOf(
-                    BetaAction("UNDO", selected = state.canUndo) { canvasView?.undo() },
-                    BetaAction("REDO", selected = state.canRedo) { canvasView?.redo() },
-                    BetaAction("COPY") { copyOfflineReport() },
-                    BetaAction("SAVE") { saveLauncher.launch(MediaTypes.suggestedFileName(state.project.name, MediaTypes.DocumentKind.PROJECT)) },
+                    BetaAction(id = "undo", label = "UNDO", glyph = "↶", selected = state.canUndo) { canvasView?.undo() },
+                    BetaAction(id = "redo", label = "REDO", glyph = "↷", selected = state.canRedo) { canvasView?.redo() },
+                    BetaAction(id = "report", label = "REPORT", glyph = "RP") {
+                        reportCopied = false
+                        showReport = true
+                    },
+                    BetaAction(id = "save", label = "SAVE", glyph = "SV") {
+                        saveLauncher.launch(MediaTypes.suggestedFileName(state.project.name, MediaTypes.DocumentKind.PROJECT))
+                    },
                 ),
-                fan = Fan.UP_LEFT,
-                baseX = bottomNodeX(5),
-                baseY = bottomY,
+                fan = Fan.LEFT,
+                baseX = rightX,
+                baseY = 84.dp + rightStep * 4f,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.REPORT] ?: androidx.compose.ui.geometry.Offset.Zero,
                 onDragOffsetChange = { saveNodeOffset(BetaNode.REPORT, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
+            )
+            ClosedBetaNode(
+                node = BetaNode.THEMES,
+                palette = palette,
+                rippleController = rippleController,
+                open = openNode == BetaNode.THEMES,
+                onToggle = { openNode = openNode.toggle(BetaNode.THEMES) },
+                actions = listOf(
+                    BetaAction(id = "plum", label = "PLUM", color = betaPalette(BetaTheme.PLUM).accent, selected = theme == BetaTheme.PLUM) {
+                        selectTheme(BetaTheme.PLUM)
+                    },
+                    BetaAction(id = "blue", label = "BLUE", color = betaPalette(BetaTheme.BLUE).accent, selected = theme == BetaTheme.BLUE) {
+                        selectTheme(BetaTheme.BLUE)
+                    },
+                ),
+                fan = Fan.LEFT_UP,
+                baseX = rightX,
+                baseY = 84.dp + rightStep * 5f,
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                dragOffsetPx = nodeOffsets[BetaNode.THEMES] ?: androidx.compose.ui.geometry.Offset.Zero,
+                onDragOffsetChange = { saveNodeOffset(BetaNode.THEMES, it) },
+                detachedOffsetsPx = detachedActionOffsets,
+                onDetachAction = ::detachAction,
+                onReattachAction = ::reattachAction,
             )
 
-            if (openNode != null || timingOpen) {
+            if (timelineOpen) {
+                val barW = (maxWidth * 0.54f).coerceIn(320.dp, 640.dp)
+                FloatingGlassTimeline(
+                    state = state,
+                    palette = palette,
+                    rippleController = rippleController,
+                    baseX = (maxWidth - barW) / 2,
+                    baseY = 104.dp,
+                    barWidth = barW,
+                    maxWidth = maxWidth,
+                    maxHeight = maxHeight,
+                    dragOffsetPx = timelineOffset,
+                    onDragOffsetChange = ::saveTimelineOffset,
+                    onPrevious = { navigate.select((state.currentFrame - 1).coerceAtLeast(0)) },
+                    onTogglePlay = ::togglePlayback,
+                    onNext = { navigate.select((state.currentFrame + 1).coerceAtMost(state.scene.frameCount - 1)) },
+                    onFrame = navigate::select,
+                    onAddFrame = navigate::insert,
+                    onClose = { timelineOpen = false },
+                )
+            }
+
+            if (openNode != null || timingOpen || timelineOpen) {
                 CollapseAllOrb(
                     palette = palette,
-                    modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-18).dp, y = (-12).dp),
+                    rippleController = rippleController,
+                    modifier = Modifier.align(Alignment.TopEnd).offset(x = (-18).dp, y = 16.dp),
                     onClick = {
                         openNode = null
                         timingOpen = false
-                        state.statusMessage = "CONTROLS COLLAPSED"
+                        timelineOpen = false
                     },
                 )
             }
         }
 
-        state.statusMessage?.let { message ->
-            ClosedBetaHint(
-                text = message,
-                palette = palette,
-                modifier = Modifier.align(Alignment.BottomCenter).offset(y = (-96).dp),
-            )
-        }
+        // Full-screen zero-latency prismatic fluid-mesh tap ripple overlay (never consumes input)
+        PrismaticFluidMeshOverlay(
+            controller = rippleController,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+
+    if (showReport) {
+        GlassReportDialog(
+            palette = palette,
+            drawingSummary = buildDrawingTelemetrySummary(),
+            projectSummary = buildWorkspaceSummary(),
+            copied = reportCopied,
+            onCopyReport = ::copyOfflineReport,
+            onDismiss = { showReport = false },
+        )
     }
 
     if (showGallery) {

@@ -73,7 +73,17 @@ class StudioState : ViewModel() {
     var zoomPercent by mutableStateOf(100)
         private set
 
+    var rotationDegrees by mutableStateOf(0f)
+        private set
+
     fun setZoom(scale: Float) { zoomPercent = (scale * 100f).toInt().coerceAtLeast(1) }
+
+    fun setViewportMetrics(scale: Float, rotationRad: Float) {
+        zoomPercent = (scale * 100f).toInt().coerceAtLeast(1)
+        val deg = Math.toDegrees(rotationRad.toDouble()).toFloat()
+        val norm = ((deg + 180f) % 360f + 360f) % 360f - 180f
+        rotationDegrees = norm
+    }
 
     private var recoveryRestoreClaimed = false
 
@@ -86,17 +96,34 @@ class StudioState : ViewModel() {
     fun markArtworkModified() {
         val now = System.currentTimeMillis()
         project = project.copy(modifiedAtEpochMs = maxOf(now, project.modifiedAtEpochMs + 1L))
+        refreshRenderSnapshot()
     }
 
     val scene: Scene get() = project.activeScene!!
     val activeLayer: Layer get() = scene.layerById(activeLayerId) ?: scene.layers.first()
     val currentHold: Int get() = scene.holdAt(currentFrame)
 
-    // --- Engine wiring -------------------------------------------------------
+    // --- Engine wiring & thread-safe render snapshots ------------------------
 
     private val surfaceIds = AtomicLong(1L)
     @Volatile private var engine: PaintEngine? = null
     var onUiInvalidate: (() -> Unit)? = null
+
+    /** Immutable snapshot read by the GL render thread so it never reads Compose SnapshotState off-thread. */
+    @Volatile var drawSpecsSnapshot: List<PaintEngine.LayerDrawSpec> = emptyList()
+        private set
+
+    @Volatile var backgroundColorSnapshot: RgbaColor = project.canvas.backgroundColor
+        private set
+
+    fun refreshRenderSnapshot() {
+        drawSpecsSnapshot = buildDrawList()
+        backgroundColorSnapshot = project.canvas.backgroundColor
+    }
+
+    init {
+        refreshRenderSnapshot()
+    }
 
     fun bindEngine(e: PaintEngine) {
         engine = e
@@ -110,9 +137,13 @@ class StudioState : ViewModel() {
     fun ensureActiveCel(): Long {
         val layer = activeLayer
         val existing = layer.cels[currentFrame]
-        if (existing != null) return existing.surfaceId
+        if (existing != null) {
+            refreshRenderSnapshot()
+            return existing.surfaceId
+        }
         val sid = surfaceIds.getAndIncrement()
         updateLayer(layer.id) { it.copy(cels = it.cels + (currentFrame to Cel(surfaceId = sid))) }
+        refreshRenderSnapshot()
         return sid
     }
 
@@ -180,12 +211,14 @@ class StudioState : ViewModel() {
         surfaceIds.set(maxId + 1)
         isPlaying = false
         playbackTicksRemaining = firstScene?.holdAt(0) ?: 1
+        refreshRenderSnapshot()
     }
 
     fun setFrame(frame: Int) {
         currentFrame = frame.coerceIn(0, scene.frameCount - 1)
         playbackTicksRemaining = currentHold
         revealFrameLayer()
+        refreshRenderSnapshot()
     }
 
     private fun revealFrameLayer() {
@@ -207,6 +240,7 @@ class StudioState : ViewModel() {
         if (currentFrame !in range || currentFrame == range.last) currentFrame = range.first
         playbackTicksRemaining = currentHold
         isPlaying = true
+        refreshRenderSnapshot()
     }
 
     fun stop() {
@@ -229,6 +263,7 @@ class StudioState : ViewModel() {
         playbackTicksRemaining = tick.ticksRemaining.coerceAtLeast(1)
         revealFrameLayer()
         if (!tick.stillPlaying) isPlaying = false
+        refreshRenderSnapshot()
     }
 
     // --- Playback range, FPS, loop and holds ---------------------------------
@@ -409,6 +444,18 @@ class StudioState : ViewModel() {
         }
     }
 
+    fun moveFrame(from: Int, to: Int) {
+        val n = scene.frameCount
+        if (n <= 1) return
+        val src = from.coerceIn(0, n - 1)
+        val dst = to.coerceIn(0, n - 1)
+        if (src == dst) return
+        updateScene { TimelineOps.moveFrame(it, src, dst) }
+        currentFrame = dst
+        playbackTicksRemaining = currentHold
+        refreshRenderSnapshot()
+    }
+
     fun updateLayer(id: String, transform: (Layer) -> Layer) {
         updateScene { sc -> sc.copy(layers = sc.layers.map { if (it.id == id) transform(it) else it }) }
     }
@@ -418,6 +465,7 @@ class StudioState : ViewModel() {
             scenes = project.scenes.map { if (it.id == scene.id) transform(it) else it },
             modifiedAtEpochMs = System.currentTimeMillis(),
         )
+        refreshRenderSnapshot()
     }
 
     private companion object {

@@ -6,6 +6,23 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+## [0.5.10] — 2026-12-15
+
+### Fixed — Drawing Pipeline, Touch Architecture & Verification
+- Moved canvas touch capture onto a dedicated sibling Compose `pointerInteropFilter` overlay scoped strictly to the paper surface (`GlassHorizonStage`), with `CanvasView` configured as an opaque pure render host (`onTouchEvent = false`, `EGL_WINDOW_BIT`), eliminating `AndroidViewHolder` touch contention and spurious `ACTION_CANCEL` drops.
+- Replaced `GL_POINTS` (`gl_PointSize` / `gl_PointCoord`) dab rendering in `BrushRenderer`, `brush.vert`, and `brush.frag` with 2-triangle quad geometry (`GL_TRIANGLES`, 6 vertices per dab) for identical rendering across Adreno, Mali, and Xclipse GPUs at all brush sizes (`1..512 px`).
+- Added thread-safe `@Volatile` render snapshots (`drawSpecsSnapshot`, `backgroundColorSnapshot`) on `StudioState` so `GlRenderThread` never reads Compose `SnapshotState` off-thread.
+- Unbound `GL_TEXTURE1` and `GL_TEXTURE0` after `Compositor.flatten` and captured any `Throwable` / `glGetError()` into `DrawingTelemetry`.
+- Added `DrawingTelemetry` + one-tap `REPORT` pill in the top bar opening `GlassReportDialog` with live stroke count, last stroke points/dabs/dirtyRect/GPU non-zero pixel count, undo/redo depth, touch action counts, view→canvas coordinates, GL renderer/version/errors, and one-tap clipboard copy.
+
+### Added — Scale, Rotation, Drag-and-Drop, Concave Pucks, Golden Spirals & Prismatic Fluid Mesh
+- Enabled simultaneous two-finger pan, pinch-zoom, and free 360° canvas rotation (`ViewportTransform.applyGesture`), plus a top-bezel `↻ ROTATE` drag handle, `ROT 0°` snap pill, and ±15° / 0° actions.
+- Redesigned primary and child controls as flattened, concave, see-through frosted-glass pucks (`concaveFrostedPuck`) with persistent uppercase labels on every control.
+- Replaced radial arcs with true golden-ratio logarithmic seashell spirals (`GoldenSpiralMath`) and continuous chromatic spiral spline connectors; every child feature puck can be dragged off its spiral to pin independently on screen or dragged back near its parent puck to re-attach (persisted in `SharedPreferences`).
+- Added zero-latency prismatic fluid-mesh chromatic dispersion tap ripples (`PrismaticGlassEffects`) across pills, concave pucks, handles, and timeline controls.
+- Added perimeter frame board drag-to-reorder (`TimelineOps.moveFrame`).
+- Removed bottom-pinned timeline rail, bottom-pinned puck row, right-edge pinned overlay, and interrupting pop-up status banners (`ClosedBetaHint`); replaced the bottom rail with a collapsible, freely draggable `FloatingGlassTimeline` strip.
+
 ## [0.5.3] — 2026-12-14
 
 ### Fixed — Critical OpenGL FBO Clear Bug Wiping Drawn Strokes

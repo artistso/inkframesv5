@@ -38,7 +38,7 @@ class BrushRenderer(context: Context) {
 
     private val vbo: Int
     private val quadVbo: Int
-    private var cpuBuffer: FloatBuffer = directFloatBuffer(INITIAL_DABS * FLOATS_PER_DAB)
+    private var cpuBuffer: FloatBuffer = directFloatBuffer(INITIAL_DABS * VERTS_PER_DAB * FLOATS_PER_VERTEX)
 
     init {
         val ids = IntArray(2)
@@ -86,39 +86,46 @@ class BrushRenderer(context: Context) {
         GLES30.glUniform1f(uHardness, brush.hardness)
         GLES30.glUniform4f(uColor, color.r, color.g, color.b, 1f)
 
-        ensureCapacity(dabs.size)
+        val vertexCount = dabs.size * VERTS_PER_DAB
+        ensureCapacity(vertexCount)
         cpuBuffer.clear()
         for (d in dabs) {
-            cpuBuffer.put(d.center.x)
-            cpuBuffer.put(d.center.y)
-            cpuBuffer.put(d.size)
-            cpuBuffer.put(d.rotationRad)
-            cpuBuffer.put(d.flow)
+            val half = (d.size * 0.5f).coerceAtLeast(0.75f)
+            val x0 = d.center.x - half
+            val y0 = d.center.y - half
+            val x1 = d.center.x + half
+            val y1 = d.center.y + half
+            val flow = d.flow
+            // Triangle 1: TL, BL, TR
+            cpuBuffer.put(x0).put(y0).put(-1f).put(-1f).put(flow)
+            cpuBuffer.put(x0).put(y1).put(-1f).put(1f).put(flow)
+            cpuBuffer.put(x1).put(y0).put(1f).put(-1f).put(flow)
+            // Triangle 2: TR, BL, BR
+            cpuBuffer.put(x1).put(y0).put(1f).put(-1f).put(flow)
+            cpuBuffer.put(x0).put(y1).put(-1f).put(1f).put(flow)
+            cpuBuffer.put(x1).put(y1).put(1f).put(1f).put(flow)
         }
         cpuBuffer.position(0)
 
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
         GLES30.glBufferData(
-            GLES30.GL_ARRAY_BUFFER, dabs.size * FLOATS_PER_DAB * Float.SIZE_BYTES,
+            GLES30.GL_ARRAY_BUFFER, vertexCount * FLOATS_PER_VERTEX * Float.SIZE_BYTES,
             cpuBuffer, GLES30.GL_DYNAMIC_DRAW,
         )
 
-        val stride = FLOATS_PER_DAB * Float.SIZE_BYTES
-        GLES30.glEnableVertexAttribArray(0) // aCenter
+        val stride = FLOATS_PER_VERTEX * Float.SIZE_BYTES
+        GLES30.glEnableVertexAttribArray(0) // aPos
         GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, stride, 0)
-        GLES30.glEnableVertexAttribArray(1) // aSize
-        GLES30.glVertexAttribPointer(1, 1, GLES30.GL_FLOAT, false, stride, 2 * Float.SIZE_BYTES)
-        GLES30.glEnableVertexAttribArray(2) // aAngle
-        GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, stride, 3 * Float.SIZE_BYTES)
-        GLES30.glEnableVertexAttribArray(3) // aFlow
-        GLES30.glVertexAttribPointer(3, 1, GLES30.GL_FLOAT, false, stride, 4 * Float.SIZE_BYTES)
+        GLES30.glEnableVertexAttribArray(1) // aLocal
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, stride, 2 * Float.SIZE_BYTES)
+        GLES30.glEnableVertexAttribArray(2) // aFlow
+        GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, stride, 4 * Float.SIZE_BYTES)
 
-        GLES30.glDrawArrays(GLES30.GL_POINTS, 0, dabs.size)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, vertexCount)
 
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glDisableVertexAttribArray(1)
         GLES30.glDisableVertexAttribArray(2)
-        GLES30.glDisableVertexAttribArray(3)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
 
         // Restore default blend equation and unbind offscreen FBO for subsequent passes.
@@ -185,8 +192,8 @@ class BrushRenderer(context: Context) {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
 
-    private fun ensureCapacity(dabCount: Int) {
-        val needed = dabCount * FLOATS_PER_DAB
+    private fun ensureCapacity(vertexCount: Int) {
+        val needed = vertexCount * FLOATS_PER_VERTEX
         if (cpuBuffer.capacity() < needed) {
             cpuBuffer = directFloatBuffer(needed * 2)
         }
@@ -199,7 +206,8 @@ class BrushRenderer(context: Context) {
     }
 
     private companion object {
-        const val FLOATS_PER_DAB = 5   // x, y, size, angle, flow
+        const val VERTS_PER_DAB = 6
+        const val FLOATS_PER_VERTEX = 5   // x, y, localX, localY, flow
         const val INITIAL_DABS = 1024
     }
 }

@@ -29,6 +29,7 @@ class PaintEngine(
     private val context: Context,
     val canvasWidth: Int,
     val canvasHeight: Int,
+    val telemetry: DrawingTelemetry = DrawingTelemetry(),
 ) {
     private val surfaces = ConcurrentHashMap<Long, GlSurface>()
 
@@ -46,6 +47,7 @@ class PaintEngine(
     private var strokeBrush: Brush? = null
     private var strokeColor: RgbaColor = RgbaColor.BLACK
     private var strokeOpacity: Float = 1f
+    private var strokePointCount: Int = 0
     private val dirty = DirtyRegion()
     private val strokeDabs = ArrayList<Dab>()
 
@@ -98,24 +100,30 @@ class PaintEngine(
         strokeBrush = brush
         strokeColor = color
         strokeOpacity = brush.opacity
+        strokePointCount = 1
         dirty.reset()
         strokeDabs.clear()
 
+        telemetry.recordStrokeBegin(surfaceId, "${brush.name} ${brush.sizePx.toInt()}px", color.toArgb())
         scratch().clear(0f, 0f, 0f, 0f)   // fresh wet layer
         addDabs(activeStroke!!.add(first))
     }
 
     fun extendStroke(sample: InputSample) {
         val proc = activeStroke ?: return
+        strokePointCount += 1
         addDabs(proc.add(sample))
     }
 
     fun endStroke(): Boolean {
         val proc = activeStroke ?: return false
         var didCommit = false
+        var dirtyLabel = "none"
+        var nonZeroPx = 0
         val cel = strokeCel
         val brush = strokeBrush
         val celId = strokeCelId
+        val points = strokePointCount
         if (cel != null && brush != null) {
             addDabs(proc.finish())
 
@@ -123,6 +131,7 @@ class PaintEngine(
             // then to GL's bottom-left origin for pixel read/write.
             val topRect = dirty.toIntRect(canvasWidth, canvasHeight, padding = 2)
             if (topRect != null) {
+                dirtyLabel = "${topRect.x},${topRect.y} ${topRect.w}x${topRect.h}"
                 val glRect = topToGlRect(topRect)
                 val before = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
 
@@ -147,6 +156,7 @@ class PaintEngine(
                 cel.writePixels(glRect.x, glRect.y, glRect.w, glRect.h, committed)
 
                 val after = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
+                nonZeroPx = DrawingTelemetry.countNonZeroAlphaPixels(after)
                 val snapshot = StrokeSnapshot(celId, glRect, before, after)
                 // The stroke is already on the cel, so register without re-applying.
                 undoStack.pushAlreadyApplied(
@@ -156,20 +166,37 @@ class PaintEngine(
                 didCommit = true
             }
         }
+        val dabs = strokeDabs.size
+        telemetry.recordStrokeCommit(
+            committed = didCommit,
+            points = points,
+            dabs = dabs,
+            dirtyRect = dirtyLabel,
+            nonZeroPixels = nonZeroPx,
+            canUndoNow = undoStack.canUndo,
+            canRedoNow = undoStack.canRedo,
+            undoSize = undoStack.undoCount,
+            redoSize = undoStack.redoCount,
+        )
         activeStroke = null
         strokeCel = null
         strokeCelId = -1L
         strokeBrush = null
+        strokePointCount = 0
         strokeDabs.clear()
         return didCommit
     }
 
     /** Discards an in-progress wet stroke without committing pixels (e.g. when a 2nd finger lands for pinch-zoom or 2-finger undo). */
     fun cancelStroke() {
+        if (activeStroke != null) {
+            telemetry.recordStrokeCancel(strokePointCount, strokeDabs.size)
+        }
         activeStroke = null
         strokeCel = null
         strokeCelId = -1L
         strokeBrush = null
+        strokePointCount = 0
         strokeDabs.clear()
         dirty.reset()
         strokeScratch?.clear(0f, 0f, 0f, 0f)
@@ -243,13 +270,19 @@ class PaintEngine(
 
     fun undo(): Boolean {
         val ok = undoStack.undo()
-        if (ok) onHistoryChanged?.invoke()
+        if (ok) {
+            telemetry.recordUndoState(undoStack.canUndo, undoStack.canRedo, undoStack.undoCount, undoStack.redoCount)
+            onHistoryChanged?.invoke()
+        }
         return ok
     }
 
     fun redo(): Boolean {
         val ok = undoStack.redo()
-        if (ok) onHistoryChanged?.invoke()
+        if (ok) {
+            telemetry.recordUndoState(undoStack.canUndo, undoStack.canRedo, undoStack.undoCount, undoStack.redoCount)
+            onHistoryChanged?.invoke()
+        }
         return ok
     }
 

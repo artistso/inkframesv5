@@ -20,6 +20,8 @@ import com.inkframe.core.model.Project
 import com.inkframe.core.model.ProjectPackage
 import com.inkframe.core.model.RgbaColor
 import com.inkframe.engine.gl.CanvasRenderer
+import com.inkframe.engine.gl.DrawingReportSnapshot
+import com.inkframe.engine.gl.DrawingTelemetry
 import com.inkframe.engine.gl.InputSample
 import com.inkframe.engine.gl.PaintEngine
 import com.inkframe.engine.gl.SurfaceBackupStore
@@ -30,7 +32,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
-import kotlin.math.hypot
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Hardware-accelerated OpenGL ES 3.0 drawing surface backed by [TextureView] + [EGL14].
@@ -57,14 +60,17 @@ class CanvasView(
     /** What to draw with right now and where (the active cel's surface). */
     data class StrokeConfig(val targetSurfaceId: Long, val brush: Brush, val color: RgbaColor)
 
+    private val telemetry = DrawingTelemetry()
     private val renderer: CanvasRenderer
     private val backupStore = SurfaceBackupStore()
     private var glThread: GlRenderThread? = null
 
     init {
-        isOpaque = false
-        isClickable = true
-        isFocusable = true
+        isOpaque = true
+        // Compose sibling touch overlay owns MotionEvent dispatch directly so AndroidViewHolder
+        // never competes with Compose hit-testing or synthesizes spurious ACTION_CANCEL events.
+        isClickable = false
+        isFocusable = false
         renderer = CanvasRenderer(
             context = context,
             canvasWidth = canvasWidth,
@@ -74,6 +80,7 @@ class CanvasView(
             onEngineReady = onEngineReady,
             backupStore = backupStore,
             onContextRestored = { post { onContextRestored?.invoke() } },
+            telemetry = telemetry,
         )
         surfaceTextureListener = this
     }
@@ -85,6 +92,8 @@ class CanvasView(
     var onStrokeInput: ((String) -> Unit)? = null
     var onArtworkChanged: (() -> Unit)? = null
     var onColorSampled: ((RgbaColor?) -> Unit)? = null
+
+    fun drawingReport(): DrawingReportSnapshot = telemetry.snapshot()
 
     fun requestRender() {
         glThread?.requestRender()
@@ -341,10 +350,10 @@ class CanvasView(
         set(value) {
             field = value
             renderer.viewport = value
-            onViewportChanged?.invoke(value.scale)
+            onViewportChanged?.invoke(value.scale, value.rotation)
         }
 
-    var onViewportChanged: ((scale: Float) -> Unit)? = null
+    var onViewportChanged: ((scale: Float, rotationRad: Float) -> Unit)? = null
 
     private val minScale = 0.08f
     private val maxScale = 24f
@@ -363,6 +372,27 @@ class CanvasView(
         requestRender()
     }
 
+    /** Rotates the canvas around the center of the view by [deltaDeg] degrees. */
+    fun rotateByDegrees(deltaDeg: Float) {
+        val rad = Math.toRadians(deltaDeg.toDouble())
+        val c = cos(rad).toFloat()
+        val s = sin(rad).toFloat()
+        val cx = viewW * 0.5f
+        val cy = viewH * 0.5f
+        val mBx = cx - (c * cx - s * cy)
+        val mBy = cy - (s * cx + c * cy)
+        userModifiedViewport = true
+        viewport = viewport.preCompose(c, s, mBx, mBy)
+        requestRender()
+    }
+
+    /** Resets canvas rotation to 0 degrees while keeping the current zoom and center. */
+    fun snapRotationZero() {
+        val currentRot = viewport.rotation
+        if (kotlin.math.abs(currentRot) < 1e-4f) return
+        rotateByDegrees((-Math.toDegrees(currentRot.toDouble())).toFloat())
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         viewW = w.toFloat().coerceAtLeast(1f)
@@ -374,14 +404,13 @@ class CanvasView(
         }
     }
 
-    // --- Input arbitration: 1 pointer draws, 2+ pointers pinch/pan/tap ------
+    // --- Input arbitration: 1 pointer draws, 2+ pointers pan/zoom/rotate/tap -
 
     private enum class Mode { IDLE, DRAW, NAVIGATE }
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
     private var activeStrokeCfg: StrokeConfig? = null
     private val multiFingerTap = MultiFingerTapDetector()
-    private var lastEventSignature: Long = -1L
 
     private var navIdA = -1
     private var navIdB = -1
@@ -390,21 +419,23 @@ class CanvasView(
 
     private fun toCanvas(vx: Float, vy: Float): Vec2 = viewport.viewToCanvas(Vec2(vx, vy))
 
+    private fun toolLabel(toolType: Int): String = when (toolType) {
+        MotionEvent.TOOL_TYPE_STYLUS -> "STYLUS"
+        MotionEvent.TOOL_TYPE_ERASER -> "ERASER"
+        MotionEvent.TOOL_TYPE_FINGER -> "FINGER"
+        MotionEvent.TOOL_TYPE_MOUSE -> "MOUSE"
+        else -> "UNKNOWN($toolType)"
+    }
+
     @SuppressLint("ClickableViewAccessibility")
-    override fun onTouchEvent(event: MotionEvent): Boolean = handleCanvasMotionEvent(event)
+    override fun onTouchEvent(event: MotionEvent): Boolean = false
 
     /**
-     * Unified entry point for direct View touch dispatch and Compose `pointerInteropFilter`.
-     * Deduplicates identical `(downTime, eventTime, action)` packets so dual wiring can never
-     * double-stamp a dab while guaranteeing touch delivery across all Android OEMs.
+     * Single uncontested touch entry point driven by the sibling Compose touch-capture
+     * overlay directly over the paper frame. Receives raw Android MotionEvents (including
+     * S Pen pressure, tilt, orientation, hardware eraser, and historical samples).
      */
     fun handleCanvasMotionEvent(event: MotionEvent): Boolean {
-        val sig = (event.downTime xor (event.eventTime shl 16)) xor event.action.toLong()
-        if (sig == lastEventSignature && event.actionMasked != MotionEvent.ACTION_MOVE) {
-            return true
-        }
-        lastEventSignature = sig
-
         fun sample(idx: Int, hist: Int = -1): InputSample {
             val x: Float; val y: Float; val p: Float; val tilt: Float; val orient: Float
             if (hist >= 0) {
@@ -426,10 +457,15 @@ class CanvasView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
+                val vx = event.getX(0)
+                val vy = event.getY(0)
+                val cPos = toCanvas(vx, vy)
+                val toolType = event.getToolType(0)
+                telemetry.recordTouchDown(vx, vy, cPos.x, cPos.y, toolLabel(toolType))
                 multiFingerTap.onPointerDown(
                     event.getPointerId(0),
-                    event.getX(0),
-                    event.getY(0),
+                    vx,
+                    vy,
                     event.pointerCount,
                     event.eventTime,
                 )
@@ -438,29 +474,21 @@ class CanvasView(
                         mode = Mode.IDLE
                         physicalEraserStroke = false
                         activeStrokeCfg = null
-                        sampleColorAtView(event.getX(0), event.getY(0))
+                        sampleColorAtView(vx, vy)
                     }
                     fillActive -> {
                         mode = Mode.IDLE
                         physicalEraserStroke = false
                         val cfg = strokeConfig()
                         activeStrokeCfg = null
-                        floodFillAtView(event.getX(0), event.getY(0), cfg)
+                        floodFillAtView(vx, vy, cfg)
                     }
                     else -> {
                         val cfg = strokeConfig()
                         activeStrokeCfg = cfg
                         mode = Mode.DRAW
-                        val toolType = event.getToolType(0)
                         physicalEraserStroke = isPhysicalEraserTool(toolType)
                         val contactBrush = brushForStylusTool(cfg.brush, toolType)
-                        onStrokeInput?.invoke(
-                            if (physicalEraserStroke) {
-                                "Eraser · ${contactBrush.sizePx.toInt()} px"
-                            } else {
-                                "${contactBrush.name} · ${contactBrush.sizePx.toInt()} px"
-                            },
-                        )
                         renderer.post(
                             CanvasRenderer.EngineEvent.Begin(
                                 cfg.targetSurfaceId, contactBrush, cfg.color, sample(0),
@@ -472,6 +500,7 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                telemetry.recordTouchPointerDown()
                 val idx = event.actionIndex
                 multiFingerTap.onPointerDown(
                     event.getPointerId(idx),
@@ -481,7 +510,7 @@ class CanvasView(
                     event.eventTime,
                 )
                 if (mode == Mode.DRAW) {
-                    // Abandon wet single-finger tap/stroke cleanly when a second finger arrives for pinch/tap.
+                    // Abandon wet single-finger tap/stroke cleanly when a second finger arrives for nav/tap.
                     renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
                     physicalEraserStroke = false
                     activeStrokeCfg = null
@@ -496,6 +525,9 @@ class CanvasView(
                 }
                 when (mode) {
                     Mode.DRAW -> {
+                        val vx = event.getX(0); val vy = event.getY(0)
+                        val cPos = toCanvas(vx, vy)
+                        telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
                         for (h in 0 until event.historySize) {
                             renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0, h)))
                         }
@@ -512,7 +544,6 @@ class CanvasView(
 
             MotionEvent.ACTION_POINTER_UP -> {
                 if (event.pointerCount - 1 >= 2) {
-                    // Rebind to the first two remaining pointers so 3->2 finger transitions stay smooth.
                     val upIdx = event.actionIndex
                     val remaining = (0 until event.pointerCount).filter { it != upIdx }
                     navIdA = event.getPointerId(remaining[0])
@@ -526,6 +557,7 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_UP -> {
+                telemetry.recordTouchUp()
                 if (mode == Mode.DRAW) {
                     renderer.post(
                         CanvasRenderer.EngineEvent.End { committed ->
@@ -534,14 +566,8 @@ class CanvasView(
                     )
                 } else {
                     when (multiFingerTap.onAllPointersUp(event.eventTime)) {
-                        MultiFingerTapDetector.TapAction.UNDO -> {
-                            undo()
-                            onStrokeInput?.invoke("Undo")
-                        }
-                        MultiFingerTapDetector.TapAction.REDO -> {
-                            redo()
-                            onStrokeInput?.invoke("Redo")
-                        }
+                        MultiFingerTapDetector.TapAction.UNDO -> undo()
+                        MultiFingerTapDetector.TapAction.REDO -> redo()
                         MultiFingerTapDetector.TapAction.NONE -> Unit
                     }
                 }
@@ -554,6 +580,7 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                telemetry.recordTouchCancel()
                 if (mode == Mode.DRAW) {
                     renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
                 }
@@ -579,35 +606,28 @@ class CanvasView(
     }
 
     /**
-     * Pure two-finger pan + pinch-zoom (rotation-free, matching Glass Horizon GH-055 so
-     * pinching never accidentally twists the paper).
+     * Simultaneous two-finger pan, pinch-zoom, and free 360-degree rotation.
      */
     private fun updateNavigation(event: MotionEvent) {
         val ia = event.findPointerIndex(navIdA)
         val ib = event.findPointerIndex(navIdB)
         if (ia < 0 || ib < 0) return
-        val curAx = event.getX(ia); val curAy = event.getY(ia)
-        val curBx = event.getX(ib); val curBy = event.getY(ib)
+        val curA = Vec2(event.getX(ia), event.getY(ia))
+        val curB = Vec2(event.getX(ib), event.getY(ib))
+        val prevA = Vec2(prevAx, prevAy)
+        val prevB = Vec2(prevBx, prevBy)
 
-        val prevMidX = (prevAx + prevBx) * 0.5f
-        val prevMidY = (prevAy + prevBy) * 0.5f
-        val curMidX = (curAx + curBx) * 0.5f
-        val curMidY = (curAy + curBy) * 0.5f
+        val curMidX = (curA.x + curB.x) * 0.5f
+        val curMidY = (curA.y + curB.y) * 0.5f
 
-        val prevDist = hypot((prevBx - prevAx).toDouble(), (prevBy - prevAy).toDouble()).toFloat()
-        val curDist = hypot((curBx - curAx).toDouble(), (curBy - curAy).toDouble()).toFloat()
-        val zoom = if (prevDist > 6f && curDist > 6f) (curDist / prevDist).coerceIn(0.5f, 2.0f) else 1f
-
-        val mBx = curMidX - zoom * prevMidX
-        val mBy = curMidY - zoom * prevMidY
-        var next = viewport.preCompose(zoom, 0f, mBx, mBy)
+        var next = viewport.applyGesture(prevA, prevB, curA, curB)
         next = next.withScaleClamped(minScale, maxScale, curMidX, curMidY)
 
         userModifiedViewport = true
         viewport = next
 
-        prevAx = curAx; prevAy = curAy
-        prevBx = curBx; prevBy = curBy
+        prevAx = curA.x; prevAy = curA.y
+        prevBx = curB.x; prevBy = curB.y
     }
 
     // --- Dedicated EGL14 OpenGL ES 3.0 render thread ------------------------
@@ -730,6 +750,8 @@ class CanvasView(
                 }
             } catch (_: InterruptedException) {
                 // Normal shutdown
+            } catch (t: Throwable) {
+                telemetry.recordEngineError(t)
             } finally {
                 if (display != EGL14.EGL_NO_DISPLAY) {
                     EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
@@ -744,6 +766,7 @@ class CanvasView(
             val configs = arrayOfNulls<EGLConfig>(1)
             val numConfig = IntArray(1)
             val es3Attribs = intArrayOf(
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
                 EGL14.EGL_RED_SIZE, 8,
                 EGL14.EGL_GREEN_SIZE, 8,
                 EGL14.EGL_BLUE_SIZE, 8,
@@ -755,6 +778,7 @@ class CanvasView(
                 return requireNotNull(configs[0])
             }
             val es2Attribs = intArrayOf(
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
                 EGL14.EGL_RED_SIZE, 8,
                 EGL14.EGL_GREEN_SIZE, 8,
                 EGL14.EGL_BLUE_SIZE, 8,

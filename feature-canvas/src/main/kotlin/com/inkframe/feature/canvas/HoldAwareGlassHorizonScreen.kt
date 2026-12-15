@@ -115,54 +115,6 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
         key(blankCanvasGeneration) {
             ClosedBetaGlassHorizonScreen(state = state)
         }
-        val compactHeight = maxHeight < 420.dp
-
-        if (!state.zenMode) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (compactHeight) {
-                    CompactHoldControl(
-                        hold = state.currentHold,
-                        onIncrease = { state.adjustCurrentHold(1) },
-                        onDecrease = { state.adjustCurrentHold(-1) },
-                    )
-                } else {
-                    HoldControl(
-                        hold = state.currentHold,
-                        onIncrease = { state.adjustCurrentHold(1) },
-                        onDecrease = { state.adjustCurrentHold(-1) },
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GlassCommandButton(
-                        label = "NEW",
-                        actionLabel = "Create a new project",
-                        selected = showProjectCreator,
-                        onClick = {
-                            showBrushLab = false
-                            showProjectCreator = true
-                        },
-                    )
-                    GlassCommandButton(
-                        label = "LAB",
-                        actionLabel = "Open Brush Lab",
-                        selected = showBrushLab,
-                        onClick = {
-                            state.updateBrush { current ->
-                                brushSession.record(BrushAdjustments.normalized(current))
-                            }
-                            showProjectCreator = false
-                            showBrushLab = true
-                        },
-                    )
-                }
-            }
-        }
     }
 
     if (showBrushLab) {

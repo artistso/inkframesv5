@@ -1,4 +1,5 @@
-InkFrame Studio 0.5.3 — Critical Drawing Fix:
-• Fixed an OpenGL framebuffer bug where glClear wiped the active cel/scratch buffer right after drawing or flood-filling
-• Real-time wet strokes, committed strokes, S Pen pressure/tilt/eraser, and bucket fill now render immediately
-• Includes smooth two-finger pinch-zoom/pan, auto-fitted stage, draggable glass orbs with vector icons, corner/side resize handles, and the film-rail scrubber
+InkFrame Studio 0.5.10 — Drawing Engine, Golden Spirals & Prismatic Glass:
+• Overhauled touch & OpenGL quad brush pipeline with one-tap live REPORT telemetry (strokes, points, GPU pixels, undo depth, GL status)
+• Two-finger pan/zoom/360° rotation, stage rotate/scale handles, and frame drag-to-reorder
+• Flattened concave frosted-glass pucks with labels and detachable golden-ratio seashell spirals
+• Zero-delay prismatic fluid-mesh tap ripples, floating draggable timeline, and clear bottom workspace
