@@ -201,10 +201,24 @@ GlCelImageIO   (engine-gl)   GlSurface <-> PNG bytes (Android)     [GL bridge]
   `GlCelImageIO`, which reads back pixels (`glReadPixels`) → `Bitmap` → PNG, and
   decodes PNG → `Bitmap` → `glTexSubImage2D`. It flips rows because GL is bottom-up
   while `Bitmap` is top-down, so a save→load cycle preserves orientation.
-- `PaintEngine.celImageIO()` binds the bridge to the live surface map;
-  `resetForLoad()` releases GPU surfaces and clears history before a load.
+- `PaintEngine.celImageIO()` binds the bridge to the live surface map, and reads the
+  canvas size at encode/decode time so it survives a resize mid-load.
+- `ProjectPackage.read` accepts an `onDocumentParsed` hook that runs after
+  `document.json` is decoded and before any cel is pushed into `CelImageIO`.
+  `PaintEngine.loadArchive` prepares an isolated surface map, compositor when needed,
+  and normalized CPU snapshots. Only a fully decoded and closed archive replaces live
+  state. Failed staging drops its own resources and preserves history and backups.
+- `DocumentSwitch` reserves the view through main-thread publication. Each save/export
+  checks its activation again on the GL queue before opening a file, stream or descriptor.
+  The main-thread load callback must synchronously call `StudioState.replaceProject`.
+- Mismatched historical rasters retain their top-left overlap. Smaller images receive
+  transparent padding. Pixels outside the declared canvas remain only in the original.
+  Normalized documents get a fresh gallery ID. Recovery preserves its source before writing.
+- `EngineCanvasGuard` fails save/export closed if the engine's canvas ever disagrees with
+  the document's dimensions, and the REPORT telemetry prints the live `Engine canvas` next
+  to the project's canvas so a drift is visible on-device.
 - `CanvasView.saveProject` / `loadProject` perform the pixel work on the GL thread and
-  report results via a callback (the UI bounces them back to the main thread).
+  report save results on GL and load results on the main thread.
 - On load, `StudioState.replaceProject` advances the surface-id counter past every id in
   the loaded document so freshly drawn cels never collide with restored ones.
 - Versioned via `ProjectCodec.FORMAT_VERSION`; loading a newer-than-supported file fails

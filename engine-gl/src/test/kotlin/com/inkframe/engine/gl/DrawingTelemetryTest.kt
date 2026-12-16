@@ -49,6 +49,23 @@ class DrawingTelemetryTest {
     }
 
     @Test
+    fun recordsEngineCanvasAndReportsItAlongsideProjectCanvas() {
+        val telemetry = DrawingTelemetry()
+        assertEquals(0, telemetry.snapshot().engineCanvasWidth)
+        assertTrue(telemetry.snapshot().formatForReport().contains("Engine canvas: uninitialized"))
+
+        telemetry.recordEngineCanvas(1024, 768)
+        val first = telemetry.snapshot()
+        assertEquals(1024, first.engineCanvasWidth)
+        assertEquals(768, first.engineCanvasHeight)
+        assertTrue(first.formatForReport().contains("Engine canvas: 1024x768"))
+
+        // A loaded document re-dimensions the engine; the report follows.
+        telemetry.recordEngineCanvas(512, 512)
+        assertTrue(telemetry.snapshot().formatForReport().contains("Engine canvas: 512x512"))
+    }
+
+    @Test
     fun countsNonZeroAlphaPixelsAccurately() {
         val buf = ByteBuffer.allocateDirect(4 * 4).order(ByteOrder.nativeOrder())
         // Pixel 0: transparent

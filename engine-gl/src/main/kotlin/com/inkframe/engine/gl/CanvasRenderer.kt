@@ -21,8 +21,8 @@ import javax.microedition.khronos.opengles.GL10
  */
 class CanvasRenderer(
     private val context: Context,
-    private val canvasWidth: Int,
-    private val canvasHeight: Int,
+    initialCanvasWidth: Int,
+    initialCanvasHeight: Int,
     private val sceneProvider: () -> List<PaintEngine.LayerDrawSpec>,
     private val backgroundColorProvider: () -> RgbaColor,
     private val onEngineReady: (PaintEngine) -> Unit,
@@ -31,7 +31,17 @@ class CanvasRenderer(
     /** Invoked (on the GL thread) after surfaces are restored following context loss. */
     private val onContextRestored: () -> Unit = {},
     val telemetry: DrawingTelemetry = DrawingTelemetry(),
+    private val switching: () -> Boolean = { false },
 ) : GLSurfaceView.Renderer {
+
+    /**
+     * Canvas dimensions used when a fresh [PaintEngine] is built on EGL context creation.
+     * They follow the live engine after a loaded document re-dimensions it (see
+     * [updateCanvasSize]) so context-loss recovery never reverts to the previous
+     * document's canvas size.
+     */
+    @Volatile private var canvasWidth: Int = initialCanvasWidth
+    @Volatile private var canvasHeight: Int = initialCanvasHeight
 
     private var engine: PaintEngine? = null
     private val events = ConcurrentLinkedQueue<EngineEvent>()
@@ -55,9 +65,26 @@ class CanvasRenderer(
         data class Run(val block: (PaintEngine) -> Unit) : EngineEvent
     }
 
-    fun post(event: EngineEvent) { events.add(event) }
+    fun post(event: EngineEvent) {
+        if (!switching()) events.add(event)
+    }
 
-    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+    /** Loads and checked I/O must always complete their callbacks, even during publication. */
+    fun postControl(block: (PaintEngine) -> Unit) {
+        events.add(EngineEvent.Run(block))
+    }
+
+    /**
+     * Rebinds the canvas dimensions used if this renderer must build a new engine after
+     * EGL context loss. Called by the host after a loaded document re-dimensions the live
+     * engine. Safe from any thread.
+     */
+    fun updateCanvasSize(width: Int, height: Int) {
+        canvasWidth = width
+        canvasHeight = height
+    }
+
+    @Synchronized override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
         telemetry.recordGlInfo(
             GLES30.glGetString(GLES30.GL_RENDERER),
@@ -67,6 +94,7 @@ class CanvasRenderer(
         // build a fresh engine. The old one's GL handles are gone — nothing to release.
         val e = PaintEngine(context, canvasWidth, canvasHeight, telemetry = telemetry)
         engine = e
+        telemetry.recordEngineCanvas(e.canvasWidth, e.canvasHeight)
 
         val isRecreation = hadContext && backupStore.size > 0
         if (isRecreation) {
@@ -87,7 +115,7 @@ class CanvasRenderer(
      * runs on the GL thread before the context is torn down (call from the View's pause).
      */
     fun backupSurfaces() {
-        post(EngineEvent.Run { e -> e.backupSurfaces(backupStore) })
+        postControl { e -> e.backupSurfaces(backupStore) }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -95,9 +123,10 @@ class CanvasRenderer(
         screenH = height.coerceAtLeast(1)
     }
 
-    override fun onDrawFrame(gl: GL10?) {
+    @Synchronized override fun onDrawFrame(gl: GL10?) {
         val e = engine ?: return
         drainEvents(e)
+        if (switching()) return
         val specs = sceneProvider()
         val background = backgroundColorProvider()
         // Always re-bind the default window framebuffer before clearing; drainEvents() binds

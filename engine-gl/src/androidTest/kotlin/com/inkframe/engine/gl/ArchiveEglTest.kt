@@ -1,0 +1,114 @@
+package com.inkframe.engine.gl
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.opengl.EGL14.*
+import android.opengl.EGLConfig
+import androidx.test.platform.app.InstrumentationRegistry
+import com.inkframe.core.model.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+
+/** Device only. Each invocation creates a new unshared EGL context. */
+class ArchiveEglTest {
+    private fun withGl(block: () -> Unit) {
+        val display = eglGetDisplay(EGL_DEFAULT_DISPLAY)
+        check(eglInitialize(display, null, 0, null, 0))
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val configAttrs = intArrayOf(EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, 0x40, EGL_NONE)
+        check(eglChooseConfig(display, configAttrs, 0, configs, 0, 1, IntArray(1), 0))
+        val config = checkNotNull(configs[0])
+        val ctx = eglCreateContext(display, config, EGL_NO_CONTEXT,
+            intArrayOf(EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE), 0)
+        val surface = eglCreatePbufferSurface(display, config,
+            intArrayOf(EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE), 0)
+        try {
+            check(eglMakeCurrent(display, surface, surface, ctx))
+            block()
+        } finally {
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)
+            eglDestroySurface(display, surface)
+            eglDestroyContext(display, ctx)
+            eglTerminate(display)
+        }
+    }
+
+    private fun document(w: Int, h: Int) = Project(name = "Test", canvas = CanvasSpec(w, h),
+        scenes = listOf(Scene(name = "Scene", frameCount = 2, layers = listOf(
+            Layer(name = "Ink", cels = mapOf(0 to Cel(surfaceId = 10), 1 to Cel(surfaceId = 11))),
+        ))))
+
+    private fun archive(doc: Project, corrupt: Boolean, w: Int = doc.canvas.widthPx, h: Int = doc.canvas.heightPx): ByteArray {
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bitmap.setPixel(0, 0, Color.RED)
+        bitmap.setPixel(w - 1, h - 1, Color.BLUE)
+        val png = ByteArrayOutputStream().also { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        bitmap.recycle()
+        return ByteArrayOutputStream().also { out ->
+            ProjectPackage.write(doc, object : ProjectPackage.CelImageIO {
+                override fun encode(surfaceId: Long) =
+                    if (corrupt && surfaceId == 11L) byteArrayOf(1) else png.toByteArray()
+                override fun decode(surfaceId: Long, bytes: ByteArray) = error("Write only")
+            }, out)
+        }.toByteArray()
+    }
+
+    private fun verify(engine: PaintEngine, first: Int, last: Int) {
+        val bytes = checkNotNull(engine.celImageIO().encode(10))
+        val image = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+        try {
+            assertEquals(engine.canvasWidth, image.width)
+            assertEquals(engine.canvasHeight, image.height)
+            assertEquals(first, image.getPixel(0, 0))
+            assertEquals(last, image.getPixel(image.width - 1, image.height - 1))
+        } finally {
+            image.recycle()
+        }
+    }
+
+    @Test fun rejectSecondCelThenSwitchAndRecreateBeforePause() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val backup = SurfaceBackupStore()
+        val a = document(1024, 768)
+        val b = document(512, 512)
+        withGl {
+            val engine = PaintEngine(context, 1024, 768)
+            assertTrue(engine.floodFill(10, 0, 0, RgbaColor.WHITE))
+            engine.backupSurfaces(backup)
+            val old = backup.get(10)
+            for (doc in listOf(a, b)) {
+                val error = runCatching { engine.loadArchive(archive(doc, true).inputStream(), backup) }.exceptionOrNull()
+                assertTrue(error?.message.orEmpty().contains("cel 11"))
+                assertEquals(1024, engine.canvasWidth)
+                assertEquals(768, engine.canvasHeight)
+                assertSame(old, backup.get(10))
+                verify(engine, Color.WHITE, Color.WHITE)
+                assertTrue(engine.undo())
+                verify(engine, 0, 0)
+                assertTrue(engine.redo())
+                verify(engine, Color.WHITE, Color.WHITE)
+                ProjectPackage.write(a, engine.celImageIO(), ByteArrayOutputStream())
+            }
+            for (doc in listOf(b, a, document(512, 768), document(768, 512), b)) {
+                engine.loadArchive(archive(doc, false).inputStream(), backup)
+                assertEquals(doc.canvas.widthPx, engine.canvasWidth)
+                assertEquals(doc.canvas.heightPx, engine.canvasHeight)
+                assertFalse(engine.canUndo)
+                verify(engine, Color.RED, Color.BLUE)
+            }
+        }
+        withGl {
+            val engine = PaintEngine(context, 512, 512)
+            assertEquals(2, engine.restoreSurfaces(backup))
+            verify(engine, Color.RED, Color.BLUE)
+            for ((w, h) in listOf(256 to 128, 1024 to 768)) {
+                val loaded = engine.loadArchive(archive(b, false, w, h).inputStream(), backup)
+                assertEquals(listOf(10L, 11L), loaded.normalized)
+                verify(engine, Color.RED, Color.TRANSPARENT)
+                if (w < 512) assertEquals(Color.BLUE, backup.get(10)!!.argb[(h - 1) * 512 + w - 1])
+            }
+        }
+    }
+}

@@ -77,6 +77,27 @@ class ProjectPackageTest {
         assertEquals(setOf(10L), readIO.decoded.keys)
     }
 
+    @Test(expected = IllegalStateException::class)
+    fun newArchiveRejectsLostCelImageBeforeDecoding() {
+        val intact = ByteArrayOutputStream()
+        ProjectPackage.write(project(), FakeIO(mutableMapOf(10L to byteArrayOf(1), 11L to byteArrayOf(2))), intact)
+        val edited = ByteArrayOutputStream()
+        java.util.zip.ZipInputStream(intact.toByteArray().inputStream()).use { input ->
+            java.util.zip.ZipOutputStream(edited).use { output ->
+                while (true) {
+                    val entry = input.nextEntry ?: break
+                    if (entry.name == "cels/11.png") continue
+                    output.putNextEntry(java.util.zip.ZipEntry(entry.name))
+                    input.copyTo(output)
+                    output.closeEntry()
+                }
+            }
+        }
+        ProjectPackage.read(FakeIO(), edited.toByteArray().inputStream()) {
+            throw AssertionError("A damaged package must never reach staging")
+        }
+    }
+
     @Test
     fun read_ignoresOrphanImagesNotInDocument() {
         // Manually craft a package whose document references {10,11} but contains an
@@ -115,5 +136,139 @@ class ProjectPackageTest {
             java.util.zip.ZipOutputStream(this).finish()
         }
         ProjectPackage.read(FakeIO(), ByteArrayInputStream(empty.toByteArray()))
+    }
+
+    /**
+     * Simulates a GPU engine whose per-cel pixel targets are allocated at the canvas size
+     * of whichever document it currently has open. [decode] records the canvas size it was
+     * bound to at the moment each cel was uploaded, which is what the regression asserts.
+     */
+    private class ResizableEngine(
+        var width: Int,
+        var height: Int,
+        val encoded: Map<Long, ByteArray> = emptyMap(),
+    ) : ProjectPackage.CelImageIO {
+        val decodedAt = LinkedHashMap<Long, Pair<Int, Int>>()
+        val decodedPixels = LinkedHashMap<Long, ByteArray>()
+
+        /** Mirrors PaintEngine.resetForLoad(width, height): clears old state, adopts size. */
+        fun resetForLoad(newWidth: Int, newHeight: Int): Boolean {
+            decodedAt.clear()
+            decodedPixels.clear()
+            if (newWidth == width && newHeight == height) return false
+            width = newWidth
+            height = newHeight
+            return true
+        }
+
+        override fun encode(surfaceId: Long): ByteArray? = encoded[surfaceId]
+
+        override fun decode(surfaceId: Long, bytes: ByteArray) {
+            decodedAt[surfaceId] = width to height
+            decodedPixels[surfaceId] = bytes
+        }
+    }
+
+    @Test
+    fun read_rebindsTargetCanvasToDocumentBeforeDecodingCels() {
+        // Regression for the 0.5.10 REPORT failure: a 512x512 "Pixel art" project was
+        // loaded into a GL engine still sized for the 1024x768 default, so strokes landed
+        // at coordinates outside the document and save/export disagreed on dimensions.
+        val document = Project(
+            id = "pixel",
+            name = "Pixel art",
+            canvas = CanvasSpec(512, 512, 8),
+            scenes = listOf(
+                Scene(
+                    id = "s",
+                    name = "S",
+                    frameCount = 8,
+                    layers = listOf(
+                        Layer(
+                            id = "l", name = "Layer 1",
+                            cels = mapOf(0 to Cel(surfaceId = 10L), 1 to Cel(surfaceId = 11L)),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val writer = ResizableEngine(
+            width = 512, height = 512,
+            encoded = mapOf(10L to byteArrayOf(1, 2, 3), 11L to byteArrayOf(4, 5, 6)),
+        )
+        val zip = ByteArrayOutputStream()
+        ProjectPackage.write(document, writer, zip)
+
+        // The engine was created for a 1024x768 project that was open before the load.
+        val engine = ResizableEngine(width = 1024, height = 768)
+
+        val restored = ProjectPackage.read(engine, ByteArrayInputStream(zip.toByteArray())) { parsed ->
+            engine.resetForLoad(parsed.canvas.widthPx, parsed.canvas.heightPx)
+        }
+
+        assertEquals(512, restored.canvas.widthPx)
+        assertEquals(512, restored.canvas.heightPx)
+        assertEquals(512, engine.width)
+        assertEquals(512, engine.height)
+        // Every cel was decoded only after the engine adopted the loaded document's size.
+        assertEquals(mapOf(10L to (512 to 512), 11L to (512 to 512)), engine.decodedAt)
+        assertArrayEquals(byteArrayOf(1, 2, 3), engine.decodedPixels[10L])
+        assertArrayEquals(byteArrayOf(4, 5, 6), engine.decodedPixels[11L])
+    }
+
+    @Test
+    fun read_hookRunsBeforeAnyCelDecodeAndEvenWithoutCels() {
+        val order = ArrayList<String>()
+        val document = Project(
+            id = "order", name = "Order",
+            canvas = CanvasSpec(256, 128, 12),
+            scenes = listOf(
+                Scene(
+                    id = "s", name = "S", frameCount = 1,
+                    layers = listOf(Layer(id = "l", name = "L", cels = mapOf(0 to Cel(surfaceId = 7L)))),
+                ),
+            ),
+        )
+        val zip = ByteArrayOutputStream()
+        ProjectPackage.write(document, FakeIO(mutableMapOf(7L to byteArrayOf(9))), zip)
+
+        val recordingIO = object : ProjectPackage.CelImageIO {
+            override fun encode(surfaceId: Long): ByteArray? = null
+            override fun decode(surfaceId: Long, bytes: ByteArray) { order += "decode:$surfaceId" }
+        }
+        ProjectPackage.read(recordingIO, ByteArrayInputStream(zip.toByteArray())) {
+            order += "hook:${it.canvas.widthPx}x${it.canvas.heightPx}"
+        }
+        assertEquals(listOf("hook:256x128", "decode:7"), order)
+
+        // A blank document has no cels but the hook still fires once with its canvas.
+        val blank = project().copy(
+            scenes = listOf(Scene(id = "s", name = "S", frameCount = 8, layers = listOf(Layer(id = "l", name = "L")))),
+        )
+        val blankZip = ByteArrayOutputStream()
+        ProjectPackage.write(blank, FakeIO(), blankZip)
+        val seen = ArrayList<String>()
+        ProjectPackage.read(FakeIO(), ByteArrayInputStream(blankZip.toByteArray())) {
+            seen += "${it.canvas.widthPx}x${it.canvas.heightPx}"
+        }
+        assertEquals(listOf("128x128"), seen)
+    }
+
+    @Test
+    fun read_failingHookAbortsBeforeDecodingAndLeavesTargetUntouched() {
+        val document = project()
+        val zip = ByteArrayOutputStream()
+        ProjectPackage.write(document, FakeIO(mutableMapOf(10L to byteArrayOf(1))), zip)
+
+        val io = FakeIO()
+        try {
+            ProjectPackage.read(io, ByteArrayInputStream(zip.toByteArray())) {
+                error("cannot rebind")
+            }
+            org.junit.Assert.fail("Expected the hook failure to abort the read")
+        } catch (expected: IllegalStateException) {
+            assertEquals("cannot rebind", expected.message)
+        }
+        assertTrue(io.decoded.isEmpty())
     }
 }

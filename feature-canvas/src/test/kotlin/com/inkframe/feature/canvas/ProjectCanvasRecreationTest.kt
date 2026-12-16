@@ -29,7 +29,7 @@ class ProjectCanvasRecreationTest {
     }
 
     @Test
-    fun nonblankArchiveDimensionChangeRetainsLoadedEngine() {
+    fun nonblankReplacementDoesNotRequestBlankCanvasRecreation() {
         val current = NativeProjectTemplates.create(
             NativeProjectTemplates.byId("classic")!!,
         )

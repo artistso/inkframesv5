@@ -100,9 +100,8 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 
-    // Archive open/recovery restores pixels into the existing engine before replacing the
-    // Project model, so those paths must not recreate CanvasView. A blank project whose size
-    // changed outside this wrapper (the legacy Gallery NEW action) is safe to recreate.
+    // Archive loads commit staged pixels before model publication. A blank
+    // project can safely recreate the view when its canvas changes.
     LaunchedEffect(observedProject.id) {
         val decision = ProjectCanvasRecreation.observe(canvasSignature, observedProject)
         canvasSignature = decision.nextSignature
@@ -110,8 +109,8 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // CanvasView is constructed with immutable pixel dimensions. This generation advances
-        // only for blank template/custom creation, never for archive open or recovery with art.
+        // This generation advances only for blank template/custom creation. Loads of projects
+        // with artwork keep the view and resize the engine in place instead.
         key(blankCanvasGeneration) {
             ClosedBetaGlassHorizonScreen(state = state)
         }

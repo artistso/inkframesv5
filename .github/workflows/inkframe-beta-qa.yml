@@ -1,0 +1,55 @@
+name: InkFrame beta artwork safety
+
+on:
+  push:
+    branches: ['qa/inkframe-beta-20261216']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inkframe-beta-artwork-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  artwork-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SYSTEM_IMAGE: system-images;android-34;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+      - name: Install the Android build SDK and test emulator
+        run: |
+          sdkmanager --install "platforms;android-34" "platforms;android-36" "build-tools;35.0.0" emulator "$SYSTEM_IMAGE"
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+          echo no | avdmanager create avd --force --name inkframe-artwork-ci --package "$SYSTEM_IMAGE"
+      - name: Compile release Kotlin and run JVM checks
+        run: ./gradlew :app:compileReleaseKotlin test --console=plain
+      - name: Exercise EGL archive tests on Android
+        run: |
+          set -euo pipefail
+          emulator -avd inkframe-artwork-ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          emu_pid=$!
+          trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
+          timeout 240 adb wait-for-device
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          adb shell input keyevent 82
+          ./gradlew :engine-gl:connectedDebugAndroidTest --console=plain
+      - name: Print emulator diagnostics on failure
+        if: failure()
+        run: tail -150 emulator.log 2>/dev/null || true

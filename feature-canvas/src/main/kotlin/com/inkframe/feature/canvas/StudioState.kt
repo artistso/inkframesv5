@@ -31,6 +31,9 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class StudioState : ViewModel() {
 
+    @Volatile internal var activation = Any()
+        private set
+
     var project by mutableStateOf(newProject())
         private set
 
@@ -147,9 +150,9 @@ class StudioState : ViewModel() {
         return sid
     }
 
-    fun buildExportDrawList(frame: Int): List<PaintEngine.LayerDrawSpec> {
+    internal fun buildExportDrawList(sceneSnapshot: Scene, frame: Int): List<PaintEngine.LayerDrawSpec> {
         val specs = ArrayList<PaintEngine.LayerDrawSpec>()
-        for (layer in scene.layers) {
+        for (layer in sceneSnapshot.layers) {
             if (!layer.visible) continue
             val cel = layer.celAt(frame) ?: continue
             specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
@@ -200,6 +203,9 @@ class StudioState : ViewModel() {
         clipboardCel = null
         clipboardHold = Scene.MIN_HOLD
         frameActiveLayerIds = emptyList()
+        activation = Any()
+        canUndo = false
+        canRedo = false
         project = loaded
         val firstScene = loaded.activeScene ?: loaded.scenes.firstOrNull()
         activeLayerId = firstScene?.layers?.firstOrNull()?.id ?: activeLayerId

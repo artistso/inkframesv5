@@ -59,6 +59,7 @@ import kotlin.math.roundToInt
 fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     val context = LocalContext.current
     val importScope = rememberCoroutineScope()
+    val openSequence = remember { OpenSequence() }
     val themePreferences = remember(context) {
         context.getSharedPreferences("glass-horizon-world", android.content.Context.MODE_PRIVATE)
     }
@@ -132,46 +133,39 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             view == null -> state.statusMessage = "CANVAS NOT READY"
             else -> {
                 val snapshot = state.project
-                val out = runCatching { resolver.openOutputStream(uri) }.getOrNull()
-                if (out == null) {
-                    state.statusMessage = "COULD NOT OPEN SAVE DESTINATION"
-                } else {
-                    state.setBusy(true)
-                    state.statusMessage = "SAVING ${snapshot.name.uppercase()}…"
-                    view.saveProjectTo(snapshot, out) { result ->
-                        view.post {
-                            state.setBusy(false)
-                            state.statusMessage = result.fold(
-                                onSuccess = { "SAVED ${snapshot.name.uppercase()}" },
-                                onFailure = { "SAVE FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
-                            )
-                        }
+                state.setBusy(true)
+                state.statusMessage = "SAVING ${snapshot.name.uppercase()}…"
+                view.saveProjectTo(snapshot, { resolver.openOutputStream(uri) }) { result ->
+                    view.post {
+                        state.setBusy(false)
+                        state.statusMessage = result.fold(
+                            onSuccess = { "SAVED ${snapshot.name.uppercase()}" },
+                            onFailure = { "SAVE FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
+                        )
                     }
                 }
             }
         }
     }
 
-    fun openNativeArchive(view: CanvasView, bytes: ByteArray, frameActiveLayers: List<String>?) {
+    fun openNativeArchive(view: CanvasView, bytes: ByteArray, frameActiveLayers: List<String>?, request: Any) {
         state.setBusy(true)
         state.statusMessage = "OPENING ARCHIVE…"
         view.loadProjectFrom(ByteArrayInputStream(bytes)) { result ->
-            view.post {
-                state.setBusy(false)
-                result.fold(
-                    onSuccess = { loaded ->
-                        state.replaceProject(loaded)
-                        if (frameActiveLayers != null) state.bindFrameActiveLayers(frameActiveLayers)
-                        view.requestRender()
-                        state.statusMessage = "OPENED ${loaded.name.uppercase()}"
-                    },
-                    onFailure = { state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
-                )
-            }
+            if (openSequence.isCurrent(request)) state.setBusy(false)
+            result.fold(
+                onSuccess = { loaded ->
+                    state.replaceProject(loaded)
+                    if (frameActiveLayers != null) state.bindFrameActiveLayers(frameActiveLayers)
+                    view.requestRender()
+                    if (openSequence.isCurrent(request)) state.statusMessage = "OPENED ${loaded.name.uppercase()}"
+                },
+                onFailure = { if (openSequence.isCurrent(request)) state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
+            )
         }
     }
 
-    fun openWebArchive(view: CanvasView, bytes: ByteArray) {
+    fun openWebArchive(view: CanvasView, bytes: ByteArray, request: Any) {
         state.setBusy(true)
         state.statusMessage = "OPENING ARCHIVE…"
         importScope.launch {
@@ -195,21 +189,20 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     imported to packageImportedArchive(imported)
                 }
             }
+            if (!openSequence.isCurrent(request) || canvasView !== view) return@launch
             prepared.fold(
                 onSuccess = { (imported, packaged) ->
                     view.loadProjectFrom(ByteArrayInputStream(packaged)) { result ->
-                        view.post {
-                            state.setBusy(false)
-                            result.fold(
-                                onSuccess = { loaded ->
-                                    state.replaceProject(loaded)
-                                    state.bindFrameActiveLayers(imported.activeLayerIds)
-                                    view.requestRender()
-                                    state.statusMessage = imported.statusLine()
-                                },
-                                onFailure = { state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
-                            )
-                        }
+                        if (openSequence.isCurrent(request)) state.setBusy(false)
+                        result.fold(
+                            onSuccess = { loaded ->
+                                state.replaceProject(loaded)
+                                state.bindFrameActiveLayers(imported.activeLayerIds)
+                                view.requestRender()
+                                if (openSequence.isCurrent(request)) state.statusMessage = imported.statusLine()
+                            },
+                            onFailure = { if (openSequence.isCurrent(request)) state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
+                        )
                     }
                 },
                 onFailure = { error ->
@@ -234,9 +227,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         state.statusMessage = "OPEN FAILED · ${error.message ?: "UNKNOWN ERROR"}"
                         return@rememberLauncherForActivityResult
                     }
+                    val request = openSequence.begin()
                     when (ArchiveSniffer.sniff(bytes)) {
-                        ArchiveSniffer.Kind.WEB_JSON -> openWebArchive(view, bytes)
-                        ArchiveSniffer.Kind.NATIVE_ZIP -> openNativeArchive(view, bytes, frameActiveLayers = null)
+                        ArchiveSniffer.Kind.WEB_JSON -> openWebArchive(view, bytes, request)
+                        ArchiveSniffer.Kind.NATIVE_ZIP -> openNativeArchive(view, bytes, frameActiveLayers = null, request = request)
                         ArchiveSniffer.Kind.UNKNOWN -> state.statusMessage = "UNRECOGNIZED ARCHIVE"
                     }
                 }
@@ -249,7 +243,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             state.statusMessage = "CANVAS NOT READY"
             return
         }
-        val plan = ExportPlanner.plan(state.scene, state.project.canvas, ExportPlanner.Range.PLAYBACK)
+        val project = state.project
+        val sceneSnapshot = checkNotNull(project.activeScene)
+        val plan = ExportPlanner.plan(sceneSnapshot, project.canvas, ExportPlanner.Range.PLAYBACK)
         state.setBusy(true)
         state.statusMessage = "EXPORTING 0 / ${plan.frameCount}"
         val completed: (Result<Unit>) -> Unit = { result ->
@@ -264,44 +260,15 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val progress: (Int, Int) -> Unit = { done, total ->
             view.post { state.statusMessage = "EXPORTING $done / $total" }
         }
-        when (format) {
-            ExportManager.ExportFormat.MP4 -> {
-                val pfd = runCatching { resolver.openFileDescriptor(uri, "rw") }.getOrNull()
-                if (pfd == null) {
-                    state.setBusy(false)
-                    state.statusMessage = "COULD NOT OPEN VIDEO DESTINATION"
-                    return
-                }
-                view.exportAnimationTo(
-                    plan = plan,
-                    format = format,
-                    out = null,
-                    fd = pfd.fileDescriptor,
-                    drawListFor = state::buildExportDrawList,
-                    onProgress = progress,
-                ) { result ->
-                    runCatching { pfd.close() }
-                    completed(result)
-                }
-            }
-            ExportManager.ExportFormat.GIF, ExportManager.ExportFormat.PNG_SEQUENCE -> {
-                val out = runCatching { resolver.openOutputStream(uri) }.getOrNull()
-                if (out == null) {
-                    state.setBusy(false)
-                    state.statusMessage = "COULD NOT OPEN EXPORT DESTINATION"
-                    return
-                }
-                view.exportAnimationTo(
-                    plan = plan,
-                    format = format,
-                    out = out,
-                    fd = null,
-                    drawListFor = state::buildExportDrawList,
-                    onProgress = progress,
-                    onResult = completed,
-                )
-            }
-        }
+        view.exportAnimationTo(
+            plan = plan,
+            format = format,
+            openStream = { resolver.openOutputStream(uri) },
+            openDescriptor = { resolver.openFileDescriptor(uri, "rw") },
+            drawListFor = { frame -> state.buildExportDrawList(sceneSnapshot, frame) },
+            onProgress = progress,
+            onResult = completed,
+        )
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -1035,20 +1002,19 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 } else {
                     showGallery = false
                     state.setBusy(true)
+                    val request = openSequence.begin()
                     gallery.loadEntry(entry, view) { result ->
-                        view.post {
-                            state.setBusy(false)
-                            result.fold(
-                                onSuccess = { loaded ->
-                                    state.replaceProject(loaded)
-                                    view.requestRender()
-                                    state.statusMessage = "OPENED ${loaded.name.uppercase()}"
-                                },
-                                onFailure = { err ->
-                                    state.statusMessage = "OPEN FAILED · ${err.message ?: "ERROR"}"
-                                },
-                            )
-                        }
+                        if (openSequence.isCurrent(request)) state.setBusy(false)
+                        result.fold(
+                            onSuccess = { loaded ->
+                                state.replaceProject(loaded)
+                                view.requestRender()
+                                if (openSequence.isCurrent(request)) state.statusMessage = "OPENED ${loaded.name.uppercase()}"
+                            },
+                            onFailure = { err ->
+                                if (openSequence.isCurrent(request)) state.statusMessage = "OPEN FAILED · ${err.message ?: "ERROR"}"
+                            },
+                        )
                     }
                 }
             },

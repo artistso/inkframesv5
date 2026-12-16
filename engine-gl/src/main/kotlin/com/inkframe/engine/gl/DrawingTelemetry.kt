@@ -35,6 +35,8 @@ data class DrawingReportSnapshot(
     val lastTouchViewToCanvas: String = "none",
     val framesRendered: Long = 0L,
     val lastSpecsCount: Int = 0,
+    val engineCanvasWidth: Int = 0,
+    val engineCanvasHeight: Int = 0,
     val glRenderer: String = "uninitialized",
     val glVersion: String = "uninitialized",
     val lastGlError: String = "NONE",
@@ -48,9 +50,17 @@ data class DrawingReportSnapshot(
         appendLine("Touch: down=$touchDownCount move=$touchMoveCount up=$touchUpCount cancel=$touchCancelCount ptrDown=$touchPointerDownCount")
         appendLine("Last point: $lastTouchViewToCanvas")
         appendLine("Render: frames=$framesRendered specs=$lastSpecsCount")
+        appendLine("Engine canvas: ${engineCanvasLabel()}")
         appendLine("GL: $glRenderer | $glVersion")
         append("Errors: gl=$lastGlError engine=$lastEngineError")
     }
+
+    private fun engineCanvasLabel(): String =
+        if (engineCanvasWidth > 0 && engineCanvasHeight > 0) {
+            "${engineCanvasWidth}x${engineCanvasHeight}"
+        } else {
+            "uninitialized"
+        }
 }
 
 /**
@@ -82,6 +92,8 @@ class DrawingTelemetry {
 
     private val framesRendered = AtomicLong(0L)
     private val lastSpecsCount = AtomicInteger(0)
+    private val engineCanvasWidth = AtomicInteger(0)
+    private val engineCanvasHeight = AtomicInteger(0)
     private val glRenderer = AtomicReference("uninitialized")
     private val glVersion = AtomicReference("uninitialized")
     private val lastGlError = AtomicReference("NONE")
@@ -155,6 +167,16 @@ class DrawingTelemetry {
         lastSpecsCount.set(specsCount)
     }
 
+    /**
+     * Records the pixel dimensions of the live engine's canvas. Compared against the
+     * project's canvas in the report, a mismatch exposes a stale engine after a project
+     * swap (the 0.5.10 "dirty rect outside a 512x512 canvas" failure).
+     */
+    fun recordEngineCanvas(width: Int, height: Int) {
+        engineCanvasWidth.set(width)
+        engineCanvasHeight.set(height)
+    }
+
     fun recordGlError(op: String, code: Int) {
         if (code != 0) {
             lastGlError.set("$op:0x${Integer.toHexString(code)}")
@@ -189,6 +211,8 @@ class DrawingTelemetry {
         lastTouchViewToCanvas = lastTouchViewToCanvas.get(),
         framesRendered = framesRendered.get(),
         lastSpecsCount = lastSpecsCount.get(),
+        engineCanvasWidth = engineCanvasWidth.get(),
+        engineCanvasHeight = engineCanvasHeight.get(),
         glRenderer = glRenderer.get(),
         glVersion = glVersion.get(),
         lastGlError = lastGlError.get(),

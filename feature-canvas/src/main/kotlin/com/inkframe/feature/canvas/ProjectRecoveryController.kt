@@ -24,7 +24,7 @@ internal class ProjectRecoveryController(
 ) {
     private val recoveryDirectory = File(context.applicationContext.filesDir, "recovery")
     private val recoveryFile = File(recoveryDirectory, "current.inkframe")
-    private val invalidFile = File(recoveryDirectory, "invalid-recovery.inkframe")
+    private val archiveGuard = RecoveryArchiveGuard(recoveryFile)
     private val handler = Handler(Looper.getMainLooper())
     private val saveRunnable = Runnable { saveNow() }
 
@@ -58,7 +58,7 @@ internal class ProjectRecoveryController(
 
         saveInFlight = true
         val snapshot = projectProvider()
-        view.saveProjectAtomically(snapshot, recoveryFile) { result ->
+        view.saveProjectAtomically(snapshot, recoveryFile, beforeWrite = archiveGuard::preserveBeforeWrite) { result ->
             view.post {
                 saveInFlight = false
                 result.exceptionOrNull()?.let { error ->
@@ -81,11 +81,11 @@ internal class ProjectRecoveryController(
         if (!recoveryFile.isFile || recoveryFile.length() == 0L) return
 
         val document = runCatching {
+            archiveGuard.requirePreservation()
             FileInputStream(recoveryFile).buffered().use { input ->
                 ProjectPackage.readDocumentOnly(input)
             }
         }.getOrElse { error ->
-            quarantineInvalidRecovery()
             onStatus("IGNORED INVALID RECOVERY · ${error.message ?: "CORRUPT ARCHIVE"}")
             return
         }
@@ -93,31 +93,24 @@ internal class ProjectRecoveryController(
         restoreInFlight = true
         onStatus("RESTORING ${document.name.uppercase()}…")
         view.loadProject(recoveryFile) { result ->
-            view.post {
-                restoreInFlight = false
-                result.fold(
-                    onSuccess = { project ->
-                        onRestored(project)
-                        view.requestRender()
-                        onStatus("RECOVERED ${project.name.uppercase()}")
-                    },
-                    onFailure = { error ->
-                        quarantineInvalidRecovery()
-                        onStatus("RECOVERY FAILED · ${error.message ?: "UNKNOWN ERROR"}")
-                    },
-                )
-                if (saveAgain) {
+            restoreInFlight = false
+            result.fold(
+                onSuccess = { project ->
+                    if (!view.normalizedLoad) archiveGuard.releasePreservation()
+                    onRestored(project)
+                    view.requestRender()
+                    onStatus("RECOVERED ${project.name.uppercase()}")
+                },
+                onFailure = { error ->
                     saveAgain = false
-                    schedule(0L)
-                }
+                    onStatus("RECOVERY FAILED · ${error.message ?: "UNKNOWN ERROR"}")
+                },
+            )
+            if (saveAgain) {
+                saveAgain = false
+                schedule(0L)
             }
         }
-    }
-
-    private fun quarantineInvalidRecovery() {
-        recoveryDirectory.mkdirs()
-        invalidFile.delete()
-        if (recoveryFile.exists()) recoveryFile.renameTo(invalidFile)
     }
 
     private companion object {

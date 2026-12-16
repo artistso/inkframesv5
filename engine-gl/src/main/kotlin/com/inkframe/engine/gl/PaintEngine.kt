@@ -1,6 +1,9 @@
 package com.inkframe.engine.gl
 
 import android.content.Context
+import android.opengl.GLES30
+import com.inkframe.core.model.Project
+import java.io.InputStream
 import com.inkframe.core.common.DirtyRegion
 import com.inkframe.core.common.FloodFill
 import com.inkframe.core.common.IntRect
@@ -27,14 +30,28 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class PaintEngine(
     private val context: Context,
-    val canvasWidth: Int,
-    val canvasHeight: Int,
+    initialCanvasWidth: Int,
+    initialCanvasHeight: Int,
     val telemetry: DrawingTelemetry = DrawingTelemetry(),
 ) {
-    private val surfaces = ConcurrentHashMap<Long, GlSurface>()
+    private val canvasSize = EngineCanvasSize(initialCanvasWidth, initialCanvasHeight)
+
+    /**
+     * Canvas pixel size this engine's surfaces are allocated at. Starts at the size of the
+     * document that was open when the engine was created, and follows a loaded document's
+     * canvas through [loadArchive] so drawing, save, and export always agree with it.
+     */
+    val canvasWidth: Int get() = canvasSize.width
+    val canvasHeight: Int get() = canvasSize.height
+
+    private var surfaces = ConcurrentHashMap<Long, GlSurface>()
 
     private val brushRenderer by lazy { BrushRenderer(context) }
-    private val compositor by lazy { Compositor(context, canvasWidth, canvasHeight) }
+    private var compositor: Compositor? = null
+
+    /** Returns the compositor for the current canvas size, recreating it after a resize. */
+    private fun compositor(): Compositor =
+        compositor ?: Compositor(context, canvasWidth, canvasHeight).also { compositor = it }
 
     // Reusable scratch + preview surfaces, allocated on first stroke.
     private var strokeScratch: GlSurface? = null
@@ -291,35 +308,88 @@ class PaintEngine(
 
     // ---- Persistence --------------------------------------------------------
 
-    /**
-     * A [ProjectPackage.CelImageIO] bound to this engine's surfaces. Use with
-     * [com.inkframe.core.model.ProjectPackage.write] / `read` on the GL thread to save or
-     * load cel pixels. On decode, surfaces are created on demand so loading also restores
-     * the GPU state for every cel referenced by the document.
-     */
+    /** Live pixels for persistence. Archive loads have an isolated decoder and surface map. */
     fun celImageIO(): ProjectPackage.CelImageIO = GlCelImageIO(
-        width = canvasWidth,
-        height = canvasHeight,
+        width = { canvasWidth },
+        height = { canvasHeight },
         surfaceFor = { id -> surfaces[id] },
         ensureSurface = { id -> getOrCreateSurface(id) },
     )
 
-    /** Discards all GPU surfaces and clears history — call before loading a project. */
-    fun resetForLoad() {
-        // Cancel any in-progress stroke.
+    private inner class Incoming(val project: Project) : AutoCloseable {
+        val width = project.canvas.widthPx
+        val height = project.canvas.heightPx
+        val images = ConcurrentHashMap<Long, GlSurface>()
+        val snapshots = SurfaceBackupStore()
+        val normalized = mutableListOf<Long>()
+        var prepared: Compositor? = null
+
+        fun prepare(): GlCelImageIO {
+            // StudioState requires a usable scene and layer during UI publication.
+            require(!project.activeScene?.layers.isNullOrEmpty()) { "Missing active scene or layers" }
+            val limit = IntArray(2)
+            GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, limit, 0)
+            val textureLimit = limit[0]
+            GLES30.glGetIntegerv(GLES30.GL_MAX_VIEWPORT_DIMS, limit, 0)
+            check(width in 1..minOf(textureLimit, limit[0]) && height in 1..minOf(textureLimit, limit[1])) {
+                "Canvas ${width}x$height exceeds device limits"
+            }
+            val bytes = width.toLong() * height * 4
+            val available = Runtime.getRuntime().run { maxMemory() - totalMemory() + freeMemory() }
+            // Two compositor textures and two transient conversion buffers, plus a
+            // CPU snapshot and a texture per referenced cel. Old heap data is still live.
+            val count = ProjectPackage.referencedSurfaceIds(project).size.toLong()
+            check(4 + 2 * count <= available / bytes) { "Insufficient memory to stage canvas" }
+            if (width != canvasWidth || height != canvasHeight || compositor == null) {
+                prepared = Compositor(context, width, height)
+            }
+            check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GL preparation failed" }
+            return GlCelImageIO({ width }, { height }, { images[it] }, snapshots, { normalized.add(it) }) { id ->
+                GlSurface(width, height).also { images[id] = it }
+            }
+        }
+
+        override fun close() {
+            images.values.forEach { it.release() }
+            prepared?.release()
+        }
+    }
+
+    data class Loaded(val project: Project, val normalized: List<Long>)
+
+    /** GL thread. No live surface, history, backup or viewport changes during decoding. */
+    fun loadArchive(input: InputStream, backup: SurfaceBackupStore): Loaded {
+        val next = readStage(input, { Incoming(it) }, { it.prepare() })
+        val result = try {
+            // Gallery saves use the project ID as their filename. A migrated document
+            // must not overwrite its full-sized original on the next gallery save.
+            val project = if (next.normalized.isEmpty()) next.project else
+                next.project.copy(id = java.util.UUID.randomUUID().toString())
+            Loaded(project, next.normalized)
+        } catch (failure: Throwable) {
+            next.close()
+            throw failure
+        }
+        val previous = surfaces
+        val oldCompositor = compositor
+        surfaces = next.images
+        compositor = next.prepared ?: oldCompositor
+        backup.replaceWith(next.snapshots)
+        canvasSize.adopt(next.width, next.height)
         activeStroke = null
         strokeCel = null
         strokeCelId = -1L
         strokeBrush = null
         strokeDabs.clear()
-        surfaces.values.forEach { it.release() }
-        surfaces.clear()
+        dirty.reset()
         undoStack.clear()
-        canUndoRedoChanged()
-    }
-
-    private fun canUndoRedoChanged() {
-        onHistoryChanged?.invoke()
+        previous.values.forEach { it.release() }
+        strokeScratch?.release()
+        strokeScratch = null
+        strokePreview?.release()
+        strokePreview = null
+        if (next.prepared != null) oldCompositor?.release()
+        return result
     }
 
     /** True while a stroke is in progress (used to decide whether to build a preview). */
@@ -384,8 +454,9 @@ class PaintEngine(
                 spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
             )
         }
-        val flat = compositor.flatten(draws)
-        compositor.present(flat, screenW, screenH, showChecker, backgroundColor, invCoeffs, isCircular)
+        val c = compositor()
+        val flat = c.flatten(draws)
+        c.present(flat, screenW, screenH, showChecker, backgroundColor, invCoeffs, isCircular)
     }
 
     /**
@@ -400,7 +471,7 @@ class PaintEngine(
                 spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
             )
         }
-        val flat = compositor.flatten(draws)
+        val flat = compositor().flatten(draws)
         val buffer = flat.readPixels(0, 0, canvasWidth, canvasHeight)
         val out = IntArray(canvasWidth * canvasHeight)
         PixelConvert.rgbaBottomUpToArgbTopDown(buffer, canvasWidth, canvasHeight, out)
@@ -429,7 +500,7 @@ class PaintEngine(
                 spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
             )
         }
-        val flat = compositor.flatten(draws)
+        val flat = compositor().flatten(draws)
 
         // Read a clamped region around the point. GL is bottom-up, so flip y.
         val r = radius.coerceIn(0, 16)
@@ -507,6 +578,6 @@ class PaintEngine(
         strokeScratch?.release(); strokeScratch = null
         strokePreview?.release(); strokePreview = null
         brushRenderer.release()
-        compositor.release()
+        compositor?.release(); compositor = null
     }
 }

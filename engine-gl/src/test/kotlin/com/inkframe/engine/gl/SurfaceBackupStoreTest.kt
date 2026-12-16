@@ -8,6 +8,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SurfaceBackupStoreTest {
+    @Test fun replacingWithOverlappingIdsOrBlankDropsAllPreviousArtwork() {
+        val live = SurfaceBackupStore()
+        live.put(10, 1, 1, intArrayOf(1))
+        live.put(11, 1, 1, intArrayOf(2))
+        val staged = SurfaceBackupStore()
+        staged.put(10, 1, 1, intArrayOf(3))
+        live.replaceWith(staged)
+        assertEquals(setOf(10L), live.surfaceIds)
+        assertEquals(3, live.get(10)!!.argb.single())
+        live.replaceWith(SurfaceBackupStore())
+        assertEquals(0, live.size)
+    }
+
 
     @Test
     fun putAndGet_roundTripsSnapshot() {

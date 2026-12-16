@@ -10,9 +10,8 @@ internal data class CanvasRecreationDecision(
 /**
  * Separates blank-document resizing from archive open/recovery.
  *
- * Loaded projects restore cel pixels into the current engine before their Project model is
- * installed, so a nonblank replacement must retain that engine. Blank creation has no restored
- * pixel surfaces and may safely rebuild CanvasView when its immutable dimensions change.
+ * Nonblank loads install independently staged textures on the existing engine.
+ * Blank creation has no restored surfaces and can safely rebuild CanvasView.
  */
 internal object ProjectCanvasRecreation {
     fun signature(project: Project): String =

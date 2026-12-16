@@ -19,7 +19,12 @@ class SurfaceBackupStore {
     /** One backed-up surface: dimensions plus its top-down ARGB pixels. */
     class Snapshot(val width: Int, val height: Int, val argb: IntArray)
 
-    private val snapshots = ConcurrentHashMap<Long, Snapshot>()
+    /** GL-thread ownership transfer. Even a blank document replaces the entire prior set. */
+    internal fun replaceWith(staged: SurfaceBackupStore) {
+        snapshots = staged.snapshots
+    }
+
+    @Volatile private var snapshots = ConcurrentHashMap<Long, Snapshot>()
 
     val size: Int get() = snapshots.size
     val surfaceIds: Set<Long> get() = snapshots.keys.toSet()

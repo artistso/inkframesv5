@@ -47,10 +47,23 @@ class Compositor(context: Context, private val width: Int, private val height: I
     )
     private val quadVbo: Int
 
-    private var accumA = GlSurface(width, height)
-    private var accumB = GlSurface(width, height)
+    private var accumA: GlSurface
+    private var accumB: GlSurface
 
     init {
+        try {
+            accumA = GlSurface(width, height)
+            try {
+                accumB = GlSurface(width, height)
+            } catch (failure: Throwable) {
+                accumA.release()
+                throw failure
+            }
+        } catch (failure: Throwable) {
+            GLES30.glDeleteProgram(compositeProgram)
+            GLES30.glDeleteProgram(presentProgram)
+            throw failure
+        }
         val ids = IntArray(1)
         GLES30.glGenBuffers(1, ids, 0)
         quadVbo = ids[0]

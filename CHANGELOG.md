@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Project Load Canvas/Engine Dimension Mismatch
+- Stage project textures, canvas size and recovery pixels together before replacing a live document.
+- Reject undecodable cel images and failed GL uploads. Preserve the top-left overlap of legacy images and warn on normalization.
+- Check document ownership and dimensions before acquiring save or export destinations, including queued recovery saves.
+
 ## [0.5.10] — 2026-12-15
 
 ### Fixed — Drawing Pipeline, Touch Architecture & Verification

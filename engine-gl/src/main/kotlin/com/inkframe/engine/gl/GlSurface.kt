@@ -15,30 +15,35 @@ class GlSurface(val width: Int, val height: Int) {
     private var released = false
 
     init {
-        val tex = IntArray(1)
-        GLES30.glGenTextures(1, tex, 0)
-        textureId = tex[0]
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
-        GLES30.glTexImage2D(
-            GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, width, height, 0,
-            GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null,
-        )
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        try {
+            val tex = IntArray(1)
+            GLES30.glGenTextures(1, tex, 0)
+            textureId = tex[0]
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, width, height, 0,
+                GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null,
+            )
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
 
-        val fbo = IntArray(1)
-        GLES30.glGenFramebuffers(1, fbo, 0)
-        fboId = fbo[0]
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
-        GLES30.glFramebufferTexture2D(
-            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
-            GLES30.GL_TEXTURE_2D, textureId, 0,
-        )
-        val st = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
-        check(st == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Incomplete FBO: 0x${Integer.toHexString(st)}" }
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            val fbo = IntArray(1)
+            GLES30.glGenFramebuffers(1, fbo, 0)
+            fboId = fbo[0]
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboId)
+            GLES30.glFramebufferTexture2D(
+                GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_TEXTURE_2D, textureId, 0,
+            )
+            val st = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+            check(st == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Incomplete FBO: 0x${Integer.toHexString(st)}" }
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        } catch (failure: Throwable) {
+            release()
+            throw failure
+        }
     }
 
     /** Binds this surface's FBO and sets the viewport to its full extent. */

@@ -22,6 +22,7 @@ import com.inkframe.core.model.RgbaColor
 import com.inkframe.engine.gl.CanvasRenderer
 import com.inkframe.engine.gl.DrawingReportSnapshot
 import com.inkframe.engine.gl.DrawingTelemetry
+import com.inkframe.engine.gl.EngineCanvasGuard
 import com.inkframe.engine.gl.InputSample
 import com.inkframe.engine.gl.PaintEngine
 import com.inkframe.engine.gl.SurfaceBackupStore
@@ -55,15 +56,30 @@ class CanvasView(
     private val backgroundColorProvider: () -> RgbaColor = { RgbaColor.WHITE },
     private val strokeConfig: () -> StrokeConfig,
     private val onEngineReady: (PaintEngine) -> Unit,
+    model: () -> Project,
+    activation: () -> Any,
 ) : TextureView(context), TextureView.SurfaceTextureListener {
 
     /** What to draw with right now and where (the active cel's surface). */
     data class StrokeConfig(val targetSurfaceId: Long, val brush: Brush, val color: RgbaColor)
 
+    internal var normalizedLoad = false
+        private set
+    private val documents = DocumentSwitch(model, activation)
+    private val mainThread = android.os.Handler(android.os.Looper.getMainLooper())
     private val telemetry = DrawingTelemetry()
     private val renderer: CanvasRenderer
     private val backupStore = SurfaceBackupStore()
     private var glThread: GlRenderThread? = null
+
+    /**
+     * Current document canvas size in pixels. Starts at the size of the project that was
+     * open when this view was created and follows a loaded document (see
+     * [rebindEngineToDocument]) so view→canvas mapping, fit, save, and export always use
+     * the loaded document's dimensions.
+     */
+    @Volatile private var canvasWidthPx: Int = canvasWidth
+    @Volatile private var canvasHeightPx: Int = canvasHeight
 
     init {
         isOpaque = true
@@ -73,14 +89,15 @@ class CanvasView(
         isFocusable = false
         renderer = CanvasRenderer(
             context = context,
-            canvasWidth = canvasWidth,
-            canvasHeight = canvasHeight,
+            initialCanvasWidth = canvasWidth,
+            initialCanvasHeight = canvasHeight,
             sceneProvider = sceneProvider,
             backgroundColorProvider = backgroundColorProvider,
             onEngineReady = onEngineReady,
             backupStore = backupStore,
             onContextRestored = { post { onContextRestored?.invoke() } },
             telemetry = telemetry,
+            switching = { documents.pending },
         )
         surfaceTextureListener = this
     }
@@ -207,49 +224,113 @@ class CanvasView(
     }
 
     fun saveProject(project: Project, file: File, onResult: (Result<Unit>) -> Unit) {
-        runOnEngine { engine ->
-            val result = runCatching {
-                file.parentFile?.mkdirs()
-                BufferedOutputStream(FileOutputStream(file)).use { out ->
-                    ProjectPackage.write(project, engine.celImageIO(), out)
-                }
+        checkedIo(documents.capture(project), onResult) { engine ->
+            requireCanvasMatches(engine, "SAVE", project)
+            file.parentFile?.mkdirs()
+            BufferedOutputStream(FileOutputStream(file)).use { out ->
+                ProjectPackage.write(project, engine.celImageIO(), out)
             }
-            onResult(result)
         }
     }
 
-    fun saveProjectAtomically(project: Project, file: File, onResult: (Result<Unit>) -> Unit) {
-        runOnEngine { engine ->
-            val result = runCatching {
-                file.parentFile?.mkdirs()
-                val atomicFile = AtomicFile(file)
-                var stream: FileOutputStream? = null
-                try {
-                    stream = atomicFile.startWrite()
-                    val buffered = BufferedOutputStream(stream)
-                    ProjectPackage.write(project, engine.celImageIO(), buffered)
-                    buffered.flush()
-                    atomicFile.finishWrite(checkNotNull(stream))
-                } catch (error: Throwable) {
-                    stream?.let { output -> runCatching { atomicFile.failWrite(output) } }
-                    throw error
+    fun saveProjectAtomically(
+        project: Project,
+        file: File,
+        beforeWrite: () -> Unit = {},
+        onResult: (Result<Unit>) -> Unit,
+    ) {
+        checkedIo(documents.capture(project), onResult) { engine ->
+            requireCanvasMatches(engine, "SAVE", project)
+            file.parentFile?.mkdirs()
+            beforeWrite()
+            val atomicFile = AtomicFile(file)
+            var stream: FileOutputStream? = null
+            try {
+                stream = atomicFile.startWrite()
+                val buffered = BufferedOutputStream(stream)
+                ProjectPackage.write(project, engine.celImageIO(), buffered)
+                buffered.flush()
+                atomicFile.finishWrite(checkNotNull(stream))
+            } catch (error: Throwable) {
+                stream?.let { output -> runCatching { atomicFile.failWrite(output) } }
+                throw error
+            }
+        }
+    }
+
+    /** Enter on main. The result callback publishes the model synchronously on main. */
+    private fun rebindEngineToDocument(
+        input: () -> InputStream,
+        onResult: (Result<Project>) -> Unit,
+    ) {
+        renderer.postControl { engine ->
+            val loaded = runCatching { engine.loadArchive(input(), backupStore) }
+            loaded.getOrNull()?.project?.canvas?.let { canvas ->
+                renderer.updateCanvasSize(canvas.widthPx, canvas.heightPx)
+                telemetry.recordEngineCanvas(canvas.widthPx, canvas.heightPx)
+            }
+            mainThread.post {
+                // A creator can retire this entire view while GL is busy.
+                if (!documents.ownsActivation()) {
+                    onResult(Result.failure(IllegalStateException("Canvas was replaced")))
+                    documents.finish(false)
+                    return@post
+                }
+                val installed = loaded.getOrNull()
+                if (installed != null) normalizedLoad = installed.normalized.isNotEmpty()
+                installed?.project?.canvas?.let { adoptLoadedCanvasSize(it.widthPx, it.heightPx) }
+                onResult(loaded.map { it.project })
+                documents.finish(installed != null)
+                requestRender()
+                if (installed != null && installed.normalized.isNotEmpty()) {
+                    android.widget.Toast.makeText(
+                        context, "Legacy cel sizes adjusted at top left. Keep the original and save a copy.",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
                 }
             }
-            onResult(result)
         }
+        requestRender()
+    }
+
+    private fun <T> checkedIo(
+        ticket: Any?,
+        onResult: (Result<T>) -> Unit,
+        write: (PaintEngine) -> T,
+    ) {
+        renderer.postControl { engine ->
+            onResult(runCatching {
+                documents.execute(ticket) { write(engine) }
+            })
+        }
+        requestRender()
+    }
+
+    /** Main-thread part of [rebindEngineToDocument]: refits the viewport to the new paper. */
+    private fun adoptLoadedCanvasSize(width: Int, height: Int) {
+        if (canvasWidthPx == width && canvasHeightPx == height) return
+        canvasWidthPx = width
+        canvasHeightPx = height
+        viewportInitialized = true
+        userModifiedViewport = false
+        viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+        requestRender()
+    }
+
+    /** Fails closed if the engine is still sized for a different document than [project]. */
+    private fun requireCanvasMatches(engine: PaintEngine, operation: String, project: Project) {
+        EngineCanvasGuard.requireMatch(
+            operation = operation,
+            documentWidth = project.canvas.widthPx,
+            documentHeight = project.canvas.heightPx,
+            engineWidth = engine.canvasWidth,
+            engineHeight = engine.canvasHeight,
+        )
     }
 
     fun loadProject(file: File, onResult: (Result<Project>) -> Unit) {
-        runOnEngine { engine ->
-            val result = runCatching {
-                engine.resetForLoad()
-                BufferedInputStream(FileInputStream(file)).use { input ->
-                    ProjectPackage.read(engine.celImageIO(), input)
-                }
-            }
-            onResult(result)
-            requestRender()
-        }
+        if (!documents.begin()) return onResult(Result.failure(IllegalStateException("Document switch in progress")))
+        rebindEngineToDocument({ BufferedInputStream(FileInputStream(file)) }, onResult)
     }
 
     fun exportAnimation(
@@ -260,80 +341,84 @@ class CanvasView(
         onProgress: ((Int, Int) -> Unit)? = null,
         onResult: (Result<File>) -> Unit,
     ) {
-        runOnEngine { engine ->
-            val result = runCatching {
-                file.parentFile?.mkdirs()
-                val frameFn: (Int) -> IntArray = { frameIndex ->
-                    engine.renderFrameToArgb(drawListFor(frameIndex))
-                }
-                val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
-                when (format) {
-                    ExportManager.ExportFormat.MP4 ->
-                        ExportManager.exportMp4(plan, file, frameFn, progress)
-                    ExportManager.ExportFormat.GIF ->
-                        FileOutputStream(file).use { out -> ExportManager.exportGif(plan, out, frameFn, progress) }
-                    ExportManager.ExportFormat.PNG_SEQUENCE ->
-                        FileOutputStream(file).use { out ->
-                            ExportManager.exportPngSequence(plan, out, frameRenderer = frameFn, progress = progress)
-                        }
-                }
-                file
+        checkedIo(documents.capture(), onResult) { engine ->
+            EngineCanvasGuard.requireMatch(
+                operation = "EXPORT",
+                documentWidth = plan.widthPx,
+                documentHeight = plan.heightPx,
+                engineWidth = engine.canvasWidth,
+                engineHeight = engine.canvasHeight,
+            )
+            file.parentFile?.mkdirs()
+            val frameFn: (Int) -> IntArray = { frameIndex ->
+                engine.renderFrameToArgb(drawListFor(frameIndex))
             }
-            onResult(result)
+            val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
+            when (format) {
+                ExportManager.ExportFormat.MP4 ->
+                    ExportManager.exportMp4(plan, file, frameFn, progress)
+                ExportManager.ExportFormat.GIF ->
+                    FileOutputStream(file).use { out -> ExportManager.exportGif(plan, out, frameFn, progress) }
+                ExportManager.ExportFormat.PNG_SEQUENCE ->
+                    FileOutputStream(file).use { out ->
+                        ExportManager.exportPngSequence(plan, out, frameRenderer = frameFn, progress = progress)
+                    }
+            }
+            file
         }
     }
 
-    fun saveProjectTo(project: Project, out: OutputStream, onResult: (Result<Unit>) -> Unit) {
-        runOnEngine { engine ->
-            val result = runCatching {
-                BufferedOutputStream(out).use { ProjectPackage.write(project, engine.celImageIO(), it) }
-            }
-            onResult(result)
+    fun saveProjectTo(project: Project, open: () -> OutputStream?, onResult: (Result<Unit>) -> Unit) {
+        checkedIo(documents.capture(project), onResult) { engine ->
+            requireCanvasMatches(engine, "SAVE", project)
+            BufferedOutputStream(checkNotNull(open()) { "Cannot open destination" }).use { ProjectPackage.write(project, engine.celImageIO(), it) }
         }
     }
 
     fun loadProjectFrom(input: InputStream, onResult: (Result<Project>) -> Unit) {
-        runOnEngine { engine ->
-            val result = runCatching {
-                engine.resetForLoad()
-                BufferedInputStream(input).use { ProjectPackage.read(engine.celImageIO(), it) }
-            }
-            onResult(result)
-            requestRender()
+        if (!documents.begin()) {
+            input.close()
+            return onResult(Result.failure(IllegalStateException("Document switch in progress")))
         }
+        rebindEngineToDocument({ BufferedInputStream(input) }, onResult)
     }
 
     fun exportAnimationTo(
         plan: ExportPlanner.ExportPlan,
         format: ExportManager.ExportFormat,
-        out: OutputStream?,
-        fd: java.io.FileDescriptor?,
+        openStream: (() -> OutputStream?)? = null,
+        openDescriptor: (() -> android.os.ParcelFileDescriptor?)? = null,
         drawListFor: (Int) -> List<PaintEngine.LayerDrawSpec>,
         onProgress: ((Int, Int) -> Unit)? = null,
         onResult: (Result<Unit>) -> Unit,
     ) {
-        runOnEngine { engine ->
-            val result = runCatching {
-                val frameFn: (Int) -> IntArray = { frameIndex ->
-                    engine.renderFrameToArgb(drawListFor(frameIndex))
+        checkedIo(documents.capture(), onResult) { engine ->
+            EngineCanvasGuard.requireMatch(
+                operation = "EXPORT",
+                documentWidth = plan.widthPx,
+                documentHeight = plan.heightPx,
+                engineWidth = engine.canvasWidth,
+                engineHeight = engine.canvasHeight,
+            )
+            val frameFn: (Int) -> IntArray = { frameIndex ->
+                engine.renderFrameToArgb(drawListFor(frameIndex))
+            }
+            val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
+            when (format) {
+                ExportManager.ExportFormat.MP4 -> {
+                    checkNotNull(openDescriptor?.invoke()) { "Cannot open video destination" }.use {
+                        ExportManager.exportMp4(plan, it.fileDescriptor, frameFn, progress)
+                    }
                 }
-                val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
-                when (format) {
-                    ExportManager.ExportFormat.MP4 -> {
-                        val descriptor = requireNotNull(fd) { "MP4 export needs a FileDescriptor" }
-                        ExportManager.exportMp4(plan, descriptor, frameFn, progress)
-                    }
-                    ExportManager.ExportFormat.GIF -> {
-                        val stream = requireNotNull(out) { "GIF export needs an OutputStream" }
-                        ExportManager.exportGif(plan, stream, frameFn, progress)
-                    }
-                    ExportManager.ExportFormat.PNG_SEQUENCE -> {
-                        val stream = requireNotNull(out) { "PNG export needs an OutputStream" }
-                        ExportManager.exportPngSequence(plan, stream, frameRenderer = frameFn, progress = progress)
-                    }
+                ExportManager.ExportFormat.GIF -> {
+                    val stream = checkNotNull(openStream?.invoke()) { "Cannot open destination" }
+                    ExportManager.exportGif(plan, stream, frameFn, progress)
+                }
+                ExportManager.ExportFormat.PNG_SEQUENCE -> {
+                    val stream = checkNotNull(openStream?.invoke()) { "Cannot open destination" }
+                    ExportManager.exportPngSequence(plan, stream, frameRenderer = frameFn, progress = progress)
                 }
             }
-            onResult(result)
         }
     }
 
@@ -341,8 +426,8 @@ class CanvasView(
 
     private var viewW = 1f
     private var viewH = 1f
-    private val canvasW = canvasWidth.toFloat()
-    private val canvasH = canvasHeight.toFloat()
+    private val canvasW: Float get() = canvasWidthPx.toFloat()
+    private val canvasH: Float get() = canvasHeightPx.toFloat()
     private var viewportInitialized = false
     private var userModifiedViewport = false
 
