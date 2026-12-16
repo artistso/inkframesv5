@@ -36,4 +36,5 @@ dependencies {
     implementation(libs.kotlin.stdlib)
     testImplementation(libs.junit)   // engine unit tests are plain JVM (no device)
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }
