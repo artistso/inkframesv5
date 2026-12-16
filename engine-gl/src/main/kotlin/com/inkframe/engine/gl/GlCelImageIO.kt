@@ -32,6 +32,9 @@ class GlCelImageIO(
     private val ensureSurface: (Long) -> GlSurface,
 ) : ProjectPackage.CelImageIO {
 
+    // Test seam for exercising actual GL failures on the staged upload path.
+    internal var uploadX: (Long) -> Int = { 0 }
+
     override fun encode(surfaceId: Long): ByteArray? {
         val surface = surfaceFor(surfaceId) ?: return null
         val w = surface.width
@@ -77,7 +80,7 @@ class GlCelImageIO(
             bitmap.recycle()
         }
         val surface = ensureSurface(surfaceId)
-        surface.writePixels(0, 0, w, h, PixelConvert.argbTopDownToRgbaBottomUp(pixels, w, h))
+        surface.writePixels(uploadX(surfaceId), 0, w, h, PixelConvert.argbTopDownToRgbaBottomUp(pixels, w, h))
         val error = GLES30.glGetError()
         check(error == GLES30.GL_NO_ERROR) { "GL upload failed for cel $surfaceId ($error)" }
         backup?.put(surfaceId, w, h, pixels)

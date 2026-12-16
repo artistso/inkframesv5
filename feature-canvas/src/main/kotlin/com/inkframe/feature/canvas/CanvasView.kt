@@ -236,25 +236,29 @@ class CanvasView(
     fun saveProjectAtomically(
         project: Project,
         file: File,
+        writeLock: Any? = null,
         beforeWrite: () -> Unit = {},
         onResult: (Result<Unit>) -> Unit,
     ) {
         checkedIo(documents.capture(project), onResult) { engine ->
-            requireCanvasMatches(engine, "SAVE", project)
-            file.parentFile?.mkdirs()
-            beforeWrite()
-            val atomicFile = AtomicFile(file)
-            var stream: FileOutputStream? = null
-            try {
-                stream = atomicFile.startWrite()
-                val buffered = BufferedOutputStream(stream)
-                ProjectPackage.write(project, engine.celImageIO(), buffered)
-                buffered.flush()
-                atomicFile.finishWrite(checkNotNull(stream))
-            } catch (error: Throwable) {
-                stream?.let { output -> runCatching { atomicFile.failWrite(output) } }
-                throw error
+            val persist = {
+                requireCanvasMatches(engine, "SAVE", project)
+                file.parentFile?.mkdirs()
+                beforeWrite()
+                val atomicFile = AtomicFile(file)
+                var stream: FileOutputStream? = null
+                try {
+                    stream = atomicFile.startWrite()
+                    val buffered = BufferedOutputStream(stream)
+                    ProjectPackage.write(project, engine.celImageIO(), buffered)
+                    buffered.flush()
+                    atomicFile.finishWrite(checkNotNull(stream))
+                } catch (error: Throwable) {
+                    stream?.let { output -> runCatching { atomicFile.failWrite(output) } }
+                    throw error
+                }
             }
+            if (writeLock == null) persist() else synchronized(writeLock) { persist() }
         }
     }
 

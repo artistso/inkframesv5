@@ -316,6 +316,8 @@ class PaintEngine(
         ensureSurface = { id -> getOrCreateSurface(id) },
     )
 
+    internal var archiveUploadX: (Long) -> Int = { 0 }
+
     private inner class Incoming(val project: Project) : AutoCloseable {
         val width = project.canvas.widthPx
         val height = project.canvas.heightPx
@@ -346,7 +348,7 @@ class PaintEngine(
             check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GL preparation failed" }
             return GlCelImageIO({ width }, { height }, { images[it] }, snapshots, { normalized.add(it) }) { id ->
                 GlSurface(width, height).also { images[id] = it }
-            }
+            }.also { it.uploadX = archiveUploadX }
         }
 
         override fun close() {

@@ -58,7 +58,7 @@ internal class ProjectRecoveryController(
 
         saveInFlight = true
         val snapshot = projectProvider()
-        view.saveProjectAtomically(snapshot, recoveryFile, beforeWrite = archiveGuard::preserveBeforeWrite) { result ->
+        view.saveProjectAtomically(snapshot, recoveryFile, writeLock = archiveGuard.writeLock, beforeWrite = archiveGuard::preserveBeforeWrite) { result ->
             view.post {
                 saveInFlight = false
                 result.exceptionOrNull()?.let { error ->
@@ -96,8 +96,8 @@ internal class ProjectRecoveryController(
             restoreInFlight = false
             result.fold(
                 onSuccess = { project ->
-                    if (!view.normalizedLoad) archiveGuard.releasePreservation()
                     onRestored(project)
+                    if (!view.normalizedLoad) archiveGuard.releasePreservation()
                     view.requestRender()
                     onStatus("RECOVERED ${project.name.uppercase()}")
                 },

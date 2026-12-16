@@ -15,7 +15,7 @@ import java.io.ByteArrayOutputStream
 class ArchiveEglTest {
     private fun withGl(block: () -> Unit) {
         val display = eglGetDisplay(EGL_DEFAULT_DISPLAY)
-        check(eglInitialize(display, null, 0, null, 0))
+        check(eglInitialize(display, IntArray(1), 0, IntArray(1), 0))
         val configs = arrayOfNulls<EGLConfig>(1)
         val configAttrs = intArrayOf(EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, 0x40, EGL_NONE)
         check(eglChooseConfig(display, configAttrs, 0, configs, 0, 1, IntArray(1), 0))
@@ -91,6 +91,26 @@ class ArchiveEglTest {
                 verify(engine, Color.WHITE, Color.WHITE)
                 ProjectPackage.write(a, engine.celImageIO(), ByteArrayOutputStream())
             }
+            val uploads = mutableListOf<Long>()
+            engine.archiveUploadX = { id ->
+                uploads += id
+                // Force glTexSubImage2D itself to fail after executing the first upload.
+                if (id == 11L) b.canvas.widthPx else 0
+            }
+            val uploadFailure = runCatching {
+                engine.loadArchive(archive(b, false).inputStream(), backup)
+            }.exceptionOrNull()
+            assertEquals(listOf(10L, 11L), uploads)
+            assertTrue(uploadFailure?.message.orEmpty().contains("GL upload failed for cel 11"))
+            assertEquals(1024, engine.canvasWidth)
+            assertEquals(768, engine.canvasHeight)
+            assertSame(old, backup.get(10))
+            verify(engine, Color.WHITE, Color.WHITE)
+            assertTrue(engine.undo())
+            verify(engine, 0, 0)
+            assertTrue(engine.redo())
+            verify(engine, Color.WHITE, Color.WHITE)
+            engine.archiveUploadX = { 0 }
             for (doc in listOf(b, a, document(512, 768), document(768, 512), b)) {
                 engine.loadArchive(archive(doc, false).inputStream(), backup)
                 assertEquals(doc.canvas.widthPx, engine.canvasWidth)
@@ -99,10 +119,16 @@ class ArchiveEglTest {
                 verify(engine, Color.RED, Color.BLUE)
             }
         }
+        repeat(3) {
+            withGl {
+                val engine = PaintEngine(context, 512, 512)
+                assertEquals(2, engine.restoreSurfaces(backup))
+                verify(engine, Color.RED, Color.BLUE)
+                engine.backupSurfaces(backup)
+            }
+        }
         withGl {
             val engine = PaintEngine(context, 512, 512)
-            assertEquals(2, engine.restoreSurfaces(backup))
-            verify(engine, Color.RED, Color.BLUE)
             for ((w, h) in listOf(256 to 128, 1024 to 768)) {
                 val loaded = engine.loadArchive(archive(b, false, w, h).inputStream(), backup)
                 assertEquals(listOf(10L, 11L), loaded.normalized)

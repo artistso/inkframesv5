@@ -8,6 +8,7 @@ import java.util.UUID
 
 /** Durable, per recovery location; a replacement controller cannot lose this decision. */
 internal class RecoveryArchiveGuard(private val source: File) {
+    val writeLock: Any get() = lock
     private val marker = File(source.parentFile, ".preserve-current")
 
     fun requirePreservation() = synchronized(lock) {

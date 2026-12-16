@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: inkframe-beta-artwork-${{ github.ref }}
+  group: inkframe-beta-artwork-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
