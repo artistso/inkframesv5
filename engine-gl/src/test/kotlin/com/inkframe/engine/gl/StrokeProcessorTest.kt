@@ -124,4 +124,20 @@ class StrokeProcessorTest {
         assertTrue("expected tilted dab wider than base 20px", tilted[0].size > 25f)
         assertEquals(1.2f, tilted[0].rotationRad, 1e-3f)
     }
+
+    @Test fun fastThreeSampleDragHasNoSkippedHead() {
+        val sp = StrokeProcessor(brush())
+        val marks = sp.add(sample(0f, 0f)) + sp.add(sample(180f, 0f, 8)) +
+            sp.add(sample(180f, 0f, 16)) + sp.finish()
+        assertEquals(180f, marks.last().center.x, 1f)
+        val gap = marks.zipWithNext { a, b -> a.center.distanceTo(b.center) }.max()
+        assertTrue("gap=$gap", gap < 3f)
+    }
+
+    @Test fun stabilizedDragReachesActualRelease() {
+        val sp = StrokeProcessor(brush().copy(smoothing = .5f))
+        sp.add(sample(0f, 0f))
+        sp.add(sample(200f, 0f, 8))
+        assertEquals(200f, sp.finish().last().center.x, 1f)
+    }
 }

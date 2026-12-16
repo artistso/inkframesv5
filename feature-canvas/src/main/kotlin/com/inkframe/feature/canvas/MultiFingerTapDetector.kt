@@ -21,6 +21,8 @@ internal class MultiFingerTapDetector(
     private var exceededDrift = false
     private val downPositions = HashMap<Int, Pair<Float, Float>>()
 
+    val movedBeyondTap: Boolean get() = exceededDrift
+
     fun reset() {
         active = false
         startTimeMs = 0L

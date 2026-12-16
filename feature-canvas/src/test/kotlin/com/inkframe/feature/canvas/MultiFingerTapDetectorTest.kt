@@ -39,4 +39,16 @@ class MultiFingerTapDetectorTest {
         detector.onPointerDown(1, 200f, 100f, pointerCount = 2, timeMs = 1020L)
         assertEquals(MultiFingerTapDetector.TapAction.NONE, detector.onAllPointersUp(timeMs = 1500L))
     }
+
+    @Test fun excursionThenReturnCannotUndoAndCancelClearsMotion() {
+        val detector = MultiFingerTapDetector(maxDriftPx = 8f)
+        detector.onPointerDown(3, 0f, 0f, 1, 0L)
+        detector.onPointerDown(7, 50f, 0f, 2, 1L)
+        detector.onPointerMove(3, 150f, 0f)
+        detector.onPointerMove(3, 0f, 0f)
+        assertEquals(true, detector.movedBeyondTap)
+        assertEquals(MultiFingerTapDetector.TapAction.NONE, detector.onAllPointersUp(60L))
+        detector.reset()
+        assertEquals(false, detector.movedBeyondTap)
+    }
 }

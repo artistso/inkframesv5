@@ -557,7 +557,11 @@ class CanvasView(
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
     private var activeStrokeCfg: StrokeConfig? = null
-    private val multiFingerTap = MultiFingerTapDetector()
+    private val multiFingerTap = MultiFingerTapDetector(
+        maxDriftPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+    )
+    private var lastContact: InputSample? = null
+    internal val gestureViewport: ViewportTransform get() = viewport
 
     private var navIdA = -1
     private var navIdB = -1
@@ -599,7 +603,42 @@ class CanvasView(
                 orient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
             }
             val pressure = if (p <= 0f) 0.5f else p
-            return InputSample(toCanvas(x, y), pressure, event.eventTime, tilt, orient)
+            val time = if (hist >= 0) event.getHistoricalEventTime(hist) else event.eventTime
+            return InputSample(toCanvas(x, y), pressure, time, tilt, orient)
+        }
+
+        // A fast pan can arrive entirely in batched samples or the lift itself.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            multiFingerTap.reset()
+        } else if (event.actionMasked != MotionEvent.ACTION_CANCEL) {
+            for (i in 0 until event.pointerCount) {
+                val id = event.getPointerId(i)
+                for (h in 0 until event.historySize) {
+                    multiFingerTap.onPointerMove(id, event.getHistoricalX(i, h), event.getHistoricalY(i, h))
+                }
+                multiFingerTap.onPointerMove(id, event.getX(i), event.getY(i))
+            }
+            if (mode == Mode.NAVIGATE && multiFingerTap.movedBeyondTap) {
+                updateNavigation(event)
+                requestRender()
+            }
+        }
+        if (mode == Mode.DRAW && (event.actionMasked == MotionEvent.ACTION_MOVE ||
+                event.actionMasked == MotionEvent.ACTION_UP)) {
+            for (h in 0 until event.historySize) {
+                val point = sample(0, h)
+                renderer.post(CanvasRenderer.EngineEvent.Extend(point))
+                lastContact = point
+            }
+            val point = sample(0)
+            val last = lastContact
+            if (event.actionMasked == MotionEvent.ACTION_MOVE || last?.pos != point.pos) {
+                val end = if (last != null && event.getPressure(0) <= 0f) {
+                    point.copy(pressure = last.pressure)
+                } else point
+                renderer.post(CanvasRenderer.EngineEvent.Extend(end))
+                lastContact = end
+            }
         }
 
         when (event.actionMasked) {
@@ -639,7 +678,7 @@ class CanvasView(
                         val contactBrush = brushForStylusTool(cfg.brush, toolType)
                         renderer.post(
                             CanvasRenderer.EngineEvent.Begin(
-                                cfg.targetSurfaceId, contactBrush, cfg.color, sample(0),
+                                cfg.targetSurfaceId, contactBrush, cfg.color, sample(0).also { lastContact = it },
                             ),
                         )
                         requestRender()
@@ -668,25 +707,11 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_MOVE -> {
-                for (i in 0 until event.pointerCount) {
-                    multiFingerTap.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i))
-                }
-                when (mode) {
-                    Mode.DRAW -> {
-                        val vx = event.getX(0); val vy = event.getY(0)
-                        val cPos = toCanvas(vx, vy)
-                        telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
-                        for (h in 0 until event.historySize) {
-                            renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0, h)))
-                        }
-                        renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0)))
-                        requestRender()
-                    }
-                    Mode.NAVIGATE -> {
-                        updateNavigation(event)
-                        requestRender()
-                    }
-                    Mode.IDLE -> Unit
+                if (mode == Mode.DRAW) {
+                    val vx = event.getX(0); val vy = event.getY(0)
+                    val cPos = toCanvas(vx, vy)
+                    telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
+                    requestRender()
                 }
             }
 
@@ -720,6 +745,8 @@ class CanvasView(
                     }
                 }
                 multiFingerTap.reset()
+                lastContact = null
+                parent?.requestDisallowInterceptTouchEvent(false)
                 physicalEraserStroke = false
                 activeStrokeCfg = null
                 mode = Mode.IDLE
@@ -733,6 +760,8 @@ class CanvasView(
                     renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
                 }
                 multiFingerTap.reset()
+                lastContact = null
+                parent?.requestDisallowInterceptTouchEvent(false)
                 physicalEraserStroke = false
                 activeStrokeCfg = null
                 mode = Mode.IDLE
@@ -768,6 +797,8 @@ class CanvasView(
         val curMidX = (curA.x + curB.x) * 0.5f
         val curMidY = (curA.y + curB.y) * 0.5f
 
+        // Coincident contacts would otherwise divide by zero during scale clamping.
+        if (curA.distanceTo(curB) < 1f) return
         var next = viewport.applyGesture(prevA, prevB, curA, curB)
         next = next.withScaleClamped(minScale, maxScale, curMidX, curMidY)
 

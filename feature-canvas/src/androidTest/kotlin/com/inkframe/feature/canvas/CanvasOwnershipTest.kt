@@ -20,11 +20,20 @@ class CanvasTestActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("gestureFixture", false)) {
+            state.replaceProject(Project(name = "Pixel", canvas = CanvasSpec(512, 512, 8),
+                scenes = listOf(Scene(name = "Test", frameCount = 121,
+                    holds = List(121) { if (it == 18) 2 else 1 },
+                    layers = listOf(Layer(name = "Ink", cels = mapOf(18 to Cel(surfaceId = 19L))))))))
+            state.setFrame(18)
+        }
         host = FrameLayout(this)
         canvasView = CanvasView(
             this, state.project.canvas.widthPx, state.project.canvas.heightPx,
             sceneProvider = { state.drawSpecsSnapshot },
-            strokeConfig = { error("No stroke expected") },
+            strokeConfig = {
+                CanvasView.StrokeConfig(state.ensureActiveCel(), state.brush, state.color)
+            },
             onEngineReady = {
                 state.bindEngine(it)
                 owners.add(Thread.currentThread())
