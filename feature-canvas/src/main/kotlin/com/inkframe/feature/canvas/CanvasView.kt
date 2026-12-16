@@ -71,6 +71,10 @@ class CanvasView(
     private val telemetry = DrawingTelemetry()
     private val renderer: CanvasRenderer
     private val backupStore = SurfaceBackupStore()
+    // shutdown's bounded UI join can expire during decoding or backup.
+    // Keep exclusive ownership through EGL teardown, including rapid replacements.
+    private val renderOwner = java.util.concurrent.locks.ReentrantLock()
+    @Volatile internal var beforeEglCleanupForTest: (() -> Unit)? = null
     private var glThread: GlRenderThread? = null
     private var abortArchiveOnDetach: (() -> Unit)? = null
 
@@ -834,6 +838,23 @@ class CanvasView(
         }
 
         override fun run() {
+            // Obsolete waiters must exit even when the old driver never returns.
+            try {
+                while (!renderOwner.tryLock(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    if (synchronized(lock) { stopped }) return
+                }
+            } catch (_: InterruptedException) {
+                return
+            }
+            try {
+                if (synchronized(lock) { stopped }) return
+                renderSurface()
+            } finally {
+                renderOwner.unlock()
+            }
+        }
+
+        private fun renderSurface() {
             var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
             var context: EGLContext = EGL14.EGL_NO_CONTEXT
             var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -898,6 +919,7 @@ class CanvasView(
                 telemetry.recordEngineError(t)
             } finally {
                 if (display != EGL14.EGL_NO_DISPLAY) {
+                    beforeEglCleanupForTest?.let { runCatching(it) }
                     EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
                     if (eglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, eglSurface)
                     if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)

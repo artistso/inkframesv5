@@ -39,8 +39,8 @@ jobs:
           test -c /dev/kvm
           sudo chmod 0666 /dev/kvm
       - name: Compile release Kotlin and run JVM checks
-        run: ./gradlew :app:compileReleaseKotlin :engine-gl:compileDebugAndroidTestKotlin test --console=plain
-      - name: Exercise EGL archive tests on Android
+        run: ./gradlew :app:compileReleaseKotlin :engine-gl:compileDebugAndroidTestKotlin :feature-canvas:compileDebugAndroidTestKotlin test --console=plain
+      - name: Exercise EGL and CanvasView artwork tests on Android
         run: |
           set -euo pipefail
           export ANDROID_USER_HOME="$RUNNER_TEMP/inkframe-android"
@@ -66,7 +66,7 @@ jobs:
           done
           test "$booted" = true || { echo "Android emulator did not finish booting"; adb devices -l; exit 1; }
           adb shell input keyevent 82
-          ./gradlew :engine-gl:connectedDebugAndroidTest --console=plain
+          ./gradlew :engine-gl:connectedDebugAndroidTest :feature-canvas:connectedDebugAndroidTest --console=plain
       - name: Print emulator diagnostics on failure
         if: failure()
         run: tail -150 emulator.log 2>/dev/null || true
