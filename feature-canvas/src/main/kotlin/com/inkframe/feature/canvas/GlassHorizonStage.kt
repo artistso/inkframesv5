@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -50,7 +49,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.inkframe.core.model.GlassCommandPolicy
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.hypot
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.runtime.rememberUpdatedState
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -336,104 +340,122 @@ internal fun ClosedBetaFrameBoard(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val capacity = 120
-    val slotCount = GlassCommandPolicy.visibleSlots(
-        frameCount = state.scene.frameCount,
-        minimumWhenExpanded = 24,
-        capacity = capacity,
-        showAllRings = showAllRings,
-    )
-    val slotPoints = remember(slotCount, width, height, circular) {
-        List(slotCount) { idx -> betaPerimeterPoint(idx, slotCount, width, height, circular) }
+    val count = state.scene.frameCount
+    val points = remember(width, height, circular, density) {
+        val w = width.value
+        val h = height.value
+        // Keep clear of the resize grips at corners and edge midpoints.
+        val perimeter = if (circular) PI.toFloat() * minOf(w, h) else 2f * (w + h)
+        val samples = (perimeter / 34f).toInt().coerceIn(4, 120)
+        val candidates = List(samples) { betaPerimeterPoint(it, samples, width, height, circular) }
+        val clear = candidates.filter { (x, y) ->
+            val nearSide = minOf(x.value, w - x.value) < 24f
+            val nearEnd = minOf(y.value, h - y.value) < 24f
+            !(nearSide && nearEnd || nearSide && abs(y.value - h / 2) < 38f ||
+                nearEnd && abs(x.value - w / 2) < 38f ||
+                y.value < 16f && abs(x.value - w / 2 - 76f) < 36f)
+        }.ifEmpty { candidates }
+        clear.map { (x, y) -> with(density) { FramePoint(x.toPx(), y.toPx()) } }
     }
-    var draggingIndex by remember { mutableIntStateOf(-1) }
-    var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    val first = firstVisibleFrame(state.currentFrame, points.size)
+    val existingCount = (count - first).coerceIn(0, points.size)
+    val slotCount = GlassCommandPolicy.visibleSlots(count - first, 24, points.size, showAllRings)
+    val session = remember(state.activation, state.scene.id, count, points, first, slotCount) { Any() }
+    var source by remember(session) { mutableIntStateOf(-1) }
+    var target by remember(session) { mutableIntStateOf(-1) }
+    val move by rememberUpdatedState(onMoveFrame)
+    val radius = with(density) { 17.dp.toPx() }
+    val cyan = Color(0xFF73EBF5)
+    val ink = Color(0xFF201621)
 
-    Box(modifier.size(width, height)) {
-        repeat(slotCount) { index ->
-            val point = slotPoints[index]
-            val existing = index < state.scene.frameCount
-            val next = index == state.scene.frameCount && state.scene.frameCount < capacity
+    Box(modifier.size(width, height).zIndex(1f)) {
+        repeat(slotCount) { slot ->
+            val index = first + slot
+            val point = points[slot]
+            val existing = index < count
+            val next = index == count
             val current = existing && index == state.currentFrame
             val filled = existing && state.activeLayer.cels.containsKey(index)
-            val isDragged = draggingIndex == index
-            val slotSize = if (current || isDragged) 24.dp else 18.dp
+            val isDragged = source == slot
+            val destination = target == slot && !isDragged
+            val slotSize = 26.dp
             val shape = RoundedCornerShape(6.dp)
             Box(
                 modifier = Modifier
-                    .offset(x = point.first - slotSize / 2, y = point.second - slotSize / 2)
-                    .then(
-                        if (isDragged) {
-                            Modifier.offset { IntOffset(dragDelta.x.roundToInt(), dragDelta.y.roundToInt()) }
-                        } else {
-                            Modifier
-                        },
-                    )
+                    .offset {
+                        IntOffset((point.x - slotSize.toPx() / 2).roundToInt(),
+                            (point.y - slotSize.toPx() / 2).roundToInt())
+                    }
                     .size(slotSize)
-                    .shadow(if (current || isDragged) 14.dp else 5.dp, shape, clip = false)
                     .clip(shape)
-                    .background(
+                    .background(when {
+                        destination -> cyan
+                        isDragged -> ink
+                        current -> Color(0xFFFFB9D4)
+                        filled -> Color(0xFF68344F)
+                        existing || next -> Color(0xF02A1D30)
+                        else -> Color(0x551D1720)
+                    })
+                    .border(
+                        if (isDragged || destination) 2.dp else 1.dp,
                         when {
-                            isDragged -> UiBrush.linearGradient(listOf(Color(0xFF4DF3FF), palette.accent))
-                            current -> UiBrush.linearGradient(listOf(palette.blush, palette.accent))
-                            filled -> UiBrush.linearGradient(listOf(palette.rose.copy(alpha = .72f), palette.accentDeep.copy(alpha = .52f)))
-                            next -> UiBrush.linearGradient(listOf(palette.glassStrong, palette.accent.copy(alpha = .34f)))
-                            existing -> UiBrush.linearGradient(listOf(Color(0x3DFFF0F3), Color(0x3814000E)))
-                            else -> UiBrush.linearGradient(listOf(Color(0x18FFF0F3), Color(0x1114000E)))
-                        },
+                            isDragged || destination -> cyan
+                            current -> Color.White
+                            existing || next -> palette.stroke
+                            else -> Color.White.copy(alpha = .12f)
+                        }, shape,
                     )
-                    .border(if (current || isDragged) 2.dp else 1.dp, if (current || isDragged) Color.White else palette.stroke, shape)
-                    .prismaticTapFeedback(rippleController, maxRadiusDp = 56.dp)
-                    .then(
-                        if (existing && state.scene.frameCount > 1) {
-                            Modifier.pointerInput(index, state.scene.frameCount, slotPoints) {
+                    .then(if (existing && count > 1) {
+                        Modifier.pointerInput(session, slot) {
+                            // The hit box stays fixed. Use the pointer in board coordinates,
+                            // including grab offset and the distance consumed by touch slop.
+                            fun clearDrag() {
+                                if (source == slot) {
+                                    source = -1
+                                    target = -1
+                                }
+                            }
+                            try {
                                 detectDragGestures(
                                     onDragStart = {
-                                        draggingIndex = index
-                                        dragDelta = Offset.Zero
+                                        if (source == -1 && !state.archivePublishing) {
+                                            state.stop()
+                                            source = slot
+                                            target = slot
+                                        }
                                     },
                                     onDragEnd = {
-                                        val originX = with(density) { point.first.toPx() }
-                                        val originY = with(density) { point.second.toPx() }
-                                        val dropX = originX + dragDelta.x
-                                        val dropY = originY + dragDelta.y
-                                        var bestIdx = index
-                                        var bestDist = Float.POSITIVE_INFINITY
-                                        for (candidate in 0 until state.scene.frameCount) {
-                                            val cp = slotPoints[candidate]
-                                            val cx = with(density) { cp.first.toPx() }
-                                            val cy = with(density) { cp.second.toPx() }
-                                            val dist = hypot((dropX - cx).toDouble(), (dropY - cy).toDouble()).toFloat()
-                                            if (dist < bestDist) {
-                                                bestDist = dist
-                                                bestIdx = candidate
+                                        if (source == slot) {
+                                            val drop = target
+                                            clearDrag()
+                                            if (drop >= 0 && drop != slot && !state.archivePublishing) {
+                                                move(index, first + drop)
                                             }
                                         }
-                                        draggingIndex = -1
-                                        dragDelta = Offset.Zero
-                                        if (bestIdx != index) onMoveFrame(index, bestIdx)
                                     },
-                                    onDragCancel = {
-                                        draggingIndex = -1
-                                        dragDelta = Offset.Zero
-                                    },
-                                    onDrag = { change, amount ->
+                                    onDragCancel = { clearDrag() },
+                                    onDrag = { change, _ ->
                                         change.consume()
-                                        dragDelta += amount
+                                        if (source == slot) {
+                                            target = frameTarget(points, existingCount,
+                                                point.x + change.position.x - size.width / 2f,
+                                                point.y + change.position.y - size.height / 2f, radius)
+                                        }
                                     },
                                 )
+                            } finally {
+                                clearDrag()
                             }
-                        } else {
-                            Modifier
-                        },
-                    )
+                        }
+                    } else Modifier)
                     .clickable(enabled = existing || next) { if (existing) onFrame(index) else onAddFrame() },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = if (existing) "${index + 1}" else if (next) "+" else "",
-                    color = if (current || isDragged) Color.White else Color.White.copy(alpha = if (existing) 0.92f else 0.7f),
-                    fontSize = if (next) 11.sp else if (current) 9.sp else 8.sp,
+                    color = if (destination || current && !isDragged) ink else Color.White,
+                    fontSize = if (index >= 99) 10.sp else 12.sp,
+                    maxLines = 1,
                     fontWeight = FontWeight.Black,
                     textAlign = TextAlign.Center,
                 )
@@ -449,18 +471,22 @@ internal fun ClosedBetaFrameBoard(
                 }
             }
         }
-        val atCapacity = state.scene.frameCount >= capacity
+        val hint = when {
+            source < 0 -> "${state.currentFrame + 1} / $count  ·  ×${state.currentHold}"
+            target < 0 || target == source -> "Release to cancel"
+            else -> "Move ${first + source + 1} → ${first + target + 1}"
+        }
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .offset(y = 26.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (atCapacity) palette.accent.copy(alpha = 0.78f) else Color(0x6614000E))
-                .border(1.dp, if (atCapacity) palette.rim else palette.stroke, RoundedCornerShape(999.dp))
+                .background(ink)
+                .border(1.dp, if (source >= 0) cyan else palette.stroke, RoundedCornerShape(999.dp))
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         ) {
             Text(
-                text = if (atCapacity) "${state.currentFrame + 1} / $capacity MAX" else "${state.currentFrame + 1} / ${state.scene.frameCount} · $capacity",
+                text = hint,
                 color = Color.White,
                 fontSize = 9.5.sp,
                 fontWeight = FontWeight.Black,
@@ -530,18 +556,21 @@ internal fun FloatingGlassTimeline(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    var liveX by remember(dragOffsetPx.x) { mutableFloatStateOf(dragOffsetPx.x) }
-    var liveY by remember(dragOffsetPx.y) { mutableFloatStateOf(dragOffsetPx.y) }
     val minX = with(density) { (12.dp - baseX).toPx() }
     val maxX = with(density) { (maxWidth - barWidth - 12.dp - baseX).toPx().coerceAtLeast(minX) }
     val minY = with(density) { (12.dp - baseY).toPx() }
     val maxY = with(density) { (maxHeight - 64.dp - baseY).toPx().coerceAtLeast(minY) }
 
+    val saved = Offset(dragOffsetPx.x.coerceIn(minX, maxX), dragOffsetPx.y.coerceIn(minY, maxY))
+    var liveX by remember(saved, minX, maxX, minY, maxY) { mutableFloatStateOf(saved.x) }
+    var liveY by remember(saved, minX, maxX, minY, maxY) { mutableFloatStateOf(saved.y) }
     val frameCount = state.scene.frameCount.coerceAtLeast(1)
     val holds = remember(state.scene.holds, frameCount) {
         List(frameCount) { i -> state.scene.holdAt(i).coerceAtLeast(1) }
     }
-    val totalTicks = holds.sum().coerceAtLeast(1)
+    val track = remember(holds) { FrameTrack(holds) }
+    val seek by rememberUpdatedState(onFrame)
+    val compact = barWidth < 420.dp
     val shape = RoundedCornerShape(24.dp)
 
     Row(
@@ -552,7 +581,7 @@ internal fun FloatingGlassTimeline(
             .height(48.dp)
             .shadow(16.dp, shape, clip = false)
             .clip(shape)
-            .background(UiBrush.verticalGradient(listOf(Color(0x6814000E), Color(0x4C14000E))))
+            .background(UiBrush.verticalGradient(listOf(Color(0xFA372538), Color(0xFA1B1522))))
             .border(
                 width = 1.dp,
                 brush = UiBrush.linearGradient(listOf(Color(0x664DF3FF), palette.stroke, Color(0x66FF5CA8))),
@@ -560,7 +589,7 @@ internal fun FloatingGlassTimeline(
             )
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 7.dp),
     ) {
         // Dedicated drag grip so the artist can float the timeline anywhere off the bottom
         Box(
@@ -570,10 +599,10 @@ internal fun FloatingGlassTimeline(
                 .background(Color(0x33FFF0F3))
                 .border(1.dp, palette.stroke.copy(alpha = 0.5f), CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
-                .pointerInput(minX, maxX, minY, maxY) {
+                .pointerInput(minX, maxX, minY, maxY, dragOffsetPx) {
                     detectDragGestures(
                         onDragEnd = { onDragOffsetChange(Offset(liveX, liveY)) },
-                        onDragCancel = { onDragOffsetChange(Offset(liveX, liveY)) },
+                        onDragCancel = { liveX = saved.x; liveY = saved.y },
                         onDrag = { change, amount ->
                             change.consume()
                             liveX = (liveX + amount.x).coerceIn(minX, maxX)
@@ -586,7 +615,7 @@ internal fun FloatingGlassTimeline(
             Text("⋮⋮", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
         }
 
-        RailStepButton(palette = palette, rippleController = rippleController, onClick = onPrevious) {
+        RailStepButton(palette = palette, rippleController = rippleController, enabled = state.currentFrame > 0, onClick = onPrevious) {
             RailChevronIcon(forward = false)
         }
         RailStepButton(palette = palette, rippleController = rippleController, selected = state.isPlaying, onClick = onTogglePlay) {
@@ -596,96 +625,72 @@ internal fun FloatingGlassTimeline(
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .height(26.dp)
-                .pointerInput(frameCount, totalTicks, holds) {
-                    if (frameCount <= 0) return@pointerInput
-                    val trackWidth = size.width.toFloat().coerceAtLeast(1f)
-                    fun seekAt(x: Float) {
-                        val frac = (x / trackWidth).coerceIn(0f, 0.9999f)
-                        val targetTick = frac * totalTicks
-                        var acc = 0
-                        var chosen = frameCount - 1
-                        for (i in 0 until frameCount) {
-                            acc += holds[i]
-                            if (targetTick < acc) {
-                                chosen = i
-                                break
+                .height(42.dp)
+                .pointerInput(track, state.activation) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        state.stop()
+                        var last = state.currentFrame
+                        fun seekAt(x: Float, width: Int) {
+                            val frame = track.frameAt(x, width.toFloat())
+                            if (frame != last) {
+                                last = frame
+                                seek(frame)
                             }
                         }
-                        onFrame(chosen)
-                    }
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        seekAt(down.position.x)
-                        drag(down.id) { change ->
-                            seekAt(change.position.x)
+                        seekAt(down.position.x, size.width)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.singleOrNull() ?: break
+                            if (change.id != down.id || change.isConsumed) break
+                            seekAt(change.position.x, size.width)
                             change.consume()
+                            if (!change.pressed) break
                         }
                     }
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(vertical = 5.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(0x34FFF0F3))
-                    .border(1.dp, palette.stroke.copy(alpha = 0.45f), RoundedCornerShape(9.dp)),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for (i in 0 until frameCount) {
-                    val weight = holds[i].toFloat()
-                    val isCurrent = i == state.currentFrame
-                    val isHeld = holds[i] > 1
-                    val hasArt = state.activeLayer.cels.containsKey(i)
-                    Box(
-                        modifier = Modifier
-                            .weight(weight)
-                            .fillMaxHeight()
-                            .background(
-                                when {
-                                    isCurrent -> palette.accent.copy(alpha = 0.72f)
-                                    isHeld -> palette.accent.copy(alpha = 0.34f)
-                                    hasArt -> palette.rose.copy(alpha = 0.38f)
-                                    else -> Color.Transparent
-                                },
-                            )
-                            .border(0.5.dp, Color(0x662A001A)),
-                    )
-                }
-            }
-
-            var startTick = 0
-            for (i in 0 until state.currentFrame.coerceIn(0, frameCount - 1)) {
-                startTick += holds[i]
-            }
-            val currentSpan = holds[state.currentFrame.coerceIn(0, frameCount - 1)]
-            val centerFraction = (startTick + currentSpan * 0.5f) / totalTicks.toFloat()
-            val knobSize = 22.dp
-            val knobX = (maxWidth * centerFraction - knobSize / 2).coerceIn(0.dp, (maxWidth - knobSize).coerceAtLeast(0.dp))
-            Box(
-                modifier = Modifier
-                    .offset(x = knobX)
-                    .size(knobSize)
-                    .concaveFrostedPuck(palette = palette, active = true),
-            )
+            // Drawing and hit testing share the same fractional edges, even below 1px per frame.
+            val cels = state.activeLayer.cels
+            val selected = state.currentFrame.coerceIn(0, frameCount - 1)
+            Box(Modifier.fillMaxSize().padding(vertical = 10.dp)
+                .clip(RoundedCornerShape(6.dp)).background(Color(0xFF534353))
+                .drawBehind {
+                    for (i in holds.indices) {
+                        val left = track.fraction(i) * size.width
+                        val right = track.fraction(i + 1) * size.width
+                        val tint = when {
+                            holds[i] > 1 -> Color(0xFFBA7194)
+                            i in cels -> Color(0xFF8A6382)
+                            else -> Color.Transparent
+                        }
+                        drawRect(tint, Offset(left, 0f), Size(right - left, size.height))
+                        if (right - left > 4.dp.toPx()) {
+                            drawLine(Color(0x99201621), Offset(left, 0f), Offset(left, size.height))
+                        }
+                    }
+                })
+            val center = (track.fraction(selected) + track.fraction(selected + 1)) / 2f
+            Box(Modifier.offset(x = (this.maxWidth * center - 2.dp).coerceIn(0.dp, (this.maxWidth - 4.dp).coerceAtLeast(0.dp)))
+                .width(4.dp).height(32.dp).background(Color(0xFF73EBF5), CircleShape))
         }
 
-        RailStepButton(palette = palette, rippleController = rippleController, onClick = onNext) {
+        RailStepButton(palette = palette, rippleController = rippleController, enabled = state.currentFrame < frameCount - 1, onClick = onNext) {
             RailChevronIcon(forward = true)
         }
         RailStepButton(palette = palette, rippleController = rippleController, onClick = onAddFrame) {
             Text("+", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
         }
-        Text(
+        if (!compact) Text(
             text = "${state.currentFrame + 1}/$frameCount",
             color = palette.dim,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.9.sp,
             textAlign = TextAlign.Center,
-            modifier = Modifier.width(46.dp),
+            modifier = Modifier.width(64.dp),
         )
         RailStepButton(palette = palette, rippleController = rippleController, onClick = onClose) {
             Text("×", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
@@ -698,16 +703,18 @@ private fun RailStepButton(
     palette: BetaPalette,
     rippleController: PrismaticRippleController,
     selected: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(32.dp)
+            .alpha(if (enabled) 1f else .38f)
             .concaveFrostedPuck(palette = palette, active = selected)
             .clip(CircleShape)
-            .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
-            .clickable(onClick = onClick),
+            .then(if (enabled) Modifier.prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp) else Modifier)
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         content()

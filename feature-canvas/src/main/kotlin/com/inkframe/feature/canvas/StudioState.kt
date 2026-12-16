@@ -519,7 +519,11 @@ class StudioState : ViewModel() {
         val dst = to.coerceIn(0, n - 1)
         if (src == dst) return
         updateScene { TimelineOps.moveFrame(it, src, dst) }
+        if (frameActiveLayerIds.size == n) {
+            frameActiveLayerIds = frameActiveLayerIds.toMutableList().apply { add(dst, removeAt(src)) }
+        }
         currentFrame = dst
+        revealFrameLayer()
         playbackTicksRemaining = currentHold
         refreshRenderSnapshot()
     }

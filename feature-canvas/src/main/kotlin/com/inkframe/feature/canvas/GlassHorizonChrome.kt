@@ -270,10 +270,6 @@ internal fun ClosedBetaNode(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    var isDragging by remember { mutableStateOf(false) }
-    var liveOffsetX by remember(dragOffsetPx.x) { mutableFloatStateOf(dragOffsetPx.x) }
-    var liveOffsetY by remember(dragOffsetPx.y) { mutableFloatStateOf(dragOffsetPx.y) }
-
     val openProgress by animateFloatAsState(
         targetValue = if (open) 1f else 0f,
         animationSpec = spring(
@@ -285,20 +281,22 @@ internal fun ClosedBetaNode(
 
     val puckSizeDp = 56.dp
     val minX = with(density) { (10.dp - baseX).toPx() }
-    val maxX = with(density) { (maxWidth - 66.dp - baseX).toPx() }
+    val maxX = with(density) { (maxWidth - 66.dp - baseX).toPx().coerceAtLeast(minX) }
     val minY = with(density) { (10.dp - baseY).toPx() }
-    val maxY = with(density) { (maxHeight - 86.dp - baseY).toPx() }
+    val maxY = with(density) { (maxHeight - 86.dp - baseY).toPx().coerceAtLeast(minY) }
 
-    val currentCenterX = with(density) { baseX.toPx() + liveOffsetX + 28.dp.toPx() }
-    val currentCenterY = with(density) { baseY.toPx() + liveOffsetY + 28.dp.toPx() }
+    val saved = Offset(dragOffsetPx.x.coerceIn(minX, maxX), dragOffsetPx.y.coerceIn(minY, maxY))
+    var isDragging by remember(node, minX, maxX, minY, maxY) { mutableStateOf(false) }
+    var liveOffsetX by remember(saved, minX, maxX, minY, maxY) { mutableFloatStateOf(saved.x) }
+    var liveOffsetY by remember(saved, minX, maxX, minY, maxY) { mutableFloatStateOf(saved.y) }
+
     val workspaceW = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
     val workspaceH = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
 
-    // Choose golden-ratio spiral start angle & curl direction so the seashell unfurls inward
-    // into open workspace regardless of where the artist drags the parent puck.
-    val (startAngleDeg, clockwise) = remember(fan, currentCenterX, currentCenterY, workspaceW, workspaceH) {
-        val leftSide = currentCenterX < workspaceW * 0.5f
-        val topHalf = currentCenterY < workspaceH * 0.52f
+    // Use the committed center so crossing a midline cannot flip the menu mid-drag.
+    val (startAngleDeg, clockwise) = remember(fan, saved, baseX, baseY, workspaceW, workspaceH) {
+        val leftSide = with(density) { baseX.toPx() + saved.x + 28.dp.toPx() } < workspaceW * 0.5f
+        val topHalf = with(density) { baseY.toPx() + saved.y + 28.dp.toPx() } < workspaceH * 0.52f
         when {
             leftSide && topHalf -> 10f to true
             leftSide && !topHalf -> -15f to false
@@ -420,7 +418,7 @@ internal fun ClosedBetaNode(
                 .concaveFrostedPuck(palette = palette, active = open || isDragging)
                 .clip(CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 128.dp)
-                .pointerInput(node, minX, maxX, minY, maxY) {
+                .pointerInput(node, saved, minX, maxX, minY, maxY) {
                     detectDragGestures(
                         onDragStart = { isDragging = true },
                         onDragEnd = {
@@ -429,7 +427,8 @@ internal fun ClosedBetaNode(
                         },
                         onDragCancel = {
                             isDragging = false
-                            onDragOffsetChange(Offset(liveOffsetX, liveOffsetY))
+                            liveOffsetX = saved.x
+                            liveOffsetY = saved.y
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()

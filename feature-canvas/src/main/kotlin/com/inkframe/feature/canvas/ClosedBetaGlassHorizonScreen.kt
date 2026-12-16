@@ -286,7 +286,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     }
 
     val navigate = RenderedFrameNavigation(
-        selectFrame = state::setFrame,
+        selectFrame = { state.stop(); state.setFrame(it) },
         insertFrame = state::insertFrame,
         requestRender = { canvasView?.requestRender() },
     )
@@ -899,7 +899,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             )
 
             if (timelineOpen) {
-                val barW = (maxWidth * 0.54f).coerceIn(320.dp, 640.dp)
+                val barW = (maxWidth * 0.78f).coerceIn(360.dp, 680.dp).coerceAtMost((maxWidth - 24.dp).coerceAtLeast(1.dp))
                 FloatingGlassTimeline(
                     state = state,
                     palette = palette,
