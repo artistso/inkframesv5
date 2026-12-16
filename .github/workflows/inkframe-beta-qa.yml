@@ -35,19 +35,32 @@ jobs:
       - name: Install the Android build SDK and test emulator
         run: |
           sdkmanager --install "platforms;android-34" "platforms;android-36" "build-tools;35.0.0" emulator "$SYSTEM_IMAGE"
+          test -x "$ANDROID_SDK_ROOT/emulator/emulator"
           test -c /dev/kvm
           sudo chmod 0666 /dev/kvm
           echo no | avdmanager create avd --force --name inkframe-artwork-ci --package "$SYSTEM_IMAGE"
       - name: Compile release Kotlin and run JVM checks
-        run: ./gradlew :app:compileReleaseKotlin test --console=plain
+        run: ./gradlew :app:compileReleaseKotlin :engine-gl:compileDebugAndroidTestKotlin test --console=plain
       - name: Exercise EGL archive tests on Android
         run: |
           set -euo pipefail
-          emulator -avd inkframe-artwork-ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
+          "$ANDROID_SDK_ROOT/emulator/emulator" -avd inkframe-artwork-ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
           emu_pid=$!
           trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
-          timeout 240 adb wait-for-device
-          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          adb start-server
+          booted=false
+          for attempt in {1..120}; do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then
+              echo "Android emulator exited before boot"
+              exit 1
+            fi
+            if [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then
+              booted=true
+              break
+            fi
+            sleep 2
+          done
+          test "$booted" = true || { echo "Android emulator did not finish booting"; adb devices -l; exit 1; }
           adb shell input keyevent 82
           ./gradlew :engine-gl:connectedDebugAndroidTest --console=plain
       - name: Print emulator diagnostics on failure
