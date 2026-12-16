@@ -197,6 +197,68 @@ class StudioState : ViewModel() {
         revealFrameLayer()
     }
 
+    internal var archivePublishing by mutableStateOf(false)
+        private set
+
+    /** Installs only model state. No status messages, callbacks, or persistence side effects. */
+    internal fun publishArchive(loaded: Project, frameLayers: List<String>?): (Boolean) -> Unit {
+        val oldActivation = activation
+        val oldProject = project
+        val oldLayer = activeLayerId
+        val oldFrame = currentFrame
+        val oldCanUndo = canUndo
+        val oldCanRedo = canRedo
+        val oldClipboard = clipboardCel
+        val oldClipboardHold = clipboardHold
+        val oldLayers = frameActiveLayerIds
+        val oldSurfaceId = surfaceIds.get()
+        val oldPlaying = isPlaying
+        val oldTicks = playbackTicksRemaining
+        val oldDrawSpecs = drawSpecsSnapshot
+        val oldBackground = backgroundColorSnapshot
+
+        fun restore() {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                project = oldProject
+                activeLayerId = oldLayer
+                currentFrame = oldFrame
+                canUndo = oldCanUndo
+                canRedo = oldCanRedo
+                clipboardCel = oldClipboard
+                isPlaying = oldPlaying
+                archivePublishing = false
+            }
+            activation = oldActivation
+            clipboardHold = oldClipboardHold
+            frameActiveLayerIds = oldLayers
+            surfaceIds.set(oldSurfaceId)
+            playbackTicksRemaining = oldTicks
+            drawSpecsSnapshot = oldDrawSpecs
+            backgroundColorSnapshot = oldBackground
+        }
+
+        check(!archivePublishing) { "Archive publication is already in progress" }
+        try {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                archivePublishing = true
+                replaceProject(loaded)
+                if (frameLayers != null) {
+                    bindFrameActiveLayers(frameLayers)
+                    refreshRenderSnapshot()
+                }
+            }
+        } catch (failure: Throwable) {
+            restore()
+            throw failure
+        }
+        val installed = activation
+        return { commit ->
+            if (activation === installed) {
+                if (commit) archivePublishing = false else restore()
+            }
+        }
+    }
+
     fun replaceProject(loaded: Project) {
         // Cel clipboard entries are engine surface references. Any project replacement may
         // reset or recreate the engine, so retaining them would produce phantom paste cels.

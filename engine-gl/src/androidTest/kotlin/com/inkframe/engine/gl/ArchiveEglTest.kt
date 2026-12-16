@@ -91,6 +91,17 @@ class ArchiveEglTest {
                 verify(engine, Color.WHITE, Color.WHITE)
                 ProjectPackage.write(a, engine.celImageIO(), ByteArrayOutputStream())
             }
+            val staged = engine.stageArchive(archive(b, false).inputStream())
+            assertEquals(512, staged.loaded.project.canvas.widthPx)
+            assertEquals(1024, engine.canvasWidth)
+            assertSame(old, backup.get(10))
+            verify(engine, Color.WHITE, Color.WHITE)
+            staged.abort(contextStillCurrent = true)
+            assertSame(old, backup.get(10))
+            assertTrue(engine.undo())
+            verify(engine, 0, 0)
+            assertTrue(engine.redo())
+            verify(engine, Color.WHITE, Color.WHITE)
             val uploads = mutableListOf<Long>()
             engine.archiveUploadX = { id ->
                 uploads += id

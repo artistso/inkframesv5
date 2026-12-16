@@ -44,6 +44,8 @@ class CanvasRenderer(
     @Volatile private var canvasHeight: Int = initialCanvasHeight
 
     private var engine: PaintEngine? = null
+    @Volatile var contextEpoch: Long = 0L
+        private set
     private val events = ConcurrentLinkedQueue<EngineEvent>()
     @Volatile private var screenW = 1
     @Volatile private var screenH = 1
@@ -94,6 +96,7 @@ class CanvasRenderer(
         // build a fresh engine. The old one's GL handles are gone — nothing to release.
         val e = PaintEngine(context, canvasWidth, canvasHeight, telemetry = telemetry)
         engine = e
+        contextEpoch += 1L
         telemetry.recordEngineCanvas(e.canvasWidth, e.canvasHeight)
 
         val isRecreation = hadContext && backupStore.size > 0

@@ -67,11 +67,7 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
     var showBrushLab by rememberSaveable { mutableStateOf(false) }
     var showProjectCreator by rememberSaveable { mutableStateOf(false) }
     var blankCanvasGeneration by rememberSaveable { mutableLongStateOf(0L) }
-    var canvasSignature by rememberSaveable {
-        mutableStateOf(ProjectCanvasRecreation.signature(state.project))
-    }
     val observedBrush = state.brush
-    val observedProject = state.project
 
     // ClosedBetaGlassHorizonScreen still selects factory brushes directly. Reconcile that
     // brush-id transition with the ViewModel-associated session cache so each brush regains
@@ -100,17 +96,9 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 
-    // Archive loads commit staged pixels before model publication. A blank
-    // project can safely recreate the view when its canvas changes.
-    LaunchedEffect(observedProject.id) {
-        val decision = ProjectCanvasRecreation.observe(canvasSignature, observedProject)
-        canvasSignature = decision.nextSignature
-        if (decision.recreate) blankCanvasGeneration += 1L
-    }
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // This generation advances only for blank template/custom creation. Loads of projects
-        // with artwork keep the view and resize the engine in place instead.
+        // Only explicit template/custom creation rebuilds the canvas. Archive opens,
+        // including blank archives, resize the same view as part of publication.
         key(blankCanvasGeneration) {
             ClosedBetaGlassHorizonScreen(state = state)
         }
@@ -158,9 +146,9 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
 
     if (showProjectCreator) {
         GlassProjectCreatorDialog(
-            onCreate = { project ->
+            onCreate = create@{ project ->
+                if (state.archivePublishing) return@create
                 showProjectCreator = false
-                canvasSignature = ProjectCanvasRecreation.signature(project)
                 blankCanvasGeneration += 1L
                 state.replaceProject(project)
                 state.statusMessage = buildString {

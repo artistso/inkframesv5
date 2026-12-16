@@ -19,7 +19,6 @@ internal class ProjectRecoveryController(
     context: Context,
     private val projectProvider: () -> Project,
     private val shouldRestore: () -> Boolean,
-    private val onRestored: (Project) -> Unit,
     private val onStatus: (String) -> Unit,
 ) {
     private val recoveryDirectory = File(context.applicationContext.filesDir, "recovery")
@@ -96,7 +95,6 @@ internal class ProjectRecoveryController(
             restoreInFlight = false
             result.fold(
                 onSuccess = { project ->
-                    onRestored(project)
                     if (!view.normalizedLoad) archiveGuard.releasePreservation()
                     view.requestRender()
                     onStatus("RECOVERED ${project.name.uppercase()}")

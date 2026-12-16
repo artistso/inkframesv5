@@ -359,8 +359,30 @@ class PaintEngine(
 
     data class Loaded(val project: Project, val normalized: List<Long>)
 
+    /** An isolated candidate. Commit or discard on its original GL context only. */
+    class StagedArchive internal constructor(
+        val loaded: Loaded,
+        private val promote: (SurfaceBackupStore) -> Unit,
+        private val discard: () -> Unit,
+    ) {
+        private var resolved = false
+
+        fun commit(backup: SurfaceBackupStore) {
+            check(!resolved)
+            resolved = true
+            promote(backup)
+        }
+
+        fun abort(contextStillCurrent: Boolean) {
+            check(!resolved)
+            resolved = true
+            if (contextStillCurrent) discard()
+            // After context loss these GPU names are invalid and may be reused.
+        }
+    }
+
     /** GL thread. No live surface, history, backup or viewport changes during decoding. */
-    fun loadArchive(input: InputStream, backup: SurfaceBackupStore): Loaded {
+    fun stageArchive(input: InputStream): StagedArchive {
         val next = readStage(input, { Incoming(it) }, { it.prepare() })
         val result = try {
             // Gallery saves use the project ID as their filename. A migrated document
@@ -372,6 +394,13 @@ class PaintEngine(
             next.close()
             throw failure
         }
+        return StagedArchive(result, { backup -> installArchive(next, backup) }, next::close)
+    }
+
+    fun loadArchive(input: InputStream, backup: SurfaceBackupStore): Loaded =
+        stageArchive(input).also { it.commit(backup) }.loaded
+
+    private fun installArchive(next: Incoming, backup: SurfaceBackupStore) {
         val previous = surfaces
         val oldCompositor = compositor
         surfaces = next.images
@@ -385,13 +414,13 @@ class PaintEngine(
         strokeDabs.clear()
         dirty.reset()
         undoStack.clear()
-        previous.values.forEach { it.release() }
-        strokeScratch?.release()
+        // The swap has committed. Cleanup failures must not report a rollback.
+        previous.values.forEach { runCatching { it.release() } }
+        strokeScratch?.let { runCatching { it.release() } }
         strokeScratch = null
-        strokePreview?.release()
+        strokePreview?.let { runCatching { it.release() } }
         strokePreview = null
-        if (next.prepared != null) oldCompositor?.release()
-        return result
+        if (next.prepared != null) oldCompositor?.let { runCatching { it.release() } }
     }
 
     /** True while a stroke is in progress (used to decide whether to build a preview). */

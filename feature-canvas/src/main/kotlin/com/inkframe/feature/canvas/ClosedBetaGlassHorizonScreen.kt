@@ -112,10 +112,6 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             context = context,
             projectProvider = { state.project },
             shouldRestore = state::claimRecoveryRestore,
-            onRestored = { loaded ->
-                state.replaceProject(loaded)
-                canvasView?.requestRender()
-            },
             onStatus = { message -> state.statusMessage = message },
         )
     }
@@ -151,12 +147,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     fun openNativeArchive(view: CanvasView, bytes: ByteArray, frameActiveLayers: List<String>?, request: Any) {
         state.setBusy(true)
         state.statusMessage = "OPENING ARCHIVE…"
-        view.loadProjectFrom(ByteArrayInputStream(bytes)) { result ->
+        view.loadProjectFrom(ByteArrayInputStream(bytes), frameActiveLayers) { result ->
             if (openSequence.isCurrent(request)) state.setBusy(false)
             result.fold(
                 onSuccess = { loaded ->
-                    state.replaceProject(loaded)
-                    if (frameActiveLayers != null) state.bindFrameActiveLayers(frameActiveLayers)
                     view.requestRender()
                     if (openSequence.isCurrent(request)) state.statusMessage = "OPENED ${loaded.name.uppercase()}"
                 },
@@ -192,12 +186,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             if (!openSequence.isCurrent(request) || canvasView !== view) return@launch
             prepared.fold(
                 onSuccess = { (imported, packaged) ->
-                    view.loadProjectFrom(ByteArrayInputStream(packaged)) { result ->
+                    view.loadProjectFrom(ByteArrayInputStream(packaged), imported.activeLayerIds) { result ->
                         if (openSequence.isCurrent(request)) state.setBusy(false)
                         result.fold(
                             onSuccess = { loaded ->
-                                state.replaceProject(loaded)
-                                state.bindFrameActiveLayers(imported.activeLayerIds)
                                 view.requestRender()
                                 if (openSequence.isCurrent(request)) state.statusMessage = imported.statusLine()
                             },
@@ -1007,7 +999,6 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         if (openSequence.isCurrent(request)) state.setBusy(false)
                         result.fold(
                             onSuccess = { loaded ->
-                                state.replaceProject(loaded)
                                 view.requestRender()
                                 if (openSequence.isCurrent(request)) state.statusMessage = "OPENED ${loaded.name.uppercase()}"
                             },

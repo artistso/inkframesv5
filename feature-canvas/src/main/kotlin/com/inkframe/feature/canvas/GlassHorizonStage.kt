@@ -130,6 +130,7 @@ internal fun ClosedBetaStage(
                             onEngineReady = state::bindEngine,
                             model = { state.project },
                             activation = { state.activation },
+                            publishArchive = state::publishArchive,
                         ).also { view ->
                             hostView = view
                             onCanvasReady(view)

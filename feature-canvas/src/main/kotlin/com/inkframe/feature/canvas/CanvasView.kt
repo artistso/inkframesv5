@@ -57,7 +57,8 @@ class CanvasView(
     private val strokeConfig: () -> StrokeConfig,
     private val onEngineReady: (PaintEngine) -> Unit,
     model: () -> Project,
-    activation: () -> Any,
+    private val activation: () -> Any,
+    private val publishArchive: (Project, List<String>?) -> (Boolean) -> Unit,
 ) : TextureView(context), TextureView.SurfaceTextureListener {
 
     /** What to draw with right now and where (the active cel's surface). */
@@ -71,6 +72,12 @@ class CanvasView(
     private val renderer: CanvasRenderer
     private val backupStore = SurfaceBackupStore()
     private var glThread: GlRenderThread? = null
+    private var abortArchiveOnDetach: (() -> Unit)? = null
+
+    override fun onDetachedFromWindow() {
+        abortArchiveOnDetach?.invoke()
+        super.onDetachedFromWindow()
+    }
 
     /**
      * Current document canvas size in pixels. Starts at the size of the project that was
@@ -262,36 +269,83 @@ class CanvasView(
         }
     }
 
-    /** Enter on main. The result callback publishes the model synchronously on main. */
+    /** Main and GL never wait for each other. Pending gates normal engine events and I/O. */
     private fun rebindEngineToDocument(
         input: () -> InputStream,
+        frameLayers: List<String>? = null,
         onResult: (Result<Project>) -> Unit,
     ) {
         renderer.postControl { engine ->
-            val loaded = runCatching { engine.loadArchive(input(), backupStore) }
-            loaded.getOrNull()?.project?.canvas?.let { canvas ->
-                renderer.updateCanvasSize(canvas.widthPx, canvas.heightPx)
-                telemetry.recordEngineCanvas(canvas.widthPx, canvas.heightPx)
-            }
+            val epoch = renderer.contextEpoch
+            val prepared = runCatching { engine.stageArchive(input()) }
             mainThread.post {
-                // A creator can retire this entire view while GL is busy.
-                if (!documents.ownsActivation()) {
-                    onResult(Result.failure(IllegalStateException("Canvas was replaced")))
+                val staged = prepared.getOrElse { failure ->
                     documents.finish(false)
+                    requestRender()
+                    onResult(Result.failure(failure))
                     return@post
                 }
-                val installed = loaded.getOrNull()
-                if (installed != null) normalizedLoad = installed.normalized.isNotEmpty()
-                installed?.project?.canvas?.let { adoptLoadedCanvasSize(it.widthPx, it.heightPx) }
-                onResult(loaded.map { it.project })
-                documents.finish(installed != null)
-                requestRender()
-                if (installed != null && installed.normalized.isNotEmpty()) {
-                    android.widget.Toast.makeText(
-                        context, "Legacy cel sizes adjusted at top left. Keep the original and save a copy.",
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
+                val loaded = staged.loaded
+                val publication = runCatching {
+                    check(isAttachedToWindow && documents.ownsActivation() && renderer.contextEpoch == epoch) {
+                        "Canvas was replaced before archive publication"
+                    }
+                    publishArchive(loaded.project, frameLayers)
                 }
+                val resolve = publication.getOrNull()
+                val publishedActivation = activation()
+                val commitGate = ArchiveCommitGate(epoch)
+                abortArchiveOnDetach = {
+                    if (commitGate.detach()) {
+                        resolve?.invoke(false)
+                        documents.finish(false)
+                        mainThread.post { onResult(Result.failure(IllegalStateException("Canvas detached during archive load"))) }
+                    }
+                }
+                if (!isAttachedToWindow) abortArchiveOnDetach?.invoke()
+                renderer.postControl finalize@{ current ->
+                    val epochStillCurrent = current === engine && renderer.contextEpoch == epoch
+                    val ownsPublication = resolve != null && activation() === publishedActivation
+                    val claim = commitGate.claimOnGl(renderer.contextEpoch, epochStillCurrent && ownsPublication)
+                    if (claim == ArchiveCommitGate.Claim.ALREADY_RESOLVED) {
+                        staged.abort(epochStillCurrent)
+                        return@finalize
+                    }
+                    val failure = publication.exceptionOrNull() ?: when {
+                        claim == ArchiveCommitGate.Claim.COMMIT -> null
+                        !epochStillCurrent -> IllegalStateException("GL context changed during archive load")
+                        else -> IllegalStateException("Canvas was replaced")
+                    }
+                    if (failure == null) {
+                        staged.commit(backupStore)
+                        val canvas = loaded.project.canvas
+                        renderer.updateCanvasSize(canvas.widthPx, canvas.heightPx)
+                        telemetry.recordEngineCanvas(canvas.widthPx, canvas.heightPx)
+                    } else {
+                        staged.abort(epochStillCurrent)
+                    }
+                    mainThread.post {
+                        abortArchiveOnDetach = null
+                        resolve?.invoke(failure == null)
+                        if (failure == null) {
+                            normalizedLoad = loaded.normalized.isNotEmpty()
+                            val canvas = loaded.project.canvas
+                            adoptLoadedCanvasSize(canvas.widthPx, canvas.heightPx)
+                        }
+                        documents.finish(failure == null)
+                        requestRender()
+                        if (failure == null) {
+                            onResult(Result.success(loaded.project))
+                            if (normalizedLoad) {
+                                android.widget.Toast.makeText(
+                                    context, "Legacy cel sizes adjusted at top left. Keep the original and save a copy.",
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        } else onResult(Result.failure(failure))
+                    }
+                }
+                requestRender()
             }
         }
         requestRender()
@@ -334,7 +388,7 @@ class CanvasView(
 
     fun loadProject(file: File, onResult: (Result<Project>) -> Unit) {
         if (!documents.begin()) return onResult(Result.failure(IllegalStateException("Document switch in progress")))
-        rebindEngineToDocument({ BufferedInputStream(FileInputStream(file)) }, onResult)
+        rebindEngineToDocument({ BufferedInputStream(FileInputStream(file)) }, onResult = onResult)
     }
 
     fun exportAnimation(
@@ -379,12 +433,12 @@ class CanvasView(
         }
     }
 
-    fun loadProjectFrom(input: InputStream, onResult: (Result<Project>) -> Unit) {
+    fun loadProjectFrom(input: InputStream, frameLayers: List<String>? = null, onResult: (Result<Project>) -> Unit) {
         if (!documents.begin()) {
             input.close()
             return onResult(Result.failure(IllegalStateException("Document switch in progress")))
         }
-        rebindEngineToDocument({ BufferedInputStream(input) }, onResult)
+        rebindEngineToDocument({ BufferedInputStream(input) }, frameLayers, onResult)
     }
 
     fun exportAnimationTo(
@@ -525,6 +579,7 @@ class CanvasView(
      * S Pen pressure, tilt, orientation, hardware eraser, and historical samples).
      */
     fun handleCanvasMotionEvent(event: MotionEvent): Boolean {
+        if (documents.pending) return true
         fun sample(idx: Int, hist: Int = -1): InputSample {
             val x: Float; val y: Float; val p: Float; val tilt: Float; val orient: Float
             if (hist >= 0) {
