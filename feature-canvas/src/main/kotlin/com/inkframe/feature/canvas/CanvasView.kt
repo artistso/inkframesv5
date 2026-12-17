@@ -252,12 +252,7 @@ class CanvasView(
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
-        viewW = w.toFloat()
-        viewH = h.toFloat()
-        if (!viewportInitialized || !userModifiedViewport) {
-            viewportInitialized = true
-            viewport = fittedViewport()
-        }
+        updatePaperSize(w, h)
         glThread?.shutdown()
         glThread = GlRenderThread(surface, w, h).also {
             it.start()
@@ -267,12 +262,7 @@ class CanvasView(
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
-        viewW = w.toFloat()
-        viewH = h.toFloat()
-        if (!viewportInitialized || !userModifiedViewport) {
-            viewportInitialized = true
-            viewport = fittedViewport()
-        }
+        updatePaperSize(w, h)
         glThread?.onSizeChanged(w, h)
     }
 
@@ -670,12 +660,22 @@ class CanvasView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        viewW = w.toFloat().coerceAtLeast(1f)
-        viewH = h.toFloat().coerceAtLeast(1f)
+        if (w > 0 && h > 0) {
+            updatePaperSize(w, h)
+            requestRender()
+        }
+    }
+
+    private fun updatePaperSize(width: Int, height: Int) {
+        val oldW = viewW
+        val oldH = viewH
+        viewW = width.toFloat()
+        viewH = height.toFloat()
         if (!viewportInitialized || !userModifiedViewport) {
             viewportInitialized = true
             viewport = fittedViewport()
-            requestRender()
+        } else if (viewW != oldW || viewH != oldH) {
+            viewport = viewport.resizedPaper(oldW, oldH, viewW, viewH)
         }
     }
 

@@ -6,6 +6,10 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Canvas resize handles
+- Resize from the original grab point. Corner drags scale the frame proportionally and edge drags change only one axis.
+- Preview on the existing surface until release. Cancel restores the previous size and resize preserves pan, zoom relative to the paper, and rotation.
+
 ### Fixed — Circle mode
 - Fit round paper and its frame markers to the shorter document axis. Reshaping the glass frame keeps the paper proportions intact.
 - Toggle Circle and Rectangle beside Fit. Switching shapes recenters the view and preserves all underlying artwork.

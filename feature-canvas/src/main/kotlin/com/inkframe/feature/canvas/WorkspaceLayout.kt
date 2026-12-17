@@ -27,8 +27,13 @@ internal class WorkspaceLayout(
     private val maxW = (width - 2 * gutter - 28f).coerceAtLeast(1f)
     private val maxH = (height - header - footer - 28f).coerceAtLeast(1f)
     private val base = min(maxW, maxH * aspect)
-    val paperW = (base + widthDelta).coerceIn(min(120f, base), maxW)
-    val paperH = (base / aspect + heightDelta).coerceIn(min(120f, base / aspect), maxH)
+    val fitted = StageSize(base, base / aspect)
+    val limits = StageLimits(
+        StageSize(min(120f, base), min(120f, base / aspect)), StageSize(maxW, maxH),
+    )
+    val stage = limits.clamp(StageSize(base + widthDelta, base / aspect + heightDelta))
+    val paperW get() = stage.width
+    val paperH get() = stage.height
     val top = header + (maxH - paperH) / 2f
 }
 

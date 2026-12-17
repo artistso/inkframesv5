@@ -378,7 +378,6 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         )
 
         Box(Modifier.fillMaxSize().background(Color(0x42120F1D)))
-        val density = androidx.compose.ui.platform.LocalDensity.current
         var stageWidthDeltaDp by rememberSaveable { mutableStateOf(0f) }
         var stageHeightDeltaDp by rememberSaveable { mutableStateOf(0f) }
         var nodeOffsets by remember {
@@ -477,12 +476,6 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val documentAspect = state.project.canvas.aspectRatio
         val plan = WorkspaceLayout(maxWidth.value, maxHeight.value, documentAspect, state.zenMode,
             timelineOpen, stageWidthDeltaDp, stageHeightDeltaDp)
-        val canvasWidth = plan.paperW.dp
-        val canvasHeight = plan.paperH.dp
-        val frameWidth = canvasWidth + 28.dp
-        val frameHeight = canvasHeight + 28.dp
-        val frameLeft = (maxWidth - frameWidth) / 2
-        val frameTop = plan.top.dp
         val radial = orbit && plan.orbitAvailable
 
         val compactCommands = plan.compact && (timingOpen || openNode != null)
@@ -509,30 +502,17 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             state = state,
             palette = palette,
             rippleController = rippleController,
-            canvasWidth = canvasWidth,
-            canvasHeight = canvasHeight,
-            frameWidth = frameWidth,
-            frameHeight = frameHeight,
+            plan = plan,
             showAllRings = showAllRings,
-            compact = plan.compact,
             onFrame = navigate::select,
             onAddFrame = navigate::insert,
             onMoveFrame = { from, to ->
                 state.moveFrame(from, to)
                 canvasView?.requestRender()
             },
-            onResizeStageDelta = { dwPx, dhPx, proportional ->
-                val dw = with(density) { dwPx.toDp().value }
-                val dh = with(density) { dhPx.toDp().value }
-                if (proportional) {
-                    val dominant = if (kotlin.math.abs(dw) >= kotlin.math.abs(dh)) dw else dh * documentAspect
-                    stageWidthDeltaDp = (stageWidthDeltaDp + dominant).coerceIn(-180f, 340f)
-                    stageHeightDeltaDp = (stageHeightDeltaDp + dominant / documentAspect).coerceIn(-140f, 280f)
-                } else {
-                    stageWidthDeltaDp = (stageWidthDeltaDp + dw).coerceIn(-180f, 340f)
-                    stageHeightDeltaDp = (stageHeightDeltaDp + dh).coerceAtLeast(-140f).coerceAtMost(280f)
-                }
-                canvasView?.fitToScreen()
+            onResizeStage = { size ->
+                stageWidthDeltaDp = size.width - plan.fitted.width
+                stageHeightDeltaDp = size.height - plan.fitted.height
             },
             onRotateDeltaDeg = { deltaDeg -> canvasView?.rotateByDegrees(deltaDeg) },
             onResetRotation = { canvasView?.snapRotationZero() },
@@ -541,7 +521,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 recoveryController.attach(view)
             },
             onArtworkChanged = state::markArtworkModified,
-            modifier = Modifier.align(Alignment.TopStart).offset(x = frameLeft, y = frameTop),
+            modifier = Modifier.align(Alignment.TopCenter),
         )
 
         if (move != null) {

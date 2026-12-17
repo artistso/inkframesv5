@@ -16,7 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,16 +69,12 @@ internal fun ClosedBetaStage(
     state: StudioState,
     palette: BetaPalette,
     rippleController: PrismaticRippleController,
-    canvasWidth: Dp,
-    canvasHeight: Dp,
-    frameWidth: Dp,
-    frameHeight: Dp,
+    plan: WorkspaceLayout,
     showAllRings: Boolean,
-    compact: Boolean,
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
     onMoveFrame: (from: Int, to: Int) -> Unit,
-    onResizeStageDelta: (dwPx: Float, dhPx: Float, proportional: Boolean) -> Unit,
+    onResizeStage: (StageSize) -> Unit,
     onRotateDeltaDeg: (Float) -> Unit,
     onResetRotation: () -> Unit,
     onCanvasReady: (CanvasView) -> Unit,
@@ -84,7 +84,18 @@ internal fun ClosedBetaStage(
     val isCircular = state.project.canvas.isCircular
     var hostView by remember { mutableStateOf<CanvasView?>(null) }
 
-    Box(modifier.size(frameWidth, frameHeight), contentAlignment = Alignment.Center) {
+    val resize = remember(state.activation, plan.stage, plan.limits, isCircular, LocalDensity.current.density) {
+        StageResize(plan.stage, plan.limits)
+    }
+    val canvasWidth = resize.preview.width.dp
+    val canvasHeight = resize.preview.height.dp
+    val frameWidth = canvasWidth + 28.dp
+    val frameHeight = canvasHeight + 28.dp
+    val top = plan.top.dp + (plan.paperH.dp - canvasHeight) / 2
+    val compact = plan.compact
+
+    Box(modifier.offset(y = top).size(frameWidth, frameHeight).testTag("studio-frame"),
+        contentAlignment = Alignment.Center) {
         val showBoard = hostView?.moveEditor == null && !state.zenMode
         if (showBoard) ClosedBetaFrameBoard(
             state = state,
@@ -122,9 +133,14 @@ internal fun ClosedBetaStage(
                     .clip(paperShape)
                     .border(1.dp, Color(0x6614000E), paperShape),
             ) {
-                // Pure OpenGL TextureView render surface (does not handle touches directly)
+                // Preview by scaling the existing texture. Reallocating the EGL window on
+                // every drag sample made it lag behind the handles. Only UP commits a size.
+                val surfaceW = minOf(plan.paperW, plan.paperH * paperAspect)
+                val surfaceH = minOf(plan.paperH, plan.paperW / paperAspect)
+                val scale = paperWidth.value / surfaceW
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.align(Alignment.Center).requiredSize(surfaceW.dp, surfaceH.dp)
+                        .graphicsLayer(scaleX = scale, scaleY = scale),
                     factory = { context ->
                         CanvasView(
                             context = context,
@@ -185,6 +201,7 @@ internal fun ClosedBetaStage(
                         .testTag("studio-paper")
                         .pointerInteropFilter { motionEvent ->
                             if (motionEvent.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                                if (resize.active != null) return@pointerInteropFilter false
                                 if (state.isPlaying) state.stop()
                                 if (state.activeLayer.locked && hostView?.handTool != true && !state.eyedropperActive) {
                                     state.statusMessage = "Unlock this layer to draw"
@@ -204,7 +221,9 @@ internal fun ClosedBetaStage(
                 palette = palette,
                 rippleController = rippleController,
                 rotationDeg = state.rotationDegrees,
-                onResize = onResizeStageDelta,
+                resize = resize,
+                canResize = { hostView?.canSwitchPaper == true && !state.isBusy && !state.archivePublishing },
+                onResize = onResizeStage,
                 onRotateDeltaDeg = onRotateDeltaDeg,
                 onResetRotation = onResetRotation,
             )
@@ -217,36 +236,14 @@ private fun BoxScope.StageResizeAndRotateHandles(
     palette: BetaPalette,
     rippleController: PrismaticRippleController,
     rotationDeg: Float,
-    onResize: (dwPx: Float, dhPx: Float, proportional: Boolean) -> Unit,
+    resize: StageResize,
+    canResize: () -> Boolean,
+    onResize: (StageSize) -> Unit,
     onRotateDeltaDeg: (Float) -> Unit,
     onResetRotation: () -> Unit,
 ) {
-    // 4 Corner handles (proportional scale)
-    CornerHandle(Alignment.TopStart, (-10).dp, (-10).dp, RoundedCornerShape(topStart = 10.dp), palette, rippleController) { dx, dy ->
-        onResize(-dx * 2f, -dy * 2f, true)
-    }
-    CornerHandle(Alignment.TopEnd, 10.dp, (-10).dp, RoundedCornerShape(topEnd = 10.dp), palette, rippleController) { dx, dy ->
-        onResize(dx * 2f, -dy * 2f, true)
-    }
-    CornerHandle(Alignment.BottomStart, (-10).dp, 10.dp, RoundedCornerShape(bottomStart = 10.dp), palette, rippleController) { dx, dy ->
-        onResize(-dx * 2f, dy * 2f, true)
-    }
-    CornerHandle(Alignment.BottomEnd, 10.dp, 10.dp, RoundedCornerShape(bottomEnd = 10.dp), palette, rippleController) { dx, dy ->
-        onResize(dx * 2f, dy * 2f, true)
-    }
-
-    // 4 Side handles (axis reshape)
-    SideHandle(Alignment.TopCenter, 0.dp, (-8).dp, 46.dp, 14.dp, palette, rippleController) { _, dy ->
-        onResize(0f, -dy * 2f, false)
-    }
-    SideHandle(Alignment.BottomCenter, 0.dp, 8.dp, 46.dp, 14.dp, palette, rippleController) { _, dy ->
-        onResize(0f, dy * 2f, false)
-    }
-    SideHandle(Alignment.CenterStart, (-8).dp, 0.dp, 14.dp, 46.dp, palette, rippleController) { dx, _ ->
-        onResize(-dx * 2f, 0f, false)
-    }
-    SideHandle(Alignment.CenterEnd, 8.dp, 0.dp, 14.dp, 46.dp, palette, rippleController) { dx, _ ->
-        onResize(dx * 2f, 0f, false)
+    for (grip in StageGrip.entries) {
+        ResizeHandle(grip, resize, palette, canResize, onResize)
     }
 
     // Dedicated Rotate Handle (drag horizontally to spin the canvas smoothly; tap to snap 0°)
@@ -285,61 +282,73 @@ private fun BoxScope.StageResizeAndRotateHandles(
 }
 
 @Composable
-private fun BoxScope.CornerHandle(
-    alignment: Alignment,
-    offsetX: Dp,
-    offsetY: Dp,
-    shape: RoundedCornerShape,
+private fun BoxScope.ResizeHandle(
+    grip: StageGrip,
+    resize: StageResize,
     palette: BetaPalette,
-    rippleController: PrismaticRippleController,
-    onDrag: (Float, Float) -> Unit,
+    canResize: () -> Boolean,
+    onResize: (StageSize) -> Unit,
 ) {
+    val alignment = when (grip) {
+        StageGrip.NW -> Alignment.TopStart
+        StageGrip.NE -> Alignment.TopEnd
+        StageGrip.SW -> Alignment.BottomStart
+        StageGrip.SE -> Alignment.BottomEnd
+        StageGrip.N -> Alignment.TopCenter
+        StageGrip.S -> Alignment.BottomCenter
+        StageGrip.W -> Alignment.CenterStart
+        StageGrip.E -> Alignment.CenterEnd
+    }
+    val active = resize.active == grip
+    val corner = grip.horizontal != 0 && grip.vertical != 0
+    val visualW = if (corner) 26.dp else if (grip.horizontal == 0) 46.dp else 14.dp
+    val visualH = if (corner) 26.dp else if (grip.vertical == 0) 46.dp else 14.dp
+    val shape = RoundedCornerShape(if (corner) 6.dp else 8.dp)
+    val currentCommit by rememberUpdatedState(onResize)
+    val allowed by rememberUpdatedState(canResize)
+    var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // Keep the hard hit area inside the 14 dp bezel. Compose can extend touch
+    // slop outwards without taking priority over direct hits on the paper.
+    val offset = 14.dp
     Box(
-        modifier = Modifier
-            .align(alignment)
-            .offset(x = offsetX, y = offsetY)
-            .size(26.dp)
-            .clip(shape)
-            .background(palette.glassFill)
-            .border(1.8.dp, palette.rim.copy(alpha = 0.85f), shape)
-            .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
-            .pointerInput(alignment) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onDrag(dragAmount.x, dragAmount.y)
+        modifier = Modifier.align(alignment)
+            .offset(x = offset * grip.horizontal, y = offset * grip.vertical)
+            .size(maxOf(28.dp, visualW), maxOf(28.dp, visualH))
+            .testTag("stage-resize-${grip.name}")
+            .onGloballyPositioned { coords = it }
+            .pointerInput(grip, resize) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val anchor = coords?.takeIf { it.isAttached }?.localToRoot(down.position)
+                        ?: return@awaitEachGesture
+                    if (!allowed() || !resize.begin(grip, anchor.x / density, anchor.y / density)) {
+                        return@awaitEachGesture
+                    }
+                    down.consume()
+                    try {
+                        while (true) {
+                            val changes = awaitPointerEvent().changes
+                            val change = changes.singleOrNull() ?: break
+                            if (change.id != down.id || change.isConsumed || !allowed()) break
+                            val point = coords?.takeIf { it.isAttached }?.localToRoot(change.position) ?: break
+                            change.consume()
+                            if (!change.pressed) {
+                                resize.finish(point.x / density, point.y / density)?.let(currentCommit)
+                                break
+                            }
+                            resize.update(point.x / density, point.y / density)
+                        }
+                    } finally {
+                        resize.cancel()
+                    }
                 }
             },
-    )
-}
-
-@Composable
-private fun BoxScope.SideHandle(
-    alignment: Alignment,
-    offsetX: Dp,
-    offsetY: Dp,
-    width: Dp,
-    height: Dp,
-    palette: BetaPalette,
-    rippleController: PrismaticRippleController,
-    onDrag: (Float, Float) -> Unit,
-) {
-    val shape = RoundedCornerShape(8.dp)
-    Box(
-        modifier = Modifier
-            .align(alignment)
-            .offset(x = offsetX, y = offsetY)
-            .size(width, height)
-            .clip(shape)
-            .background(palette.glassFill)
-            .border(1.4.dp, palette.rim.copy(alpha = 0.72f), shape)
-            .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
-            .pointerInput(alignment) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onDrag(dragAmount.x, dragAmount.y)
-                }
-            },
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(visualW, visualH).clip(shape)
+            .background(if (active) Color(0xFF82F1DE) else palette.glassFill)
+            .border(if (active) 2.dp else 1.5.dp, if (active) Color.White else palette.rim.copy(alpha = .85f), shape))
+    }
 }
 
 @Composable
