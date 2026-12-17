@@ -149,6 +149,32 @@ class ArchiveEglTest {
         }
     }
 
+    @Test fun widePaperUsesOneRadiusWithoutCroppingTheStoredCel() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        withGl {
+            val engine = PaintEngine(context, 128, 72)
+            assertTrue(engine.floodFill(10, 0, 0, RgbaColor.WHITE))
+            fun redAt(x: Float, y: Float, circle: Boolean): Int {
+                // The one-pixel EGL surface samples the document at exactly (x, y).
+                engine.composeAndPresent(listOf(PaintEngine.LayerDrawSpec(10, 1f, 0)),
+                    1, 1, false, RgbaColor.WHITE, floatArrayOf(1f, 0f, x - .5f, y - .5f), circle)
+                val pixel = java.nio.ByteBuffer.allocateDirect(4)
+                android.opengl.GLES30.glReadPixels(0, 0, 1, 1, android.opengl.GLES30.GL_RGBA,
+                    android.opengl.GLES30.GL_UNSIGNED_BYTE, pixel)
+                return pixel.get(0).toInt() and 255
+            }
+            assertTrue(redAt(16f, 36f, false) > 240)
+            assertTrue(redAt(16f, 36f, true) < 48)
+            assertTrue(redAt(112f, 36f, true) < 48)
+            assertTrue(redAt(29f, 36f, true) > 240)
+            assertTrue(redAt(64f, 1f, true) > 240)
+            assertTrue(redAt(16f, 36f, false) > 240)
+            verify(engine, Color.WHITE, Color.WHITE)
+            assertTrue(engine.undo())
+            verify(engine, 0, 0)
+        }
+    }
+
     @Test fun movePreviewsAreTemporaryAndCommitRoundTrips() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         withGl {

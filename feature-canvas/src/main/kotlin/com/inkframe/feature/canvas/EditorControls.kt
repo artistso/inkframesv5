@@ -69,7 +69,7 @@ private fun Strip(palette: BetaPalette, modifier: Modifier, content: @Composable
 internal fun EditorHeader(
     state: StudioState, palette: BetaPalette, view: CanvasView?, wide: Boolean,
     timelineOpen: Boolean, timingOpen: Boolean, showAllRings: Boolean,
-    onMove: () -> Unit, fit: () -> Unit, timeline: () -> Unit, timing: () -> Unit,
+    onMove: () -> Unit, togglePaper: () -> Unit, fit: () -> Unit, timeline: () -> Unit, timing: () -> Unit,
     rings: () -> Unit, zen: () -> Unit, modifier: Modifier,
 ) {
     val hand = view?.handTool == true
@@ -89,6 +89,9 @@ internal fun EditorHeader(
         Key("Undo", enabled = state.canUndo) { view?.undo() }
         Key("Redo", enabled = state.canRedo) { view?.redo() }
         Key("Fit", action = fit)
+        Key(if (state.project.canvas.isCircular) "Circle" else "Rectangle",
+            active = state.project.canvas.isCircular,
+            enabled = view != null && !state.isBusy && !state.archivePublishing, action = togglePaper)
         Key("Brush Lab") { state.showBrushSettings = true }
         Key("Timeline", timelineOpen, action = timeline)
         Key("Timing", timingOpen, action = timing)

@@ -12,6 +12,58 @@ import org.junit.Test
 class EditorMoveTest {
     @get:Rule val compose = createAndroidComposeRule<FrameBoardActivity>()
 
+    @Test fun circleRejectsMarginAndStopsAtFirstExitAfterFastDrag() {
+        val state = StudioState()
+        state.claimRecoveryRestore()
+        state.replaceProject(Project(name = "Wide", canvas = CanvasSpec(1024, 768, 8),
+            scenes = listOf(Scene(name = "Shot", frameCount = 121, layers = listOf(Layer(name = "Ink")),
+                holds = List(121) { if (it == 18) 2 else 1 }))))
+        state.setFrame(18)
+        compose.setContent { HoldAwareGlassHorizonScreen(state) }
+        fun choose(text: String) = compose.onNodeWithText(text).performScrollTo().performClick()
+        val paper = compose.onNodeWithTag("studio-paper")
+        choose("Rectangle")
+        paper.assertIsDisplayed().performTouchInput { assertTrue(kotlin.math.abs(width - height) <= 1) }
+        choose("Hand")
+        paper.performTouchInput { swipe(center, center + Offset(width * .32f, 0f), 75L) }
+        choose("Draw")
+        paper.performTouchInput { click(Offset(width * .16f, center.y)) }
+        compose.runOnIdle { assertNull(state.activeLayer.cels[18]) }
+        choose("Fit")
+        paper.performTouchInput {
+            down(center)
+            moveTo(Offset(width * 1.2f, center.y))
+            cancel()
+        }
+        paper.performTouchInput {
+            down(center)
+            moveTo(Offset(width * 1.2f, center.y), 8L)
+            moveTo(Offset(width * .18f, center.y), 8L)
+            up()
+        }
+        compose.waitUntil(20000) { state.canUndo }
+        fun bounds(): com.inkframe.core.common.IntRect {
+            val result = java.util.concurrent.CompletableFuture<com.inkframe.core.common.IntRect?>()
+            compose.runOnIdle {
+                val id = state.activeLayer.cels.getValue(18).surfaceId
+                checkNotNull(state.postEngineWork).invoke { result.complete(it.inkBounds(id)) }
+            }
+            return checkNotNull(result.get(10, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        val before = bounds()
+        assertTrue(before.x >= 440 && before.right in 880..960)
+        choose("Circle")
+        compose.runOnIdle {
+            assertFalse(state.project.canvas.isCircular)
+            assertEquals(18, state.currentFrame)
+            assertEquals(2, state.currentHold)
+        }
+        assertEquals(before, bounds())
+        choose("Undo")
+        compose.waitUntil(15000) { state.canRedo }
+        compose.runOnIdle { assertFalse(state.canUndo) }
+    }
+
     @Test fun drawMoveCancelApplyAndUndoThroughVisibleControls() {
         val state = StudioState()
         state.claimRecoveryRestore()

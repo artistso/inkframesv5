@@ -256,7 +256,7 @@ class CanvasView(
         viewH = h.toFloat()
         if (!viewportInitialized || !userModifiedViewport) {
             viewportInitialized = true
-            viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+            viewport = fittedViewport()
         }
         glThread?.shutdown()
         glThread = GlRenderThread(surface, w, h).also {
@@ -271,7 +271,7 @@ class CanvasView(
         viewH = h.toFloat()
         if (!viewportInitialized || !userModifiedViewport) {
             viewportInitialized = true
-            viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+            viewport = fittedViewport()
         }
         glThread?.onSizeChanged(w, h)
     }
@@ -293,10 +293,19 @@ class CanvasView(
         }
     }
 
+    private var circlePaper: CirclePaper? = null
+
+    private fun fittedViewport() = circlePaper?.fit(viewW, viewH)
+        ?: ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+
+    internal val canSwitchPaper: Boolean
+        get() = mode == Mode.IDLE && moveEditor == null && !documents.pending
+
     fun setCircularMask(circular: Boolean) {
         if (renderer.isCircular != circular) {
+            circlePaper = if (circular) CirclePaper(canvasW, canvasH) else null
             renderer.isCircular = circular
-            requestRender()
+            if (viewportInitialized) fitToScreen() else requestRender()
         }
     }
 
@@ -488,9 +497,10 @@ class CanvasView(
         if (canvasWidthPx == width && canvasHeightPx == height) return
         canvasWidthPx = width
         canvasHeightPx = height
+        if (circlePaper != null) circlePaper = CirclePaper(canvasW, canvasH)
         viewportInitialized = true
         userModifiedViewport = false
-        viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+        viewport = fittedViewport()
         requestRender()
     }
 
@@ -625,7 +635,7 @@ class CanvasView(
 
     fun fitToScreen() {
         userModifiedViewport = false
-        viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+        viewport = fittedViewport()
         requestRender()
     }
 
@@ -664,7 +674,7 @@ class CanvasView(
         viewH = h.toFloat().coerceAtLeast(1f)
         if (!viewportInitialized || !userModifiedViewport) {
             viewportInitialized = true
-            viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+            viewport = fittedViewport()
             requestRender()
         }
     }
@@ -756,17 +766,16 @@ class CanvasView(
                 event.actionMasked == MotionEvent.ACTION_UP)) {
             for (h in 0 until event.historySize) {
                 val point = sample(0, h)
-                renderer.post(CanvasRenderer.EngineEvent.Extend(point))
-                lastContact = point
+                extendStroke(point)
+                if (lastContact == null) break
             }
             val point = sample(0)
             val last = lastContact
-            if (event.actionMasked == MotionEvent.ACTION_MOVE || last?.pos != point.pos) {
-                val end = if (last != null && event.getPressure(0) <= 0f) {
+            if (last != null && (event.actionMasked == MotionEvent.ACTION_MOVE || last.pos != point.pos)) {
+                val end = if (event.getPressure(0) <= 0f) {
                     point.copy(pressure = last.pressure)
                 } else point
-                renderer.post(CanvasRenderer.EngineEvent.Extend(end))
-                lastContact = end
+                extendStroke(end)
             }
         }
 
@@ -790,6 +799,12 @@ class CanvasView(
                         mode = Mode.HAND
                         handStart = Vec2(vx, vy)
                         handOrigin = viewport
+                    }
+                    circlePaper?.contains(cPos) == false -> {
+                        // Still accept a second pointer for navigation. Don't create a cel,
+                        // start a fill or sample a pixel in the concealed part of the image.
+                        mode = Mode.IDLE
+                        lastContact = null
                     }
                     eyedropperActive -> {
                         mode = Mode.IDLE
@@ -907,6 +922,21 @@ class CanvasView(
             else -> return false
         }
         return true
+    }
+
+    private fun extendStroke(point: InputSample) {
+        val last = lastContact ?: return
+        val circle = circlePaper
+        if (circle != null && !circle.contains(point.pos)) {
+            val edge = circle.exit(last.pos, point.pos)
+            if (edge != last.pos) renderer.post(CanvasRenderer.EngineEvent.Extend(point.copy(pos = edge)))
+            // Ignore re-entry until a new down. Keep the stroke wet so CANCEL or a second
+            // pointer still discards it, and UP commits exactly one undoable edit.
+            lastContact = null
+        } else {
+            renderer.post(CanvasRenderer.EngineEvent.Extend(point))
+            lastContact = point
+        }
     }
 
     private fun beginNavigation(event: MotionEvent) {

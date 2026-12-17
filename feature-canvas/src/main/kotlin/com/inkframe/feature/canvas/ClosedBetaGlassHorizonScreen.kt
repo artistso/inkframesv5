@@ -469,6 +469,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             canvasView?.fitToScreen()
         }
 
+        fun togglePaper() {
+            if (canvasView?.canSwitchPaper == true && !state.isBusy && !state.archivePublishing) {
+                state.toggleCircularCanvas()
+            }
+        }
         val documentAspect = state.project.canvas.aspectRatio
         val plan = WorkspaceLayout(maxWidth.value, maxHeight.value, documentAspect, state.zenMode,
             timelineOpen, stageWidthDeltaDp, stageHeightDeltaDp)
@@ -484,6 +489,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         if (move == null && !state.zenMode && !compactCommands) {
             EditorHeader(state, palette, canvasView, maxWidth >= 900.dp,
                 timelineOpen, timingOpen, showAllRings, ::openMove,
+                togglePaper = ::togglePaper,
                 fit = {
                     stageWidthDeltaDp = 0f
                     stageHeightDeltaDp = 0f
@@ -670,8 +676,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         canvasView?.setShowChecker(state.showChecker)
                     },
                     BetaAction(id = "circle", label = "CIRCLE", glyph = "○", selected = state.project.canvas.isCircular) {
-                        state.toggleCircularCanvas()
-                        canvasView?.requestRender()
+                        togglePaper()
                     },
                     BetaAction(id = "fit", label = "FIT", glyph = "FT") { canvasView?.fitToScreen() },
                     BetaAction(id = "zoom100", label = "100%", glyph = "1:1") { canvasView?.resetZoom() },

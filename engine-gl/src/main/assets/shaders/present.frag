@@ -35,8 +35,10 @@ void main() {
 
     bool outside = (norm.x < 0.0 || norm.x > 1.0 || norm.y < 0.0 || norm.y > 1.0);
     if (!outside && uIsCircular == 1) {
-        vec2 centered = (norm - vec2(0.5)) * 2.0;
-        if (dot(centered, centered) > 1.0) {
+        // The paper is the inscribed circle in document pixels. UV space stretches it.
+        vec2 centered = cp - 0.5 * uCanvasSize;
+        float radius = 0.5 * min(uCanvasSize.x, uCanvasSize.y);
+        if (dot(centered, centered) > radius * radius) {
             outside = true;
         }
     }
@@ -48,8 +50,7 @@ void main() {
         float distOut = 0.0;
         if (uIsCircular == 1) {
             vec2 halfSize = uCanvasSize * 0.5;
-            vec2 rel = (cp - halfSize) / halfSize;
-            distOut = (length(rel) - 1.0) * min(halfSize.x, halfSize.y);
+            distOut = length(cp - halfSize) - min(halfSize.x, halfSize.y);
         } else {
             float dx = max(max(-cp.x, cp.x - uCanvasSize.x), 0.0);
             float dy = max(max(-cp.y, cp.y - uCanvasSize.y), 0.0);

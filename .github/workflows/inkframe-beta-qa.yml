@@ -2,7 +2,7 @@ name: InkFrame beta artwork safety
 
 on:
   push:
-    branches: ['qa/inkframe-beta-20261216', 'qa/inkframe-editor-ux-20261216', 'qa/inkframe-glass-horizon-upgrade-20261216']
+    branches: ['qa/inkframe-beta-20261216', 'qa/inkframe-editor-ux-20261216', 'qa/inkframe-glass-horizon-upgrade-20261216', 'qa/inkframe-circle-followup-20261216']
   workflow_dispatch:
 
 permissions:

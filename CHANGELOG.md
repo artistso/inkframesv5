@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Circle mode
+- Fit round paper and its frame markers to the shorter document axis. Reshaping the glass frame keeps the paper proportions intact.
+- Toggle Circle and Rectangle beside Fit. Switching shapes recenters the view and preserves all underlying artwork.
+- Ignore pen starts outside the circle and stop drawing at the first crossing of its edge until the pen lifts.
+
 ### Fixed — Project Load Canvas/Engine Dimension Mismatch
 - Stage project textures, canvas size and recovery pixels together before replacing a live document.
 - Reject undecodable cel images and failed GL uploads. Preserve the top-left overlap of legacy images and warn on normalization.

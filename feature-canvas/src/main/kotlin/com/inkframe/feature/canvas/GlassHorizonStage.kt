@@ -99,7 +99,12 @@ internal fun ClosedBetaStage(
             onMoveFrame = onMoveFrame,
             modifier = Modifier.align(Alignment.Center),
         )
-        val frameShape = if (isCircular) CircleShape else RoundedCornerShape(30.dp)
+        // A rounded glass frame always surrounds the document. Fit the paper inside
+        // it so changing one resize handle reveals glass instead of opaque GL bars.
+        val frameShape = RoundedCornerShape(30.dp)
+        val paperAspect = if (isCircular) 1f else state.project.canvas.aspectRatio
+        val paperWidth = minOf(canvasWidth, canvasHeight * paperAspect)
+        val paperHeight = minOf(canvasHeight, canvasWidth / paperAspect)
         val paperShape = if (isCircular) CircleShape else RoundedCornerShape(16.dp)
         Box(
             modifier = Modifier
@@ -112,7 +117,7 @@ internal fun ClosedBetaStage(
         ) {
             Box(
                 modifier = Modifier
-                    .size(canvasWidth, canvasHeight)
+                    .size(paperWidth, paperHeight)
                     .align(Alignment.Center)
                     .clip(paperShape)
                     .border(1.dp, Color(0x6614000E), paperShape),
@@ -519,8 +524,9 @@ internal fun betaPerimeterPoint(
     val h = height.value
     if (circular) {
         val theta = (-PI / 2.0) + (2.0 * PI * (index + 0.5) / count.coerceAtLeast(1).toDouble())
-        val cx = w * 0.5f + cos(theta).toFloat() * (w * 0.5f)
-        val cy = h * 0.5f + sin(theta).toFloat() * (h * 0.5f)
+        val radius = minOf(w, h) * 0.5f
+        val cx = w * 0.5f + cos(theta).toFloat() * radius
+        val cy = h * 0.5f + sin(theta).toFloat() * radius
         return cx.dp to cy.dp
     }
     val perimeter = 2f * (w + h)
