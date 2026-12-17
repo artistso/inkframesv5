@@ -1,0 +1,179 @@
+name: Signed InkFrame beta artifacts
+
+on:
+  push:
+    branches: [ 'qa/inkframe-glass-horizon-signed-20261216' ]
+    paths: [ '.github/workflows/inkframe-beta-signed.yml' ]
+
+permissions:
+  contents: read
+
+jobs:
+  sign-beta:
+    name: Build and verify signed InkFrame APK and AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Confirm exact QA source and set beta build number
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "1aa4f3e1bc954e5f70245ad20ab56690b04b80cb"
+          git diff --exit-code '1aa4f3e1bc954e5f70245ad20ab56690b04b80cb' HEAD -- . ':(exclude).github/workflows/inkframe-beta-signed.yml'
+          VERSION="$(sed -n 's/^versionName=//p' gradle/inkframe-app.properties | head -n 1 | tr -d '\r')"
+          test "$VERSION" = '0.5.10'
+          echo "INKFRAME_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo 'INKFRAME_VERSION_CODE=60102' >> "$GITHUB_ENV"
+          echo "INKFRAME_RELEASE_LABEL=v${VERSION}-beta-glass-horizon-1aa4f3e" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          # setup-android@v3 defaults to the retired SDK package "tools".
+          packages: platform-tools
+
+      - name: Install Android API 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
+          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+
+      - name: Validate native runtime boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAIN='app/src/main/kotlin/com/inkframe/studio/MainActivity.kt'
+          grep -Fq 'GlassHorizonScreen' "$MAIN"
+          grep -Fq 'compose = true' app/build.gradle.kts
+          ! grep -Eq 'StudioScreen|GlassCanvasScreen|android\.webkit|WebView\(|JavascriptInterface|addJavascriptInterface' "$MAIN"
+          ! grep -Fq 'registerWebAssetPipeline' app/build.gradle.kts
+          ! grep -Fq 'androidx.webkit' app/build.gradle.kts
+          ! grep -Fq 'android.permission.INTERNET' app/src/main/AndroidManifest.xml
+
+      - name: Restore permanent InkFrame signing key
+        env:
+          INKFRAME_KEYSTORE_BASE64: ${{ secrets.INKFRAME_KEYSTORE_BASE64 }}
+          INKFRAME_KEYSTORE_PASSWORD: ${{ secrets.INKFRAME_KEYSTORE_PASSWORD }}
+          INKFRAME_KEY_ALIAS: ${{ secrets.INKFRAME_KEY_ALIAS }}
+          INKFRAME_KEY_PASSWORD: ${{ secrets.INKFRAME_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$INKFRAME_KEYSTORE_BASE64" || { echo 'Missing INKFRAME_KEYSTORE_BASE64' >&2; exit 1; }
+          test -n "$INKFRAME_KEYSTORE_PASSWORD" || { echo 'Missing INKFRAME_KEYSTORE_PASSWORD' >&2; exit 1; }
+          test -n "$INKFRAME_KEY_ALIAS" || { echo 'Missing INKFRAME_KEY_ALIAS' >&2; exit 1; }
+          test -n "$INKFRAME_KEY_PASSWORD" || { echo 'Missing INKFRAME_KEY_PASSWORD' >&2; exit 1; }
+
+          KEYSTORE="$RUNNER_TEMP/inkframe-permanent-upload.jks"
+          printf '%s' "$INKFRAME_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          test -s "$KEYSTORE"
+          chmod 600 "$KEYSTORE"
+          keytool -list \
+            -keystore "$KEYSTORE" \
+            -storepass "$INKFRAME_KEYSTORE_PASSWORD" \
+            -alias "$INKFRAME_KEY_ALIAS" >/dev/null
+          CERT_SHA="$(keytool -exportcert -keystore "$KEYSTORE" -storepass "$INKFRAME_KEYSTORE_PASSWORD" -alias "$INKFRAME_KEY_ALIAS" | sha256sum | cut -d ' ' -f 1)"
+          [[ "$CERT_SHA" =~ ^[a-f0-9]{64}$ ]]
+          echo "INKFRAME_EXPECTED_CERT_SHA256=$CERT_SHA" >> "$GITHUB_ENV"
+          echo "INKFRAME_KEYSTORE=$KEYSTORE" >> "$GITHUB_ENV"
+
+      - name: Compile, test, and assemble signed native packages
+        env:
+          INKFRAME_KEYSTORE_PASSWORD: ${{ secrets.INKFRAME_KEYSTORE_PASSWORD }}
+          INKFRAME_KEY_ALIAS: ${{ secrets.INKFRAME_KEY_ALIAS }}
+          INKFRAME_KEY_PASSWORD: ${{ secrets.INKFRAME_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew \
+            :app:compileReleaseKotlin \
+            test \
+            :app:assembleRelease \
+            :app:bundleRelease \
+            --stacktrace \
+            --console=plain
+
+      - name: Verify native package signatures and contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK='app/build/outputs/apk/release/app-release.apk'
+          AAB='app/build/outputs/bundle/release/app-release.aab'
+          test -s "$APK"
+          test -s "$AAB"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apk-signature.txt"
+          APK_CERT="$(awk -F ': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}' "$RUNNER_TEMP/apk-signature.txt")"
+          test "$APK_CERT" = "$INKFRAME_EXPECTED_CERT_SHA256"
+          jarsigner -verify -certs "$AAB" | tee "$RUNNER_TEMP/aab-signature.txt"
+          grep -F 'jar verified.' "$RUNNER_TEMP/aab-signature.txt"
+          keytool -printcert -jarfile "$AAB" > "$RUNNER_TEMP/aab-cert.txt"
+          AAB_CERT="$(awk '/SHA256:/ {print $NF; exit}' "$RUNNER_TEMP/aab-cert.txt" | tr -d ':' | tr 'A-F' 'a-f')"
+          test "$AAB_CERT" = "$INKFRAME_EXPECTED_CERT_SHA256"
+          echo "APK and AAB match the configured signing certificate: $APK_CERT"
+
+          BADGING="$($ANDROID_HOME/build-tools/35.0.0/aapt dump badging "$APK")"
+          grep -F "package: name='com.inkframe.studio'" <<< "$BADGING"
+          grep -F "versionCode='${INKFRAME_VERSION_CODE}'" <<< "$BADGING"
+          grep -F "versionName='${INKFRAME_VERSION}'" <<< "$BADGING"
+          grep -F "launchable-activity: name='com.inkframe.studio.SplashActivity'" <<< "$BADGING"
+
+          if unzip -l "$APK" | grep -Eq 'assets/index\.html|assets/brush-engine-v2/|\.js$|\.html$'; then
+            echo 'Native release unexpectedly contains the retired web application.' >&2
+            exit 1
+          fi
+          if "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree "$APK" AndroidManifest.xml | grep -Fq 'android.permission.INTERNET'; then
+            echo 'Native release unexpectedly requests INTERNET.' >&2
+            exit 1
+          fi
+          if strings "$APK" | grep -Eq 'android/webkit/WebView|addJavascriptInterface|GlassCanvasScreen|StudioScreen\('; then
+            echo 'Native release contains a rejected runtime marker.' >&2
+            exit 1
+          fi
+
+      - name: Collect signed native artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          cp app/build/outputs/apk/release/app-release.apk \
+            "release/InkFrame-${INKFRAME_RELEASE_LABEL}-signed.apk"
+          cp app/build/outputs/bundle/release/app-release.aab \
+            "release/InkFrame-${INKFRAME_RELEASE_LABEL}-signed.aab"
+          (
+            cd release
+            sha256sum *.apk *.aab > SHA256SUMS.txt
+          )
+          ls -lh release
+
+      - name: Upload signed native artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkframe-native-signed-${{ env.INKFRAME_RELEASE_LABEL }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Remove local signing key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/inkframe-permanent-upload.jks"
