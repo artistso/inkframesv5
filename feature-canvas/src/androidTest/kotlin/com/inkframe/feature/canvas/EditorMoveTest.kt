@@ -24,10 +24,14 @@ class EditorMoveTest {
         val paper = compose.onNodeWithTag("studio-paper")
         choose("Rectangle")
         paper.assertIsDisplayed().performTouchInput { assertTrue(kotlin.math.abs(width - height) <= 1) }
+        val original = paper.fetchSemanticsNode().boundsInRoot
         choose("Hand")
         paper.performTouchInput { swipe(center, center + Offset(width * .32f, 0f), 75L) }
         choose("Draw")
-        paper.performTouchInput { click(Offset(width * .16f, center.y)) }
+        // The entire paper moves now. Tap the vacated part in workspace coordinates.
+        compose.onRoot().performTouchInput {
+            click(Offset(original.left + original.width * .16f, original.center.y))
+        }
         compose.runOnIdle { assertNull(state.activeLayer.cels[18]) }
         choose("Fit")
         paper.performTouchInput {
@@ -83,6 +87,22 @@ class EditorMoveTest {
             }
         }
         openMove()
+        // The second finger takes over from an artwork drag. If Android cancels
+        // after one finger lifts, restore both the view and the original placement.
+        val startBounds = paper.fetchSemanticsNode().boundsInRoot
+        paper.performTouchInput {
+            val dx = Offset(width / 9f, 0f)
+            down(0, center)
+            moveTo(0, center + dx)
+            down(1, center - dx)
+            updatePointerTo(0, center + dx * 2f)
+            updatePointerTo(1, center - dx * 2f)
+            move(32L)
+            up(1)
+            cancel()
+        }
+        assertEquals(startBounds, paper.fetchSemanticsNode().boundsInRoot)
+        compose.onNodeWithText("Apply").assertIsNotEnabled()
         paper.performTouchInput {
             down(center)
             moveTo(center + Offset(width / 6f, 0f))

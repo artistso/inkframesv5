@@ -19,16 +19,20 @@ internal enum class StageGrip(val horizontal: Int, val vertical: Int) {
 }
 
 /** All arguments are in dp, in a fixed root coordinate system. No accumulated event deltas. */
-internal class StageResize(private val start: StageSize, private val limits: StageLimits) {
+internal class StageResize(
+    private val start: StageSize, private val limits: StageLimits, private val circular: Boolean = false,
+) {
     var active by mutableStateOf<StageGrip?>(null)
         private set
     var preview by mutableStateOf(start)
         private set
+    private var zoom = 1f
     private var x0 = 0f
     private var y0 = 0f
 
-    fun begin(grip: StageGrip, x: Float, y: Float): Boolean {
+    fun begin(grip: StageGrip, x: Float, y: Float, displayZoom: Float = 1f): Boolean {
         if (active != null) return false
+        zoom = displayZoom
         x0 = x
         y0 = y
         active = grip
@@ -38,10 +42,14 @@ internal class StageResize(private val start: StageSize, private val limits: Sta
     fun update(x: Float, y: Float) {
         val grip = active ?: return
         val (w, h) = start
-        val dw = (x - x0) * grip.horizontal * 2f
-        val dh = (y - y0) * grip.vertical * 2f
+        val dw = (x - x0) * grip.horizontal * 2f / zoom
+        val dh = (y - y0) * grip.vertical * 2f / zoom
         preview = if (grip.horizontal == 0 || grip.vertical == 0) {
-            limits.clamp(StageSize(w + dw, h + dh))
+            if (circular) {
+                val d = (minOf(w, h) + dw + dh).coerceIn(
+                    maxOf(limits.min.width, limits.min.height), minOf(limits.max.width, limits.max.height))
+                StageSize(d, d)
+            } else limits.clamp(StageSize(w + dw, h + dh))
         } else {
             // Project onto the original diagonal, then clamp one shared scale. Switching
             // dominant axes per event made the same drag depend on input batching.

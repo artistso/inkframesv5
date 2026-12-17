@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Added — Whole-canvas navigation
+- Pinch, rotate and drag the entire sheet with two fingers, including from the surrounding workspace. Hand mode moves the same sheet.
+- Perimeter frame controls stop at the usable screen edges while the artwork continues to zoom underneath. Fit returns the sheet to the center.
+- Retain a fixed-size rendering surface while navigating or resizing, with the workspace showing through outside the paper.
+
 ### Fixed — Canvas resize handles
 - Resize from the original grab point. Corner drags scale the frame proportionally and edge drags change only one axis.
 - Preview on the existing surface until release. Cancel restores the previous size and resize preserves pan, zoom relative to the paper, and rotation.

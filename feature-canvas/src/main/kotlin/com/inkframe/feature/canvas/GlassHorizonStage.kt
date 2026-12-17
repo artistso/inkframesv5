@@ -16,9 +16,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.width
@@ -85,146 +84,135 @@ internal fun ClosedBetaStage(
     var hostView by remember { mutableStateOf<CanvasView?>(null) }
 
     val resize = remember(state.activation, plan.stage, plan.limits, isCircular, LocalDensity.current.density) {
-        StageResize(plan.stage, plan.limits)
+        StageResize(plan.stage, plan.limits, isCircular)
     }
-    val canvasWidth = resize.preview.width.dp
-    val canvasHeight = resize.preview.height.dp
-    val frameWidth = canvasWidth + 28.dp
-    val frameHeight = canvasHeight + 28.dp
-    val top = plan.top.dp + (plan.paperH.dp - canvasHeight) / 2
-    val compact = plan.compact
-
-    Box(modifier.offset(y = top).size(frameWidth, frameHeight).testTag("studio-frame"),
-        contentAlignment = Alignment.Center) {
-        val showBoard = hostView?.moveEditor == null && !state.zenMode
-        if (showBoard) ClosedBetaFrameBoard(
-            state = state,
-            palette = palette,
-            width = frameWidth,
-            height = frameHeight,
-            showAllRings = showAllRings,
-            circular = isCircular,
-            showCounter = !compact,
-            onFrame = onFrame,
-            onAddFrame = onAddFrame,
-            onMoveFrame = onMoveFrame,
-            modifier = Modifier.align(Alignment.Center),
-        )
-        // A rounded glass frame always surrounds the document. Fit the paper inside
-        // it so changing one resize handle reveals glass instead of opaque GL bars.
-        val frameShape = RoundedCornerShape(30.dp)
-        val paperAspect = if (isCircular) 1f else state.project.canvas.aspectRatio
-        val paperWidth = minOf(canvasWidth, canvasHeight * paperAspect)
-        val paperHeight = minOf(canvasHeight, canvasWidth / paperAspect)
-        val paperShape = if (isCircular) CircleShape else RoundedCornerShape(16.dp)
-        Box(
-            modifier = Modifier
-                .size(frameWidth, frameHeight)
-                .shadow(28.dp, frameShape, clip = false)
-                .clip(frameShape)
-                .background(UiBrush.linearGradient(listOf(palette.glassStrong, palette.glassFill, Color(0x5514000E))))
-                .border(1.dp, palette.stroke, frameShape)
-                .padding(14.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(paperWidth, paperHeight)
-                    .align(Alignment.Center)
-                    .clip(paperShape)
-                    .border(1.dp, Color(0x6614000E), paperShape),
-            ) {
-                // Preview by scaling the existing texture. Reallocating the EGL window on
-                // every drag sample made it lag behind the handles. Only UP commits a size.
-                val surfaceW = minOf(plan.paperW, plan.paperH * paperAspect)
-                val surfaceH = minOf(plan.paperH, plan.paperW / paperAspect)
-                val scale = paperWidth.value / surfaceW
-                AndroidView(
-                    modifier = Modifier.align(Alignment.Center).requiredSize(surfaceW.dp, surfaceH.dp)
-                        .graphicsLayer(scaleX = scale, scaleY = scale),
-                    factory = { context ->
-                        CanvasView(
-                            context = context,
-                            canvasWidth = state.project.canvas.widthPx,
-                            canvasHeight = state.project.canvas.heightPx,
-                            sceneProvider = { state.drawSpecsSnapshot },
-                            backgroundColorProvider = { state.backgroundColorSnapshot },
-                            strokeConfig = {
-                                CanvasView.StrokeConfig(
-                                    targetSurfaceId = state.ensureActiveCel(),
-                                    brush = state.brush,
-                                    color = state.color,
-                                )
-                            },
-                            onEngineReady = state::bindEngine,
-                            model = { state.project },
-                            activation = { state.activation },
-                            publishArchive = state::publishArchive,
-                        ).also { view ->
-                            hostView = view
-                            onCanvasReady(view)
-                            view.setShowChecker(state.showChecker)
-                            view.setCircularMask(isCircular)
-                            state.onUiInvalidate = { view.post { view.requestRender() } }
-                            state.postEngineWork = { block -> view.runOnEngine(block) }
-                            view.onViewportChanged = { scale, rotationRad ->
-                                view.post { state.setViewportMetrics(scale, rotationRad) }
-                            }
-                            view.onContextRestored = { view.requestRender() }
-                            view.onArtworkChanged = onArtworkChanged
-                            view.onColorSampled = { sampled ->
-                                state.eyedropperActive = false
-                                view.eyedropperActive = false
-                                sampled?.let { state.commitColor(it.withAlpha(1f)) }
-                            }
-                            view.onFilled = {
-                                state.fillActive = false
-                                view.fillActive = false
+    val density = LocalDensity.current.density
+    val home = plan.home(resize.preview, density)
+    Box(modifier.fillMaxSize()) {
+        // The TextureView never changes size during a gesture. Its GL viewport and the
+        // raw input layer share workspace coordinates, including outside the paper.
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                CanvasView(
+                    context = context,
+                    canvasWidth = state.project.canvas.widthPx,
+                    canvasHeight = state.project.canvas.heightPx,
+                    sceneProvider = { state.drawSpecsSnapshot },
+                    backgroundColorProvider = { state.backgroundColorSnapshot },
+                    strokeConfig = {
+                        CanvasView.StrokeConfig(
+                            targetSurfaceId = state.ensureActiveCel(),
+                            brush = state.brush,
+                            color = state.color,
+                        )
+                    },
+                    onEngineReady = state::bindEngine,
+                    model = { state.project },
+                    activation = { state.activation },
+                    publishArchive = state::publishArchive,
+                ).also { view ->
+                    hostView = view
+                    onCanvasReady(view)
+                    view.setShowChecker(state.showChecker)
+                    view.setCircularMask(isCircular)
+                    state.onUiInvalidate = { view.post { view.requestRender() } }
+                    state.postEngineWork = { block -> view.runOnEngine(block) }
+                    var metricsQueued = false
+                    view.onViewportChanged = { _, _ ->
+                        if (!metricsQueued) {
+                            metricsQueued = true
+                            view.postOnAnimation {
+                                metricsQueued = false
+                                val camera = view.gestureViewport
+                                state.setViewportMetrics(camera.scale, camera.rotation)
                             }
                         }
-                    },
-                    update = { view ->
-                        hostView = view
-                        view.eyedropperActive = state.eyedropperActive
-                        view.fillActive = state.fillActive
-                        view.setShowChecker(state.showChecker)
-                        view.setCircularMask(isCircular)
-                    },
-                )
-
-                // Dedicated sibling Compose touch-capture layer scoped strictly to the paper box.
-                // Receives every raw Android MotionEvent (finger, S Pen, historical points, pressure,
-                // tilt, orientation, eraser, 2-finger pinch/rotate/pan) without AndroidViewHolder
-                // competition or spurious ACTION_CANCEL events.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("studio-paper")
-                        .pointerInteropFilter { motionEvent ->
-                            if (motionEvent.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-                                if (resize.active != null) return@pointerInteropFilter false
-                                if (state.isPlaying) state.stop()
-                                if (state.activeLayer.locked && hostView?.handTool != true && !state.eyedropperActive) {
-                                    state.statusMessage = "Unlock this layer to draw"
-                                    return@pointerInteropFilter false
-                                }
-                            }
-                            hostView?.handleCanvasMotionEvent(motionEvent) ?: false
-                        },
-                )
-                hostView?.let { view -> view.moveEditor?.let { MoveOutline(it, view) } }
+                    }
+                    view.onLockedTap = { state.statusMessage = "Unlock this layer to draw" }
+                    view.onContextRestored = { view.requestRender() }
+                    view.onArtworkChanged = onArtworkChanged
+                    view.onColorSampled = { sampled ->
+                        state.eyedropperActive = false
+                        view.eyedropperActive = false
+                        sampled?.let { state.commitColor(it.withAlpha(1f)) }
+                    }
+                    view.onFilled = {
+                        state.fillActive = false
+                        view.fillActive = false
+                    }
+                }
+            },
+            update = { view ->
+                hostView = view
+                view.eyedropperActive = state.eyedropperActive
+                view.fillActive = state.fillActive
+                view.layerLocked = state.activeLayer.locked
+                view.setShowChecker(state.showChecker)
+                view.setCircularMask(isCircular)
+                view.setWorkspace(home)
+            },
+        )
+        Box(Modifier.fillMaxSize().testTag("studio-workspace").pointerInteropFilter { event ->
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                if (resize.active != null) return@pointerInteropFilter false
+                if (state.isPlaying) state.stop()
             }
-        }
+            hostView?.handleCanvasMotionEvent(event) ?: false
+        })
+        val host = hostView ?: return@Box
+        host.moveEditor?.let { MoveOutline(it, host) }
+        WorkspacePerimeter(state, palette, plan, host, home, resize, rippleController,
+            showAllRings, onFrame, onAddFrame, onMoveFrame, onResizeStage, onRotateDeltaDeg, onResetRotation)
+    }
+}
 
-        // Four corner scale handles, four side reshape handles, and top-bezel rotate handle
-        if (showBoard && !compact) {
+/** The floating timeline follows the paper independently of the full-size touch plane. */
+@Composable
+private fun WorkspacePerimeter(
+    state: StudioState, palette: BetaPalette, plan: WorkspaceLayout, host: CanvasView,
+    home: PaperArea, resize: StageResize, rippleController: PrismaticRippleController,
+    showAllRings: Boolean, onFrame: (Int) -> Unit, onAddFrame: () -> Unit,
+    onMoveFrame: (Int, Int) -> Unit, onResizeStage: (StageSize) -> Unit,
+    onRotateDeltaDeg: (Float) -> Unit, onResetRotation: () -> Unit,
+) {
+    val density = LocalDensity.current.density
+    val canvas = state.project.canvas
+    val viewport = host.gestureViewport
+    val projection = projectPaper(viewport, home, plan.boardLimits(density),
+        canvas.widthPx.toFloat(), canvas.heightPx.toFloat(), canvas.isCircular, density)
+    // Expose the visible paper bounds to accessibility and instrumentation without
+    // introducing a paper-sized touch target or an extra clipping layer.
+    val paper = projection.paper
+    val x = paper.left.coerceAtLeast(0f)
+    val y = paper.top.coerceAtLeast(0f)
+    val w = minOf(plan.width * density, paper.right) - x
+    val h = minOf(plan.height * density, paper.bottom) - y
+    if (w > 0f && h > 0f) {
+        Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }
+            .size((w / density).dp, (h / density).dp).testTag("studio-paper"))
+    }
+    if (host.moveEditor != null || state.zenMode) return
+    val board = projection.board
+    val frameWidth = (board.width / density).dp
+    val frameHeight = (board.height / density).dp
+    Box(Modifier.absoluteOffset { IntOffset(board.left.roundToInt(), board.top.roundToInt()) }
+        .size(frameWidth, frameHeight).testTag("studio-frame")) {
+        ClosedBetaFrameBoard(
+            state = state, palette = palette, width = frameWidth, height = frameHeight,
+            showAllRings = showAllRings, circular = canvas.isCircular,
+            showCounter = !plan.compact, onFrame = onFrame,
+            onAddFrame = onAddFrame, onMoveFrame = onMoveFrame,
+        )
+        // A pinned timeline is a control surface, never a second border over the ink.
+        if (!plan.compact) {
             StageResizeAndRotateHandles(
-                palette = palette,
-                rippleController = rippleController,
+                palette = palette, rippleController = rippleController,
                 rotationDeg = state.rotationDegrees,
-                resize = resize,
-                canResize = { hostView?.canSwitchPaper == true && !state.isBusy && !state.archivePublishing },
-                onResize = onResizeStage,
-                onRotateDeltaDeg = onRotateDeltaDeg,
+                resize = resize, zoom = projection.zoom,
+                showGrips = !projection.pinned || resize.active != null,
+                canResize = { host.canSwitchPaper && !state.isBusy && !state.archivePublishing },
+                onResize = onResizeStage, onRotateDeltaDeg = onRotateDeltaDeg,
                 onResetRotation = onResetRotation,
             )
         }
@@ -236,14 +224,16 @@ private fun BoxScope.StageResizeAndRotateHandles(
     palette: BetaPalette,
     rippleController: PrismaticRippleController,
     rotationDeg: Float,
+    showGrips: Boolean,
     resize: StageResize,
+    zoom: Float,
     canResize: () -> Boolean,
     onResize: (StageSize) -> Unit,
     onRotateDeltaDeg: (Float) -> Unit,
     onResetRotation: () -> Unit,
 ) {
-    for (grip in StageGrip.entries) {
-        ResizeHandle(grip, resize, palette, canResize, onResize)
+    if (showGrips) for (grip in StageGrip.entries) {
+        ResizeHandle(grip, resize, zoom, palette, canResize, onResize)
     }
 
     // Dedicated Rotate Handle (drag horizontally to spin the canvas smoothly; tap to snap 0°)
@@ -285,6 +275,7 @@ private fun BoxScope.StageResizeAndRotateHandles(
 private fun BoxScope.ResizeHandle(
     grip: StageGrip,
     resize: StageResize,
+    zoom: Float,
     palette: BetaPalette,
     canResize: () -> Boolean,
     onResize: (StageSize) -> Unit,
@@ -306,6 +297,7 @@ private fun BoxScope.ResizeHandle(
     val shape = RoundedCornerShape(if (corner) 6.dp else 8.dp)
     val currentCommit by rememberUpdatedState(onResize)
     val allowed by rememberUpdatedState(canResize)
+    val displayZoom by rememberUpdatedState(zoom)
     var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     // Keep the hard hit area inside the 14 dp bezel. Compose can extend touch
     // slop outwards without taking priority over direct hits on the paper.
@@ -321,7 +313,7 @@ private fun BoxScope.ResizeHandle(
                     val down = awaitFirstDown()
                     val anchor = coords?.takeIf { it.isAttached }?.localToRoot(down.position)
                         ?: return@awaitEachGesture
-                    if (!allowed() || !resize.begin(grip, anchor.x / density, anchor.y / density)) {
+                    if (!allowed() || !resize.begin(grip, anchor.x / density, anchor.y / density, displayZoom)) {
                         return@awaitEachGesture
                     }
                     down.consume()
@@ -371,9 +363,14 @@ internal fun ClosedBetaFrameBoard(
         val w = width.value
         val h = height.value
         // Keep clear of the resize grips at corners and edge midpoints.
-        val perimeter = if (circular) PI.toFloat() * minOf(w, h) else 2f * (w + h)
+        val perimeter = if (circular) orbitLength(w, h) else 2f * (w + h)
         val samples = (perimeter / 34f).toInt().coerceIn(4, 120)
-        val candidates = List(samples) { betaPerimeterPoint(it, samples, width, height, circular) }
+        val candidates = List(samples) {
+            if (circular && abs(w - h) > .01f) {
+                val p = dockedOrbitPoint(it, samples, w, h)
+                p.x.dp to p.y.dp
+            } else betaPerimeterPoint(it, samples, width, height, circular)
+        }
         val clear = candidates.filter { (x, y) ->
             val nearSide = minOf(x.value, w - x.value) < 24f
             val nearEnd = minOf(y.value, h - y.value) < 24f
@@ -413,6 +410,7 @@ internal fun ClosedBetaFrameBoard(
                             (point.y - slotSize.toPx() / 2).roundToInt())
                     }
                     .size(slotSize)
+                    .testTag("frame-marker-$index")
                     .clip(shape)
                     .background(when {
                         destination -> cyan

@@ -24,6 +24,80 @@ class StageResizeGestureTest {
         return null
     }
 
+    @Test fun twoFingersMoveTheSheetAndZoomPastTheFrameMarkers() {
+        val state = StudioState()
+        state.claimRecoveryRestore()
+        state.replaceProject(Project(name = "Pixel", canvas = CanvasSpec(512, 512, 8),
+            scenes = listOf(Scene(name = "Shot", frameCount = 121,
+                layers = listOf(Layer(name = "Ink")), holds = List(121) { if (it == 18) 2 else 1 }))))
+        state.setFrame(18)
+        compose.setContent { HoldAwareGlassHorizonScreen(state) }
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        val paper = bounds("studio-paper")
+        val frame = bounds("studio-frame")
+        val center = paper.center
+        val dx = Offset(paper.width * .1f, 0f)
+        val host = compose.runOnIdle { checkNotNull(findCanvas(compose.activity.window.decorView)) }
+        val base = compose.runOnIdle { host.gestureViewport }
+        fun gesture(start: Offset, end: Offset, shift: Offset = Offset.Zero, abort: Boolean = false) {
+            compose.onRoot().performTouchInput {
+                down(0, center - start)
+                down(1, center + start)
+                updatePointerTo(0, center - end + shift)
+                updatePointerTo(1, center + end + shift)
+                move(32L)
+                if (abort) cancel() else {
+                    up(1)
+                    up(0)
+                }
+            }
+        }
+        gesture(dx * 2f, dx)
+        val small = bounds("studio-paper")
+        assertEquals(paper.width / 2, small.width, 2f)
+        assertTrue(bounds("studio-frame").width < frame.width)
+        gesture(dx, dx, dx)
+        assertEquals(small.center.x + dx.x, bounds("studio-paper").center.x, 2f)
+        val translated = compose.runOnIdle { host.gestureViewport }
+        gesture(dx, dx * 2f, abort = true)
+        compose.runOnIdle {
+            assertEquals(translated, host.gestureViewport)
+            assertNull(state.activeLayer.cels[18])
+            assertFalse(state.canUndo)
+        }
+        compose.onNodeWithText("Fit").performScrollTo().performClick()
+        assertEquals(paper, bounds("studio-paper"))
+        gesture(dx, dx * 4f)
+        val docked = bounds("studio-frame")
+        val selected = bounds("frame-marker-18")
+        val zoom = compose.runOnIdle { host.gestureViewport.scale }
+        assertTrue(zoom > base.scale * 3f)
+        gesture(dx, dx * 1.5f)
+        assertEquals(docked, bounds("studio-frame"))
+        assertEquals(selected, bounds("frame-marker-18"))
+        compose.runOnIdle {
+            assertTrue(host.gestureViewport.scale > zoom * 1.4f)
+            assertNull(state.activeLayer.cels[18])
+            assertEquals(18, state.currentFrame)
+            assertEquals(2, state.currentHold)
+        }
+        // Ink at the center of the zoomed view must land on the center document pixel.
+        compose.onRoot().performTouchInput { click(center) }
+        compose.waitUntil(20000) { state.canUndo }
+        val pixel = CompletableFuture<Boolean>()
+        compose.runOnIdle {
+            val id = state.activeLayer.cels.getValue(18).surfaceId
+            host.runOnEngine { engine ->
+                pixel.complete(engine.inkBounds(id, com.inkframe.core.common.IntRect(253, 253, 6, 6)) != null)
+            }
+        }
+        assertTrue(pixel.get(15, TimeUnit.SECONDS))
+        compose.onNodeWithText("Fit").performScrollTo().performClick()
+        assertEquals(paper, bounds("studio-paper"))
+        compose.onNodeWithText("Undo").performScrollTo().performClick()
+        compose.waitUntil(15000) { state.canRedo }
+    }
+
     @Test fun cornerPreviewAndSideResizePreserveSurfaceInkAndHold() {
         val state = StudioState()
         state.claimRecoveryRestore()
@@ -63,7 +137,9 @@ class StageResizeGestureTest {
         val smaller = frame()
         assertEquals(original.width - delta, smaller.width, 3f)
         assertEquals(original.height - delta, smaller.height, 3f)
-        compose.runOnIdle { assertTrue(host.width < oldWidth) }
+        // The whole-workspace GL window stays constant even after the resize commits.
+        compose.runOnIdle { assertEquals(oldWidth, host.width) }
+        assertTrue(bounds("studio-paper").width < smaller.width)
         val side = bounds("stage-resize-W").center + Offset(2f, 0f)
         compose.onRoot().performTouchInput {
             down(side)

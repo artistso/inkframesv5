@@ -470,10 +470,12 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
 
         fun togglePaper() {
             if (canvasView?.canSwitchPaper == true && !state.isBusy && !state.archivePublishing) {
+                stageWidthDeltaDp = 0f
+                stageHeightDeltaDp = 0f
                 state.toggleCircularCanvas()
             }
         }
-        val documentAspect = state.project.canvas.aspectRatio
+        val documentAspect = if (state.project.canvas.isCircular) 1f else state.project.canvas.aspectRatio
         val plan = WorkspaceLayout(maxWidth.value, maxHeight.value, documentAspect, state.zenMode,
             timelineOpen, stageWidthDeltaDp, stageHeightDeltaDp)
         val radial = orbit && plan.orbitAvailable

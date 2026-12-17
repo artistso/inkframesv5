@@ -88,7 +88,7 @@ class CanvasView(
     private var handOrigin = ViewportTransform.IDENTITY
 
     internal fun startMove(state: StudioState) {
-        if (moveEditor != null || mode != Mode.IDLE || documents.pending || state.isBusy ||
+        if (moveEditor != null || mode != Mode.IDLE || multiContact || documents.pending || state.isBusy ||
             state.archivePublishing || !documents.ownsActivation() || !isAvailable) return
         state.stop()
         val layer = state.activeLayer
@@ -204,7 +204,7 @@ class CanvasView(
     @Volatile private var canvasHeightPx: Int = canvasHeight
 
     init {
-        isOpaque = true
+        isOpaque = false // RGBA8888 window. Outside the sheet, reveal the workspace.
         // Compose sibling touch overlay owns MotionEvent dispatch directly so AndroidViewHolder
         // never competes with Compose hit-testing or synthesizes spurious ACTION_CANCEL events.
         isClickable = false
@@ -285,11 +285,30 @@ class CanvasView(
 
     private var circlePaper: CirclePaper? = null
 
-    private fun fittedViewport() = circlePaper?.fit(viewW, viewH)
+    private var workspace: PaperArea? = null
+    internal var layerLocked = false
+    internal var onLockedTap: (() -> Unit)? = null
+    private var lockedTap = false
+    private var multiContact = false
+    internal fun setWorkspace(area: PaperArea) {
+        val before = workspace
+        if (before == area) return
+        workspace = area
+        viewport = if (before != null && userModifiedViewport) {
+            viewport.reframe(before, area, canvasW, canvasH, circlePaper != null)
+        } else fittedViewport()
+        requestRender()
+    }
+
+    private fun fittedViewport() = workspace?.fit(canvasW, canvasH, circlePaper != null)
+        ?: circlePaper?.fit(viewW, viewH)
         ?: ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
 
+    private fun onPaper(pos: Vec2) = circlePaper?.contains(pos)
+        ?: (pos.x >= 0f && pos.y >= 0f && pos.x < canvasW && pos.y < canvasH)
+
     internal val canSwitchPaper: Boolean
-        get() = mode == Mode.IDLE && moveEditor == null && !documents.pending
+        get() = mode == Mode.IDLE && !multiContact && moveEditor == null && !documents.pending
 
     fun setCircularMask(circular: Boolean) {
         if (renderer.isCircular != circular) {
@@ -610,10 +629,12 @@ class CanvasView(
     private var viewportInitialized = false
     private var userModifiedViewport = false
 
-    private var viewport: ViewportTransform = ViewportTransform.IDENTITY
+    private var projection by mutableStateOf(ViewportTransform.IDENTITY)
+    private var viewport: ViewportTransform
+        get() = projection
         set(value) {
-            val metricsChanged = field.ax != value.ax || field.ay != value.ay
-            field = value
+            val metricsChanged = projection.ax != value.ax || projection.ay != value.ay
+            projection = value
             renderer.viewport = value
             if (metricsChanged) onViewportChanged?.invoke(value.scale, value.rotation)
         }
@@ -631,19 +652,20 @@ class CanvasView(
 
     fun resetZoom() {
         userModifiedViewport = true
-        val bx = (viewW - canvasW) * 0.5f
-        val by = (viewH - canvasH) * 0.5f
+        val bx = (workspace?.cx ?: viewW / 2f) - canvasW / 2f
+        val by = (workspace?.cy ?: viewH / 2f) - canvasH / 2f
         viewport = ViewportTransform(1f, 0f, bx, by)
         requestRender()
     }
 
-    /** Rotates the canvas around the center of the view by [deltaDeg] degrees. */
+    /** Rotates the canvas around its own center by [deltaDeg] degrees. */
     fun rotateByDegrees(deltaDeg: Float) {
         val rad = Math.toRadians(deltaDeg.toDouble())
         val c = cos(rad).toFloat()
         val s = sin(rad).toFloat()
-        val cx = viewW * 0.5f
-        val cy = viewH * 0.5f
+        val center = viewport.canvasToView(Vec2(canvasW / 2f, canvasH / 2f))
+        val cx = center.x
+        val cy = center.y
         val mBx = cx - (c * cx - s * cy)
         val mBy = cy - (s * cx + c * cy)
         userModifiedViewport = true
@@ -674,14 +696,17 @@ class CanvasView(
         if (!viewportInitialized || !userModifiedViewport) {
             viewportInitialized = true
             viewport = fittedViewport()
-        } else if (viewW != oldW || viewH != oldH) {
+        } else if (workspace == null && (viewW != oldW || viewH != oldH)) {
             viewport = viewport.resizedPaper(oldW, oldH, viewW, viewH)
         }
     }
 
     // --- Input arbitration: 1 pointer draws, 2+ pointers pan/zoom/rotate/tap -
 
-    private enum class Mode { IDLE, DRAW, NAVIGATE, HAND }
+    private enum class Mode { IDLE, PENDING, DRAW, NAVIGATE, HAND }
+    private var pendingDown: InputSample? = null
+    private var navigationOrigin: ViewportTransform? = null
+    private var originallyModified = false
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
     private var activeStrokeCfg: StrokeConfig? = null
@@ -711,14 +736,29 @@ class CanvasView(
 
     /**
      * Single uncontested touch entry point driven by the sibling Compose touch-capture
-     * overlay directly over the paper frame. Receives raw Android MotionEvents (including
+     * overlay across the entire workspace. Receives raw Android MotionEvents (including
      * S Pen pressure, tilt, orientation, hardware eraser, and historical samples).
      */
     fun handleCanvasMotionEvent(event: MotionEvent): Boolean {
         if (documents.pending) return true
         moveEditor?.let { edit ->
-            if (!owns(edit)) cancelMove() else edit.handle(event, viewport, resources.displayMetrics.density)
-            return true
+            if (!owns(edit)) {
+                cancelMove()
+                return true
+            }
+            // The second contact cancels only the in-progress object drag. Route the
+            // remaining gesture to the camera, without interpreting it as an Undo tap.
+            // Keep the camera in charge through the final UP or CANCEL, including
+            // the interval after one finger lifts and navigation becomes idle.
+            if (!multiContact || event.actionMasked == MotionEvent.ACTION_DOWN) {
+                multiContact = false
+                edit.handle(event, viewport, resources.displayMetrics.density)
+                if (event.actionMasked != MotionEvent.ACTION_POINTER_DOWN) return true
+                multiFingerTap.reset()
+                multiFingerTap.onPointerDown(event.getPointerId(0), event.getX(0), event.getY(0), 1, event.eventTime)
+                navigationOrigin = viewport
+                originallyModified = userModifiedViewport
+            }
         }
         fun sample(idx: Int, hist: Int = -1): InputSample {
             val x: Float; val y: Float; val p: Float; val tilt: Float; val orient: Float
@@ -741,6 +781,11 @@ class CanvasView(
 
         // A fast pan can arrive entirely in batched samples or the lift itself.
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            navigationOrigin = viewport
+            originallyModified = userModifiedViewport
+            multiContact = false
+            lockedTap = false
+            pendingDown = null
             multiFingerTap.reset()
         } else if (event.actionMasked != MotionEvent.ACTION_CANCEL) {
             for (i in 0 until event.pointerCount) {
@@ -761,6 +806,16 @@ class CanvasView(
             viewport = handOrigin.copy(bx = handOrigin.bx + delta.x, by = handOrigin.by + delta.y)
             userModifiedViewport = true
             requestRender()
+        }
+        if (mode == Mode.PENDING && (event.actionMasked == MotionEvent.ACTION_UP ||
+                (event.actionMasked == MotionEvent.ACTION_MOVE && multiFingerTap.movedBeyondTap &&
+                    !eyedropperActive && !fillActive))) {
+            val down = checkNotNull(pendingDown)
+            pendingDown = null
+            mode = Mode.IDLE
+            if (onPaper(down.pos) && (!layerLocked || eyedropperActive)) {
+                startContact(down, MotionEvent.TOOL_TYPE_FINGER)
+            }
         }
         if (mode == Mode.DRAW && (event.actionMasked == MotionEvent.ACTION_MOVE ||
                 event.actionMasked == MotionEvent.ACTION_UP)) {
@@ -800,42 +855,25 @@ class CanvasView(
                         handStart = Vec2(vx, vy)
                         handOrigin = viewport
                     }
-                    circlePaper?.contains(cPos) == false -> {
-                        // Still accept a second pointer for navigation. Don't create a cel,
-                        // start a fill or sample a pixel in the concealed part of the image.
+                    !onPaper(cPos) || (layerLocked && !eyedropperActive) -> {
+                        // A gesture may begin on the background or over locked ink.
+                        lockedTap = layerLocked && onPaper(cPos)
                         mode = Mode.IDLE
                         lastContact = null
                     }
-                    eyedropperActive -> {
-                        mode = Mode.IDLE
-                        physicalEraserStroke = false
-                        activeStrokeCfg = null
-                        sampleColorAtView(vx, vy)
+                    workspace != null && toolType == MotionEvent.TOOL_TYPE_FINGER -> {
+                        // Do not allocate a blank cel, fill or sample while a second finger lands.
+                        pendingDown = sample(0)
+                        mode = Mode.PENDING
                     }
-                    fillActive -> {
-                        mode = Mode.IDLE
-                        physicalEraserStroke = false
-                        val cfg = strokeConfig()
-                        activeStrokeCfg = null
-                        floodFillAtView(vx, vy, cfg)
-                    }
-                    else -> {
-                        val cfg = strokeConfig()
-                        activeStrokeCfg = cfg
-                        mode = Mode.DRAW
-                        physicalEraserStroke = isPhysicalEraserTool(toolType)
-                        val contactBrush = brushForStylusTool(cfg.brush, toolType)
-                        renderer.post(
-                            CanvasRenderer.EngineEvent.Begin(
-                                cfg.targetSurfaceId, contactBrush, cfg.color, sample(0).also { lastContact = it },
-                            ),
-                        )
-                        requestRender()
-                    }
+                    else -> startContact(sample(0), toolType)
                 }
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                pendingDown = null
+                multiContact = true
+                lockedTap = false
                 telemetry.recordTouchPointerDown()
                 val idx = event.actionIndex
                 multiFingerTap.onPointerDown(
@@ -880,6 +918,7 @@ class CanvasView(
 
             MotionEvent.ACTION_UP -> {
                 telemetry.recordTouchUp()
+                if (lockedTap && !multiFingerTap.movedBeyondTap) onLockedTap?.invoke()
                 if (mode == Mode.DRAW) {
                     renderer.post(
                         CanvasRenderer.EngineEvent.End { committed ->
@@ -894,6 +933,10 @@ class CanvasView(
                     }
                 }
                 multiFingerTap.reset()
+                navigationOrigin = null
+                pendingDown = null
+                lockedTap = false
+                multiContact = false
                 lastContact = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 physicalEraserStroke = false
@@ -904,12 +947,19 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                if (mode == Mode.HAND) viewport = handOrigin
+                if (mode == Mode.HAND || multiContact) {
+                    navigationOrigin?.let { viewport = it }
+                    userModifiedViewport = originallyModified
+                }
                 telemetry.recordTouchCancel()
                 if (mode == Mode.DRAW) {
                     renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
                 }
                 multiFingerTap.reset()
+                navigationOrigin = null
+                pendingDown = null
+                lockedTap = false
+                multiContact = false
                 lastContact = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 physicalEraserStroke = false
@@ -922,6 +972,24 @@ class CanvasView(
             else -> return false
         }
         return true
+    }
+
+    private fun startContact(first: InputSample, toolType: Int) {
+        val point = viewport.canvasToView(first.pos)
+        when {
+            eyedropperActive -> sampleColorAtView(point.x, point.y)
+            fillActive -> floodFillAtView(point.x, point.y, strokeConfig())
+            else -> {
+                val cfg = strokeConfig()
+                activeStrokeCfg = cfg
+                mode = Mode.DRAW
+                physicalEraserStroke = isPhysicalEraserTool(toolType)
+                lastContact = first
+                renderer.post(CanvasRenderer.EngineEvent.Begin(cfg.targetSurfaceId,
+                    brushForStylusTool(cfg.brush, toolType), cfg.color, first))
+                requestRender()
+            }
+        }
     }
 
     private fun extendStroke(point: InputSample) {
@@ -965,7 +1033,8 @@ class CanvasView(
         // Coincident contacts would otherwise divide by zero during scale clamping.
         if (curA.distanceTo(curB) < 1f) return
         var next = viewport.applyGesture(prevA, prevB, curA, curB)
-        next = next.withScaleClamped(minScale, maxScale, curMidX, curMidY)
+        val fit = fittedViewport().scale
+        next = next.withScaleClamped(minOf(minScale, fit / 4f), maxOf(maxScale, fit * 8f), curMidX, curMidY)
 
         userModifiedViewport = true
         viewport = next

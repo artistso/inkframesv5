@@ -4,7 +4,7 @@ import kotlin.math.min
 
 /** All measurements in dp. Reserve the same paper area while switching tool groups. */
 internal class WorkspaceLayout(
-    width: Float, height: Float, aspect: Float,
+    val width: Float, val height: Float, aspect: Float,
     focus: Boolean, timeline: Boolean, widthDelta: Float = 0f, heightDelta: Float = 0f,
 ) {
     val sides = (width >= 720f && width >= height * .95f) || (width >= 540f && width >= height * 1.4f)
@@ -35,6 +35,13 @@ internal class WorkspaceLayout(
     val paperW get() = stage.width
     val paperH get() = stage.height
     val top = header + (maxH - paperH) / 2f
+    private val centerY = header + 14f + maxH / 2f
+
+    fun home(size: StageSize, density: Float) = PaperArea(
+        width * density / 2f, centerY * density, size.width * density, size.height * density,
+    )
+
+    fun boardLimits(density: Float) = home(StageSize(maxW + 28f, maxH + 28f), density)
 }
 
 internal fun snapToEdge(value: Float, low: Float, high: Float, distance: Float): Float {
