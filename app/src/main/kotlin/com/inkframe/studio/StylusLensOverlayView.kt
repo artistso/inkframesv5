@@ -85,6 +85,7 @@ internal class StylusLensOverlayView(context: Context) : View(context) {
     /** Updates the lens from one stylus pointer in window coordinates. */
     fun observe(event: MotionEvent, pointerIndex: Int, overCanvas: Boolean) {
         when (event.actionMasked) {
+            MotionEvent.ACTION_UP,
             MotionEvent.ACTION_HOVER_EXIT,
             MotionEvent.ACTION_CANCEL,
             -> {
@@ -126,7 +127,7 @@ internal class StylusLensOverlayView(context: Context) : View(context) {
         if (!showing && alpha == 0f) return
         showing = false
         animate().cancel()
-        animate().alpha(0f).setDuration(140L).start()
+        alpha = 0f
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -135,6 +136,15 @@ internal class StylusLensOverlayView(context: Context) : View(context) {
 
         canvas.save()
         canvas.translate(centerX, centerY)
+
+        // Keep the nib visible on contact without obscuring selection handles or ink.
+        if (contact) {
+            val radius = (if (eraser) 7f else 2f + pressure * 2f) * density
+            canvas.drawCircle(0f, 0f, radius + density, eraserPaint)
+            canvas.drawCircle(0f, 0f, radius, rimPaint)
+            canvas.restore()
+            return
+        }
 
         haloPaint.shader = RadialGradient(
             0f,
@@ -220,7 +230,7 @@ internal class StylusLensOverlayView(context: Context) : View(context) {
         if (showing) return
         showing = true
         animate().cancel()
-        animate().alpha(1f).setDuration(140L).start()
+        alpha = 1f
     }
 
     private companion object {

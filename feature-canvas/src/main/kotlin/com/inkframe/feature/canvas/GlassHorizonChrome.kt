@@ -1,8 +1,5 @@
 package com.inkframe.feature.canvas
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -10,10 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -44,7 +38,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -84,115 +77,6 @@ internal data class BetaAction(
 }
 
 internal fun BetaNode?.toggle(node: BetaNode): BetaNode? = if (this == node) null else node
-
-@Composable
-internal fun ClosedBetaTitle(palette: BetaPalette, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.padding(top = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text = "INKFRAME",
-            style = TextStyle(
-                brush = UiBrush.verticalGradient(listOf(Color.White, palette.rose, palette.accent)),
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 19.sp,
-                letterSpacing = 4.2.sp,
-                shadow = Shadow(Color(0xF02A001A), Offset(0f, 2f), blurRadius = 12f),
-            ),
-        )
-        Text(
-            text = "THE GLASS HORIZON",
-            color = palette.dim,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 2.6.sp,
-            style = TextStyle(shadow = Shadow(Color(0xF02A001A), Offset(0f, 1.5f), blurRadius = 8f)),
-        )
-    }
-}
-
-@Composable
-internal fun ClosedBetaTopCluster(
-    palette: BetaPalette,
-    state: StudioState,
-    rippleController: PrismaticRippleController,
-    showAllRings: Boolean,
-    timelineOpen: Boolean,
-    timingOpen: Boolean,
-    onFit: () -> Unit,
-    onResetRotation: () -> Unit,
-    onTogglePlayback: () -> Unit,
-    onToggleAllRings: () -> Unit,
-    onToggleTimeline: () -> Unit,
-    onToggleTiming: () -> Unit,
-    onOpenReport: () -> Unit,
-    onAdjustHold: (Int) -> Unit,
-    onApplyTwos: () -> Unit,
-    onReverse: () -> Unit,
-    onPingPong: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val rotDeg = state.rotationDegrees.roundToInt()
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            ClosedBetaPill(
-                text = if (state.isPlaying) "PAUSE" else "PLAY",
-                palette = palette,
-                rippleController = rippleController,
-                selected = state.isPlaying,
-                onClick = onTogglePlayback,
-            )
-            ClosedBetaPill("FIT", palette, rippleController) { onFit() }
-            ClosedBetaPill(
-                text = if (rotDeg == 0) "ROT 0°" else "${rotDeg}°",
-                palette = palette,
-                rippleController = rippleController,
-                selected = rotDeg != 0,
-                onClick = onResetRotation,
-            )
-            ClosedBetaPill("BRUSH LAB", palette, rippleController) { state.showBrushSettings = true }
-            ClosedBetaPill(
-                text = "TIMELINE",
-                palette = palette,
-                rippleController = rippleController,
-                selected = timelineOpen,
-                onClick = onToggleTimeline,
-            )
-            ClosedBetaPill(
-                text = if (showAllRings) "ALL RINGS" else "1 RING",
-                palette = palette,
-                rippleController = rippleController,
-                selected = showAllRings,
-                onClick = onToggleAllRings,
-            )
-            ClosedBetaPill(
-                text = "TIMING",
-                palette = palette,
-                rippleController = rippleController,
-                selected = timingOpen,
-                onClick = onToggleTiming,
-            )
-            ClosedBetaPill(
-                text = "REPORT",
-                palette = palette,
-                rippleController = rippleController,
-                onClick = onOpenReport,
-            )
-        }
-        if (timingOpen) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                ClosedBetaPill("HOLD −", palette, rippleController) { onAdjustHold(-1) }
-                ClosedBetaPill("HOLD ${state.currentHold}", palette, rippleController, selected = true) {}
-                ClosedBetaPill("HOLD +", palette, rippleController) { onAdjustHold(1) }
-                ClosedBetaPill("TWOS", palette, rippleController, onClick = onApplyTwos)
-                ClosedBetaPill("REVERSE", palette, rippleController, onClick = onReverse)
-                ClosedBetaPill("PING-PONG", palette, rippleController, onClick = onPingPong)
-            }
-        }
-    }
-}
 
 @Composable
 internal fun ClosedBetaPill(
@@ -246,8 +130,7 @@ internal fun ClosedBetaPill(
 
 /**
  * Flattened concave frosted-glass primary puck with custom vector icon, always-clear label,
- * free drag-and-drop placement, prismatic fluid-mesh tap ripples, and true golden-ratio
- * seashell spiral unfurling with detachable/attachable child feature pucks.
+ * edge snapping and a radial menu with detachable shortcuts.
  */
 @Composable
 internal fun ClosedBetaNode(
@@ -270,20 +153,13 @@ internal fun ClosedBetaNode(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val openProgress by animateFloatAsState(
-        targetValue = if (open) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "puck-spiral-${node.name}",
-    )
+    val openProgress = if (open) 1f else 0f
 
     val puckSizeDp = 56.dp
     val minX = with(density) { (10.dp - baseX).toPx() }
     val maxX = with(density) { (maxWidth - 66.dp - baseX).toPx().coerceAtLeast(minX) }
-    val minY = with(density) { (10.dp - baseY).toPx() }
-    val maxY = with(density) { (maxHeight - 86.dp - baseY).toPx().coerceAtLeast(minY) }
+    val minY = with(density) { (68.dp - baseY).toPx() }
+    val maxY = with(density) { (maxHeight - 143.dp - baseY).toPx().coerceAtLeast(minY) }
 
     val saved = Offset(dragOffsetPx.x.coerceIn(minX, maxX), dragOffsetPx.y.coerceIn(minY, maxY))
     var isDragging by remember(node, minX, maxX, minY, maxY) { mutableStateOf(false) }
@@ -292,6 +168,13 @@ internal fun ClosedBetaNode(
 
     val workspaceW = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
     val workspaceH = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+
+    fun boundedShortcut(offset: Offset): Offset {
+        val x = saved.x + offset.x
+        val y = saved.y + offset.y
+        val edge = with(density) { 12.dp.toPx() }
+        return Offset(snapToEdge(x, minX, maxX, edge) - saved.x, snapToEdge(y, minY, maxY, edge) - saved.y)
+    }
 
     // Use the committed center so crossing a midline cannot flip the menu mid-drag.
     val (startAngleDeg, clockwise) = remember(fan, saved, baseX, baseY, workspaceW, workspaceH) {
@@ -384,7 +267,7 @@ internal fun ClosedBetaNode(
                     detached = false,
                     baseOffsetPx = Offset(baseOffPx.x * openProgress, baseOffPx.y * openProgress),
                     reattachThresholdPx = with(density) { 68.dp.toPx() },
-                    onDetach = { relOff -> onDetachAction(actionKey, relOff) },
+                    onDetach = { relOff -> onDetachAction(actionKey, boundedShortcut(relOff)) },
                     onReattach = { onReattachAction(actionKey) },
                     modifier = Modifier
                         .scale(childScale)
@@ -403,9 +286,9 @@ internal fun ClosedBetaNode(
                     palette = palette,
                     rippleController = rippleController,
                     detached = true,
-                    baseOffsetPx = detachedOff,
+                    baseOffsetPx = boundedShortcut(detachedOff),
                     reattachThresholdPx = with(density) { 68.dp.toPx() },
-                    onDetach = { relOff -> onDetachAction(actionKey, relOff) },
+                    onDetach = { relOff -> onDetachAction(actionKey, boundedShortcut(relOff)) },
                     onReattach = { onReattachAction(actionKey) },
                 )
             }
@@ -423,6 +306,8 @@ internal fun ClosedBetaNode(
                         onDragStart = { isDragging = true },
                         onDragEnd = {
                             isDragging = false
+                            liveOffsetX = snapToEdge(liveOffsetX, minX, maxX, 20.dp.toPx())
+                            liveOffsetY = snapToEdge(liveOffsetY, minY, maxY, 20.dp.toPx())
                             onDragOffsetChange(Offset(liveOffsetX, liveOffsetY))
                         },
                         onDragCancel = {
@@ -472,9 +357,9 @@ internal fun ClosedBetaKid(
     onReattach: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var dragging by remember { mutableStateOf(false) }
-    var dragDeltaX by remember { mutableFloatStateOf(0f) }
-    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    var dragging by remember(baseOffsetPx, detached) { mutableStateOf(false) }
+    var dragDeltaX by remember(baseOffsetPx, detached) { mutableFloatStateOf(0f) }
+    var dragDeltaY by remember(baseOffsetPx, detached) { mutableFloatStateOf(0f) }
     val totalX = baseOffsetPx.x + dragDeltaX
     val totalY = baseOffsetPx.y + dragDeltaY
 
@@ -509,7 +394,7 @@ internal fun ClosedBetaKid(
                             dragDeltaY = 0f
                             if (detached && distFromParent <= reattachThresholdPx) {
                                 onReattach()
-                            } else if (moved > 18f) {
+                            } else if (detached || moved > 6.dp.toPx()) {
                                 onDetach(finalOff)
                             }
                         },
@@ -553,41 +438,6 @@ internal fun ClosedBetaKid(
                 .align(Alignment.BottomCenter)
                 .offset(y = 12.dp),
             maxLines = 1,
-        )
-    }
-}
-
-/** Concave frosted-glass Collapse-All puck (positioned off the bottom edge). */
-@Composable
-internal fun CollapseAllOrb(
-    palette: BetaPalette,
-    rippleController: PrismaticRippleController,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .concaveFrostedPuck(palette = palette, active = true)
-                .clip(CircleShape)
-                .prismaticTapFeedback(rippleController, maxRadiusDp = 95.dp)
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center,
-        ) {
-            CollapseAllVectorIcon(size = 20.dp, tint = Color.White)
-        }
-        Text(
-            text = "COLLAPSE",
-            color = Color.White.copy(alpha = 0.85f),
-            fontSize = 7.5.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 0.9.sp,
-            style = TextStyle(shadow = Shadow(Color(0xEA000000), Offset(0f, 1f), blurRadius = 5f)),
         )
     }
 }

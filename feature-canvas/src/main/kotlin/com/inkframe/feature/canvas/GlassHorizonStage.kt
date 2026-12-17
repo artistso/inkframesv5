@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -69,6 +70,7 @@ internal fun ClosedBetaStage(
     frameWidth: Dp,
     frameHeight: Dp,
     showAllRings: Boolean,
+    compact: Boolean,
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
     onMoveFrame: (from: Int, to: Int) -> Unit,
@@ -83,14 +85,15 @@ internal fun ClosedBetaStage(
     var hostView by remember { mutableStateOf<CanvasView?>(null) }
 
     Box(modifier.size(frameWidth, frameHeight), contentAlignment = Alignment.Center) {
-        ClosedBetaFrameBoard(
+        val showBoard = hostView?.moveEditor == null && !state.zenMode
+        if (showBoard) ClosedBetaFrameBoard(
             state = state,
             palette = palette,
-            rippleController = rippleController,
             width = frameWidth,
             height = frameHeight,
             showAllRings = showAllRings,
             circular = isCircular,
+            showCounter = !compact,
             onFrame = onFrame,
             onAddFrame = onAddFrame,
             onMoveFrame = onMoveFrame,
@@ -174,15 +177,24 @@ internal fun ClosedBetaStage(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .testTag("studio-paper")
                         .pointerInteropFilter { motionEvent ->
+                            if (motionEvent.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                                if (state.isPlaying) state.stop()
+                                if (state.activeLayer.locked && hostView?.handTool != true && !state.eyedropperActive) {
+                                    state.statusMessage = "Unlock this layer to draw"
+                                    return@pointerInteropFilter false
+                                }
+                            }
                             hostView?.handleCanvasMotionEvent(motionEvent) ?: false
                         },
                 )
+                hostView?.let { view -> view.moveEditor?.let { MoveOutline(it, view) } }
             }
         }
 
         // Four corner scale handles, four side reshape handles, and top-bezel rotate handle
-        if (!state.zenMode) {
+        if (showBoard && !compact) {
             StageResizeAndRotateHandles(
                 palette = palette,
                 rippleController = rippleController,
@@ -329,11 +341,11 @@ private fun BoxScope.SideHandle(
 internal fun ClosedBetaFrameBoard(
     state: StudioState,
     palette: BetaPalette,
-    rippleController: PrismaticRippleController,
     width: Dp,
     height: Dp,
     showAllRings: Boolean,
     circular: Boolean = false,
+    showCounter: Boolean = true,
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
     onMoveFrame: (from: Int, to: Int) -> Unit,
@@ -379,7 +391,7 @@ internal fun ClosedBetaFrameBoard(
             val isDragged = source == slot
             val destination = target == slot && !isDragged
             val slotSize = 26.dp
-            val shape = RoundedCornerShape(6.dp)
+            val shape = if (circular) CircleShape else RoundedCornerShape(8.dp)
             Box(
                 modifier = Modifier
                     .offset {
@@ -391,9 +403,9 @@ internal fun ClosedBetaFrameBoard(
                     .background(when {
                         destination -> cyan
                         isDragged -> ink
-                        current -> Color(0xFFFFB9D4)
-                        filled -> Color(0xFF68344F)
-                        existing || next -> Color(0xF02A1D30)
+                        current -> palette.rose
+                        filled -> palette.accentDeep
+                        existing || next -> palette.violet.copy(alpha = .95f)
                         else -> Color(0x551D1720)
                     })
                     .border(
@@ -476,10 +488,10 @@ internal fun ClosedBetaFrameBoard(
             target < 0 || target == source -> "Release to cancel"
             else -> "Move ${first + source + 1} → ${first + target + 1}"
         }
-        Box(
+        if (showCounter) Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .offset(y = 26.dp)
+                .offset(y = 40.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(ink)
                 .border(1.dp, if (source >= 0) cyan else palette.stroke, RoundedCornerShape(999.dp))
@@ -531,9 +543,7 @@ internal fun betaPerimeterPoint(
 }
 
 /**
- * Floating, freely draggable frosted-glass timeline film rail — NEVER pinned to the bottom
- * of the screen. Drag by its grip handle anywhere in the workspace, scrub across proportional
- * held-frame segments, or collapse via the top TIMELINE pill.
+ * Starts below the canvas. The grip floats the rail and snaps back to the dock on release.
  */
 @Composable
 internal fun FloatingGlassTimeline(
@@ -558,8 +568,8 @@ internal fun FloatingGlassTimeline(
     val density = LocalDensity.current
     val minX = with(density) { (12.dp - baseX).toPx() }
     val maxX = with(density) { (maxWidth - barWidth - 12.dp - baseX).toPx().coerceAtLeast(minX) }
-    val minY = with(density) { (12.dp - baseY).toPx() }
-    val maxY = with(density) { (maxHeight - 64.dp - baseY).toPx().coerceAtLeast(minY) }
+    val minY = with(density) { (64.dp - baseY).toPx() }
+    val maxY = with(density) { (maxHeight - 60.dp - baseY).toPx().coerceAtLeast(minY) }
 
     val saved = Offset(dragOffsetPx.x.coerceIn(minX, maxX), dragOffsetPx.y.coerceIn(minY, maxY))
     var liveX by remember(saved, minX, maxX, minY, maxY) { mutableFloatStateOf(saved.x) }
@@ -581,7 +591,7 @@ internal fun FloatingGlassTimeline(
             .height(48.dp)
             .shadow(16.dp, shape, clip = false)
             .clip(shape)
-            .background(UiBrush.verticalGradient(listOf(Color(0xFA372538), Color(0xFA1B1522))))
+            .background(UiBrush.verticalGradient(listOf(palette.violet.copy(alpha = .92f), Color(0xFA151520))))
             .border(
                 width = 1.dp,
                 brush = UiBrush.linearGradient(listOf(Color(0x664DF3FF), palette.stroke, Color(0x66FF5CA8))),
@@ -601,7 +611,13 @@ internal fun FloatingGlassTimeline(
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
                 .pointerInput(minX, maxX, minY, maxY, dragOffsetPx) {
                     detectDragGestures(
-                        onDragEnd = { onDragOffsetChange(Offset(liveX, liveY)) },
+                        onDragEnd = {
+                            liveX = snapToEdge(liveX, minX, maxX, 18.dp.toPx())
+                            liveY = snapToEdge(liveY, minY, maxY, 18.dp.toPx())
+                            if (kotlin.math.abs(liveX) < 18.dp.toPx()) liveX = 0f
+                            if (kotlin.math.abs(liveY) < 18.dp.toPx()) liveY = 0f
+                            onDragOffsetChange(Offset(liveX, liveY))
+                        },
                         onDragCancel = { liveX = saved.x; liveY = saved.y },
                         onDrag = { change, amount ->
                             change.consume()
@@ -662,8 +678,8 @@ internal fun FloatingGlassTimeline(
                         val left = track.fraction(i) * size.width
                         val right = track.fraction(i + 1) * size.width
                         val tint = when {
-                            holds[i] > 1 -> Color(0xFFBA7194)
-                            i in cels -> Color(0xFF8A6382)
+                            holds[i] > 1 -> palette.rose.copy(alpha = .74f)
+                            i in cels -> palette.rose.copy(alpha = .34f)
                             else -> Color.Transparent
                         }
                         drawRect(tint, Offset(left, 0f), Size(right - left, size.height))

@@ -54,6 +54,7 @@ class PaintEngine(
         compositor ?: Compositor(context, canvasWidth, canvasHeight).also { compositor = it }
 
     // Reusable scratch + preview surfaces, allocated on first stroke.
+    private var transformPass: CelTransformPass? = null
     private var strokeScratch: GlSurface? = null
     private var strokePreview: GlSurface? = null
 
@@ -444,6 +445,68 @@ class PaintEngine(
         val tintStrength: Float = 0f,
     )
 
+    /** One readback at selection time. Never touch the live surface while dragging. */
+    fun inkBounds(surfaceId: Long, region: IntRect = IntRect(0, 0, canvasWidth, canvasHeight)): IntRect? {
+        require(region.x >= 0 && region.y >= 0 && region.w > 0 && region.h > 0 &&
+            region.right <= canvasWidth && region.bottom <= canvasHeight)
+        val cel = surfaces[surfaceId] ?: return null
+        var left = region.right
+        var top = region.bottom
+        var right = -1
+        var bottom = -1
+        // Cap temporary readbacks on large documents.
+        val rows = (1024 * 1024 / region.w).coerceAtLeast(1)
+        for (y in region.y until region.bottom step rows) {
+            val height = minOf(rows, region.bottom - y)
+            val bytes = cel.readPixels(region.x, canvasHeight - y - height, region.w, height)
+            checkGlError("read selection")
+            for (row in 0 until height) {
+                val start = (height - row - 1) * region.w * 4 + 3
+                var first = 0
+                while (first < region.w && bytes.get(start + first * 4).toInt() == 0) first++
+                if (first == region.w) continue
+                var last = region.w - 1
+                while (last > first && bytes.get(start + last * 4).toInt() == 0) last--
+                left = minOf(left, region.x + first)
+                right = maxOf(right, region.x + last)
+                top = minOf(top, y + row)
+                bottom = y + row
+            }
+        }
+        return if (right < left) null else IntRect(left, top, right - left + 1, bottom - top + 1)
+    }
+
+    internal fun transformed(move: CelPlacement): GlSurface {
+        check(activeStroke == null)
+        require(move.source.x >= 0 && move.source.y >= 0 &&
+            move.source.right <= canvasWidth && move.source.bottom <= canvasHeight)
+        val source = checkNotNull(surfaces[move.surfaceId])
+        val pass = transformPass ?: CelTransformPass().also { transformPass = it }
+        return preview().also { pass.draw(source, it, move) }
+    }
+
+    /** Prepare the undo record before the atomic reference swap. GL thread only. */
+    fun applyPlacement(move: CelPlacement): Boolean {
+        if (!move.changed) return false
+        val id = move.surfaceId
+        val source = checkNotNull(surfaces[id])
+        require(!move.clips(canvasWidth, canvasHeight)) { "Keep the selection inside the canvas" }
+        val rect = topToGlRect(move.dirtyRect(canvasWidth, canvasHeight))
+        val available = Runtime.getRuntime().run { maxMemory() - totalMemory() + freeMemory() }
+        check(rect.area.toLong() * 8 < available) { "Insufficient memory for undo" }
+        val output = transformed(move)
+        val before = source.readPixels(rect.x, rect.y, rect.w, rect.h)
+        val after = output.readPixels(rect.x, rect.y, rect.w, rect.h)
+        checkGlError("capture move history")
+        if (before == after) return false
+        val snapshot = StrokeSnapshot(id, rect, before, after)
+        undoStack.pushAlreadyApplied(StrokeCommand(snapshot, restore = ::restorePixels, label = "Move artwork"))
+        surfaces[id] = output
+        strokePreview = source
+        runCatching { onHistoryChanged?.invoke() }
+        return true
+    }
+
     /**
      * Flattens the given spec list (resolving/creating surfaces) and presents it under
      * the viewport transform described by [invCoeffs] (packed inverse view→canvas affine
@@ -457,6 +520,8 @@ class PaintEngine(
         backgroundColor: RgbaColor,
         invCoeffs: FloatArray,
         isCircular: Boolean = false,
+        placement: CelPlacement? = null,
+        onPreviewError: (Throwable) -> Unit = {},
     ) {
         // If a stroke is wet, build a preview (cel + scratch) and substitute it for the
         // cel being drawn so the artist sees the in-progress stroke without modifying
@@ -474,8 +539,13 @@ class PaintEngine(
             previewSurface = pv
         }
 
+        val moving = if (placement != null && placement.changed && previewSurface == null) {
+            runCatching { transformed(placement) }.onFailure(onPreviewError).getOrNull()
+        } else null
         val draws = specs.map { spec ->
-            val surf = if (spec.surfaceId == strokeCelId && previewSurface != null) {
+            val surf = if (moving != null && spec.surfaceId == placement?.surfaceId) {
+                moving
+            } else if (spec.surfaceId == strokeCelId && previewSurface != null) {
                 previewSurface
             } else {
                 getOrCreateSurface(spec.surfaceId)
@@ -604,6 +674,7 @@ class PaintEngine(
     val hasNoSurfaces: Boolean get() = surfaces.isEmpty()
 
     fun release() {
+        transformPass?.release(); transformPass = null
         surfaces.values.forEach { it.release() }
         surfaces.clear()
         strokeScratch?.release(); strokeScratch = null

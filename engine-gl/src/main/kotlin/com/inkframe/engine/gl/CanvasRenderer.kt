@@ -58,6 +58,9 @@ class CanvasRenderer(
     /** Current canvas→view transform; updated from the UI thread on pan/zoom/rotate. */
     @Volatile var viewport: ViewportTransform = ViewportTransform.IDENTITY
 
+    @Volatile var placement: CelPlacement? = null
+    @Volatile var onPreviewError: (Throwable) -> Unit = {}
+
     sealed interface EngineEvent {
         data class Begin(val surfaceId: Long, val brush: Brush, val color: RgbaColor, val sample: InputSample) : EngineEvent
         data class Extend(val sample: InputSample) : EngineEvent
@@ -147,6 +150,8 @@ class CanvasRenderer(
             background,
             viewport.inverseCoeffs(),
             isCircular,
+            placement,
+            onPreviewError,
         )
         telemetry.recordFrame(specs.size)
         pollGlError("onDrawFrame")

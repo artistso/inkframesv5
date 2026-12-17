@@ -117,7 +117,7 @@ internal data class PrismaticRipple(
  * Triggering happens on `PointerEventPass.Initial` (0 ms delay, never consumes the gesture)
  * and renders in a single lightweight Compose Canvas pass so animations stay silky at 60–120 Hz.
  */
-internal class PrismaticRippleController {
+internal class PrismaticRippleController(val enabled: Boolean = true) {
     val ripples = mutableStateListOf<PrismaticRipple>()
     private var nextId = 1L
 
@@ -155,7 +155,7 @@ internal fun rememberPrismaticRippleController(): PrismaticRippleController =
 internal fun Modifier.prismaticTapFeedback(
     controller: PrismaticRippleController,
     maxRadiusDp: Dp = 115.dp,
-): Modifier = composed {
+): Modifier = if (!controller.enabled) this else composed {
     var rootOrigin by remember { androidx.compose.runtime.mutableStateOf(Offset.Zero) }
     this
         .onGloballyPositioned { coords ->

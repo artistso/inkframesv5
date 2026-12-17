@@ -148,4 +148,41 @@ class ArchiveEglTest {
             }
         }
     }
+
+    @Test fun movePreviewsAreTemporaryAndCommitRoundTrips() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        withGl {
+            val engine = PaintEngine(context, 512, 512)
+            val doc = document(512, 512)
+            engine.loadArchive(archive(doc, false).inputStream(), SurfaceBackupStore())
+            val area = com.inkframe.core.common.IntRect(0, 0, 1, 1)
+            assertEquals(area, engine.inkBounds(10, area))
+            val move = CelPlacement(10, area, dx = 131f, dy = 47f)
+            fun bytes(id: Long) = checkNotNull(engine.celImageIO().encode(id))
+            val original = bytes(10)
+            val other = bytes(11)
+            repeat(6) { engine.transformed(move.copy(dx = it * 7f)) }
+            assertArrayEquals(original, bytes(10))
+            assertFalse(engine.canUndo)
+            assertTrue(runCatching { engine.applyPlacement(move.copy(dx = -1f)) }.isFailure)
+            assertArrayEquals(original, bytes(10))
+            assertTrue(engine.applyPlacement(move))
+            val applied = bytes(10)
+            val image = checkNotNull(BitmapFactory.decodeByteArray(applied, 0, applied.size))
+            assertEquals(Color.TRANSPARENT, image.getPixel(0, 0))
+            assertEquals(Color.RED, image.getPixel(131, 47))
+            assertEquals(Color.BLUE, image.getPixel(511, 511))
+            image.recycle()
+            assertEquals(1, engine.undoStack.undoCount)
+            assertTrue(engine.undo())
+            assertArrayEquals(original, bytes(10))
+            assertTrue(engine.redo())
+            assertArrayEquals(applied, bytes(10))
+            assertArrayEquals(other, bytes(11))
+            val saved = ByteArrayOutputStream().also { ProjectPackage.write(doc, engine.celImageIO(), it) }
+            engine.loadArchive(saved.toByteArray().inputStream(), SurfaceBackupStore())
+            assertArrayEquals(applied, bytes(10))
+            engine.release()
+        }
+    }
 }

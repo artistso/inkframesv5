@@ -81,7 +81,17 @@ internal fun GlassQuickHelpDialog(
     ) {
         InfoBlock(
             heading = "DRAWING & S PEN",
-            body = "Draw with finger or S Pen. Pressure controls size/flow and tilt/orientation modulates calligraphic brushes. Flip or press hardware eraser to erase without switching tools. Open Brush Lab from the top pill or right rail.",
+            body = "Draw with finger or S Pen. Pressure controls size/flow and tilt/orientation modulates calligraphic brushes. Flip or press hardware eraser to erase without switching tools. Open Brush Lab from the top toolbar. Swipe a toolbar sideways to see more controls.",
+            palette = palette,
+        )
+        InfoBlock(
+            heading = "MOVE ARTWORK",
+            body = "Tap Move to select the ink on this layer and frame. Use Select area to draw a rectangle instead. Drag to move, pull a corner to resize, or drag the round handle to rotate. Pixel snap preserves hard edges. Swipe the lower bar for one-pixel arrows. Apply makes one undoable edit. Cancel discards the preview.",
+            palette = palette,
+        )
+        InfoBlock(
+            heading = "WORKSPACE",
+            body = "Hand pans with one finger or pen. Fit recenters the view. Focus hides controls. Long press a tool group to pin it first. Studio swaps shelves or enables movable Orbit tools on larger displays. Themes offers Plum, Blue and Graphite.",
             palette = palette,
         )
         InfoBlock(

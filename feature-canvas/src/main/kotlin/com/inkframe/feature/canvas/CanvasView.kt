@@ -12,6 +12,9 @@ import android.opengl.EGLSurface
 import android.util.AtomicFile
 import android.view.MotionEvent
 import android.view.TextureView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.ViewportTransform
 import com.inkframe.core.model.Brush
@@ -78,7 +81,115 @@ class CanvasView(
     private var glThread: GlRenderThread? = null
     private var abortArchiveOnDetach: (() -> Unit)? = null
 
+    internal var moveEditor by mutableStateOf<MoveEditor?>(null)
+        private set
+    internal var handTool by mutableStateOf(false)
+    private var handStart = Vec2(0f, 0f)
+    private var handOrigin = ViewportTransform.IDENTITY
+
+    internal fun startMove(state: StudioState) {
+        if (moveEditor != null || mode != Mode.IDLE || documents.pending || state.isBusy ||
+            state.archivePublishing || !documents.ownsActivation() || !isAvailable) return
+        state.stop()
+        val layer = state.activeLayer
+        val frame = state.currentFrame
+        val id = layer.cels[frame]?.surfaceId
+        val error = when {
+            layer.locked -> "Unlock this layer to move artwork"
+            !layer.visible -> "Show this layer to move artwork"
+            id == null -> "Select a frame with its own drawing"
+            state.project.scenes.sumOf { sc -> sc.layers.sumOf { l ->
+                l.cels.values.count { it.surfaceId == id }
+            } } > 1 -> "Duplicate the shared drawing before moving it"
+            else -> null
+        }
+        if (error != null || id == null) {
+            state.statusMessage = error
+            return
+        }
+        handTool = false
+        state.fillActive = false
+        state.eyedropperActive = false
+        val session = MoveEditor(id, canvasWidthPx, canvasHeightPx, activation(), renderer.contextEpoch,
+            valid = {
+                state.currentFrame == frame && state.activeLayerId == layer.id &&
+                    !state.activeLayer.locked && state.activeLayer.visible &&
+                    state.activeLayer.cels[frame]?.surfaceId == id && !state.isBusy && !state.isPlaying
+            },
+            preview = { renderer.placement = it; requestRender() },
+        )
+        moveEditor = session
+        renderer.onPreviewError = {
+            mainThread.post {
+                if (moveEditor === session && !session.saving) {
+                    cancelMove()
+                    state.statusMessage = "Move preview unavailable. Drawing unchanged."
+                }
+            }
+        }
+        renderer.postControl { engine ->
+            val bounds = runCatching { engine.inkBounds(id) }
+            mainThread.post {
+                if (moveEditor === session) {
+                    val rect = bounds.getOrNull()
+                    if (rect != null && owns(session)) session.loaded(rect) else {
+                        cancelMove()
+                        state.statusMessage = if (bounds.isFailure) "Could not read this drawing" else "No ink on this frame"
+                    }
+                }
+            }
+        }
+        requestRender()
+    }
+
+    private fun owns(edit: MoveEditor) = !documents.pending && edit.activation === activation() &&
+        renderer.contextEpoch == edit.epoch && edit.valid()
+
+    private fun closeMove() {
+        renderer.placement = null
+        renderer.onPreviewError = {}
+        moveEditor = null
+        requestRender()
+    }
+
+    internal fun cancelMove() {
+        if (moveEditor?.saving == false) closeMove()
+    }
+
+    internal fun applyMove() {
+        val edit = moveEditor ?: return
+        val value = edit.value ?: return
+        if (!edit.ready || edit.selecting || !value.changed || value.clips(edit.width, edit.height)) return
+        if (!owns(edit)) return cancelMove()
+        edit.saving = true
+        renderer.postControl { engine ->
+            val result = runCatching {
+                check(edit.activation === activation() && renderer.contextEpoch == edit.epoch && !documents.pending)
+                engine.applyPlacement(value)
+            }
+            // Never composite the same move a second time after the surface swap.
+            renderer.placement = null
+            mainThread.post {
+                if (moveEditor === edit) {
+                    if (result.isSuccess && result.getOrNull() == true) {
+                        closeMove()
+                        if (edit.activation === activation()) onArtworkChanged?.invoke()
+                    } else if (!owns(edit)) {
+                        closeMove()
+                    } else {
+                        edit.saving = false
+                        edit.message = if (result.isFailure) "Could not apply. Drawing unchanged." else "No pixels changed"
+                        renderer.placement = value
+                        requestRender()
+                    }
+                }
+            }
+        }
+        requestRender()
+    }
+
     override fun onDetachedFromWindow() {
+        cancelMove()
         abortArchiveOnDetach?.invoke()
         super.onDetachedFromWindow()
     }
@@ -128,6 +239,7 @@ class CanvasView(
     }
 
     fun onPause() {
+        cancelMove()
         renderer.backupSurfaces()
         glThread?.flushAndPause()
     }
@@ -165,6 +277,7 @@ class CanvasView(
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        cancelMove()
         renderer.backupSurfaces()
         glThread?.shutdown(flushBackup = true)
         glThread = null
@@ -193,12 +306,14 @@ class CanvasView(
     }
 
     fun undo() {
+        if (moveEditor != null) return
         renderer.post(CanvasRenderer.EngineEvent.Undo)
         onArtworkChanged?.invoke()
         requestRender()
     }
 
     fun redo() {
+        if (moveEditor != null) return
         renderer.post(CanvasRenderer.EngineEvent.Redo)
         onArtworkChanged?.invoke()
         requestRender()
@@ -391,6 +506,7 @@ class CanvasView(
     }
 
     fun loadProject(file: File, onResult: (Result<Project>) -> Unit) {
+        cancelMove()
         if (!documents.begin()) return onResult(Result.failure(IllegalStateException("Document switch in progress")))
         rebindEngineToDocument({ BufferedInputStream(FileInputStream(file)) }, onResult = onResult)
     }
@@ -438,6 +554,7 @@ class CanvasView(
     }
 
     fun loadProjectFrom(input: InputStream, frameLayers: List<String>? = null, onResult: (Result<Project>) -> Unit) {
+        cancelMove()
         if (!documents.begin()) {
             input.close()
             return onResult(Result.failure(IllegalStateException("Document switch in progress")))
@@ -495,9 +612,10 @@ class CanvasView(
 
     private var viewport: ViewportTransform = ViewportTransform.IDENTITY
         set(value) {
+            val metricsChanged = field.ax != value.ax || field.ay != value.ay
             field = value
             renderer.viewport = value
-            onViewportChanged?.invoke(value.scale, value.rotation)
+            if (metricsChanged) onViewportChanged?.invoke(value.scale, value.rotation)
         }
 
     var onViewportChanged: ((scale: Float, rotationRad: Float) -> Unit)? = null
@@ -553,7 +671,7 @@ class CanvasView(
 
     // --- Input arbitration: 1 pointer draws, 2+ pointers pan/zoom/rotate/tap -
 
-    private enum class Mode { IDLE, DRAW, NAVIGATE }
+    private enum class Mode { IDLE, DRAW, NAVIGATE, HAND }
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
     private var activeStrokeCfg: StrokeConfig? = null
@@ -588,6 +706,10 @@ class CanvasView(
      */
     fun handleCanvasMotionEvent(event: MotionEvent): Boolean {
         if (documents.pending) return true
+        moveEditor?.let { edit ->
+            if (!owns(edit)) cancelMove() else edit.handle(event, viewport, resources.displayMetrics.density)
+            return true
+        }
         fun sample(idx: Int, hist: Int = -1): InputSample {
             val x: Float; val y: Float; val p: Float; val tilt: Float; val orient: Float
             if (hist >= 0) {
@@ -623,6 +745,13 @@ class CanvasView(
                 requestRender()
             }
         }
+        if (mode == Mode.HAND && (event.actionMasked == MotionEvent.ACTION_MOVE ||
+                event.actionMasked == MotionEvent.ACTION_UP)) {
+            val delta = Vec2(event.x, event.y) - handStart
+            viewport = handOrigin.copy(bx = handOrigin.bx + delta.x, by = handOrigin.by + delta.y)
+            userModifiedViewport = true
+            requestRender()
+        }
         if (mode == Mode.DRAW && (event.actionMasked == MotionEvent.ACTION_MOVE ||
                 event.actionMasked == MotionEvent.ACTION_UP)) {
             for (h in 0 until event.historySize) {
@@ -657,6 +786,11 @@ class CanvasView(
                     event.eventTime,
                 )
                 when {
+                    handTool -> {
+                        mode = Mode.HAND
+                        handStart = Vec2(vx, vy)
+                        handOrigin = viewport
+                    }
                     eyedropperActive -> {
                         mode = Mode.IDLE
                         physicalEraserStroke = false
@@ -755,6 +889,7 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                if (mode == Mode.HAND) viewport = handOrigin
                 telemetry.recordTouchCancel()
                 if (mode == Mode.DRAW) {
                     renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })

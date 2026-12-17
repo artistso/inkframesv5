@@ -28,10 +28,9 @@ class FrameBoardGestureTest {
         state.bindFrameActiveLayers(List(121) { if (it == 18) "ink" else "shade" })
         state.setFrame(18)
         var moves = 0
-        val ripples = PrismaticRippleController()
         compose.setContent {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                ClosedBetaFrameBoard(state, betaPalette(BetaTheme.PLUM), ripples,
+                ClosedBetaFrameBoard(state, betaPalette(BetaTheme.PLUM),
                     310.dp, 310.dp, false, onFrame = state::setFrame, onAddFrame = state::insertFrame,
                     onMoveFrame = { from, to -> moves++; state.moveFrame(from, to) })
             }
