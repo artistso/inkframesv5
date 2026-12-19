@@ -58,4 +58,69 @@ object TimelineDrag {
         val to = frameAt(endX, frameCount, cellWidth, spacing, stripStart)
         return DragResult(from, to)
     }
+
+    /** The final page overlaps the preceding one so even frame 121 has neighbours. */
+    fun windowStart(current: Int, frameCount: Int, capacity: Int): Int {
+        require(capacity > 0)
+        val page = current.coerceAtLeast(0) / capacity
+        return minOf(page * capacity, (frameCount - capacity).coerceAtLeast(0))
+    }
+
+    /** All visible centres in pixels, including the add button and unoccupied slots. */
+    class DropTargets(
+        private val centres: List<Pair<Float, Float>>,
+        private val existing: Int,
+        radiusPx: Float,
+    ) {
+        private val radiusSquared = radiusPx * radiusPx
+
+        // An empty slot wins over a more distant frame, but can't receive a drop.
+        fun target(source: Int, dx: Float, dy: Float): Int? {
+            val origin = centres.getOrNull(source) ?: return null
+            if (source !in 0 until existing) return null
+            val x = origin.first + dx
+            val y = origin.second + dy
+            var best = -1
+            var distance = radiusSquared
+            for (i in centres.indices) {
+                val sx = x - centres[i].first
+                val sy = y - centres[i].second
+                val d = sx * sx + sy * sy
+                if (d < distance) {
+                    distance = d
+                    best = i
+                } else if (d == distance) {
+                    best = -1 // Ambiguous midpoint. Wait for a clear target.
+                }
+            }
+            return best.takeIf { it in 0 until existing && it != source }
+        }
+    }
+
+    /** Binary search the same cumulative exposures used to draw the playhead. */
+    class ScrubTrack(holds: List<Int>) {
+        private val ends = IntArray(holds.size)
+        init {
+            require(holds.isNotEmpty())
+            var ticks = 0
+            for (i in holds.indices) {
+                ticks += holds[i].coerceAtLeast(1)
+                ends[i] = ticks
+            }
+        }
+
+        fun seek(x: Float, width: Float, current: Int): Int? {
+            if (width <= 0f || !x.isFinite()) return null
+            val tick = (x.coerceIn(0f, width) * ends.last() / width).toInt()
+                .coerceIn(0, ends.last() - 1)
+            val result = ends.binarySearch(tick + 1)
+            val index = if (result < 0) result.inv() else result
+            return index.takeUnless { it == current }
+        }
+
+        fun center(frame: Int): Float {
+            val start = if (frame == 0) 0 else ends[frame - 1]
+            return (start + ends[frame]) * 0.5f / ends.last()
+        }
+    }
 }

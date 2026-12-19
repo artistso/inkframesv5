@@ -148,4 +148,24 @@ class ViewportTransformTest {
         val same = Vec2(5f, 5f)
         assertEquals(t, t.applyGesture(same, same, Vec2(9f, 9f), Vec2(9f, 9f)))
     }
+
+    @Test
+    fun resizingPreservesTheArtworkAnchorAndRotation() {
+        val t = ViewportTransform(0f, 2f, 34f, -10f)
+        val moved = t.resized(600f, 420f, 805f, 317f)
+        assertVec(t.viewToCanvas(Vec2(300f, 210f)), moved.viewToCanvas(Vec2(402.5f, 158.5f)))
+        assertEquals(t.scale, moved.scale, eps)
+        assertEquals(t.rotation, moved.rotation, eps)
+        assertEquals(t, moved.resized(805f, 317f, 600f, 420f))
+    }
+
+    @Test
+    fun pinchToTheSamePointDoesNotCorruptViewport() {
+        val t = ViewportTransform(1f, 1f, 100f, 0f)
+        val p = Vec2(50f, 50f)
+        val after = t.applyGesture(Vec2(20f, 50f), Vec2(80f, 50f), p, p)
+            .withScaleClamped(0.08f, 24f, p.x, p.y)
+        assertEquals(t, after)
+        assertVec(p, after.viewToCanvas(after.canvasToView(p)))
+    }
 }

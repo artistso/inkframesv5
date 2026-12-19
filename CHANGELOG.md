@@ -6,6 +6,12 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Canvas and timeline
+- Preserve manual zoom, rotation and the artwork under the centre when resizing. Continue an established two-finger pan with the remaining finger until lift.
+- Highlight the frame destination while dragging. Release over empty space to cancel. Long projects now show a window of up to 120 frames around the selected page.
+- Keep imported layer choices with their frames. Pause playback while scrubbing and skip redundant seeks within a held exposure.
+- Keep floating controls within the workspace and restore their original position on cancelled drags. Grabbing a tool during its opening animation no longer restarts the drag.
+
 ## [0.5.10] — 2026-12-15
 
 ### Fixed — Drawing Pipeline, Touch Architecture & Verification
