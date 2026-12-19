@@ -630,6 +630,8 @@ internal fun FloatingGlassTimeline(
                 for (i in 0 until frameCount) {
                     val weight = holds[i].toFloat()
                     val isCurrent = i == state.currentFrame
+                    val inRange = i in state.scene.playbackRange
+                    val rangeEdge = inRange && (i == state.scene.playbackRange.first || i == state.scene.playbackRange.last)
                     val isHeld = holds[i] > 1
                     val hasArt = state.activeLayer.cels.containsKey(i)
                     Box(
@@ -639,12 +641,13 @@ internal fun FloatingGlassTimeline(
                             .background(
                                 when {
                                     isCurrent -> palette.accent.copy(alpha = 0.72f)
+                                    !inRange -> Color(0xAA14000E)
                                     isHeld -> palette.accent.copy(alpha = 0.34f)
                                     hasArt -> palette.rose.copy(alpha = 0.38f)
                                     else -> Color.Transparent
                                 },
                             )
-                            .border(0.5.dp, Color(0x662A001A)),
+                            .border(if (rangeEdge) 1.dp else 0.5.dp, if (rangeEdge) palette.rim else Color(0x662A001A)),
                     )
                 }
             }

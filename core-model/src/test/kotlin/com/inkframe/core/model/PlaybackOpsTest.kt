@@ -127,4 +127,47 @@ class PlaybackOpsTest {
         assertEquals(4, stopped.frame)
         assertEquals(0, stopped.ticksRemaining)
     }
+
+    @Test
+    fun fractionalFrameClockHasNoCumulativeMillisecondDrift() {
+        for (fps in listOf(8, 12, 24, 30, 60, 120)) {
+            assertEquals(fps * 60L, PlaybackOps.elapsedTicks(60_000_000_000L, fps))
+            for (tick in 1L..(2L * fps)) {
+                val deadline = PlaybackOps.nextTickDeadlineNanos(tick - 1, fps)
+                assertEquals(tick - 1, PlaybackOps.elapsedTicks(deadline - 1, fps))
+                assertEquals(tick, PlaybackOps.elapsedTicks(deadline, fps))
+            }
+        }
+    }
+
+    @Test
+    fun batchedTicksMatchRepeatedTicksAcrossHoldsAndRanges() {
+        val hold = { frame: Int -> (frame % 4) + 1 }
+        val range = 2..5
+        for (loop in listOf(false, true)) {
+            for (start in 0..7) {
+                for (remaining in 1..4) {
+                    for (count in listOf(1, 2, 4, 11, 21, 100)) {
+                        var slow = PlaybackOps.TickResult(start, remaining, true, false)
+                        repeat(count) {
+                            if (slow.stillPlaying) slow = PlaybackOps.nextTick(slow.frame, range, loop, slow.ticksRemaining, hold)
+                        }
+                        val fast = PlaybackOps.advanceTicks(start, range, loop, remaining, count.toLong(), hold)
+                        assertEquals(slow.frame, fast.frame)
+                        assertEquals(slow.ticksRemaining, fast.ticksRemaining)
+                        assertEquals(slow.stillPlaying, fast.stillPlaying)
+                        assertEquals(fast.frame != start, fast.advanced)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun hugeClockGapSkipsEntireLoopCycles() {
+        val result = PlaybackOps.advanceTicks(0, 0..2, true, 2, 9_000_000_003L) { 2 }
+        assertEquals(1, result.frame)
+        assertEquals(1, result.ticksRemaining)
+        assertTrue(result.stillPlaying)
+    }
 }
