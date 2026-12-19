@@ -97,17 +97,17 @@ internal fun ClosedBetaTitle(palette: BetaPalette, modifier: Modifier = Modifier
                 brush = UiBrush.verticalGradient(listOf(Color.White, palette.rose, palette.accent)),
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Bold,
-                fontSize = 19.sp,
-                letterSpacing = 4.2.sp,
+                fontSize = 20.sp,
+                letterSpacing = 4.4.sp,
                 shadow = Shadow(Color(0xF02A001A), Offset(0f, 2f), blurRadius = 12f),
             ),
         )
         Text(
             text = "THE GLASS HORIZON",
             color = palette.dim,
-            fontSize = 9.5.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 2.6.sp,
+            letterSpacing = 2.8.sp,
             style = TextStyle(shadow = Shadow(Color(0xF02A001A), Offset(0f, 1.5f), blurRadius = 8f)),
         )
     }
@@ -126,6 +126,7 @@ internal fun ClosedBetaTopCluster(
     onTogglePlayback: () -> Unit,
     onToggleAllRings: () -> Unit,
     onToggleTimeline: () -> Unit,
+    statusLine: String,
     onToggleTiming: () -> Unit,
     onOpenReport: () -> Unit,
     onAdjustHold: (Int) -> Unit,
@@ -144,7 +145,7 @@ internal fun ClosedBetaTopCluster(
                 selected = state.isPlaying,
                 onClick = onTogglePlayback,
             )
-            ClosedBetaPill("FIT", palette, rippleController) { onFit() }
+            ClosedBetaPill("CENTER", palette, rippleController) { onFit() }
             ClosedBetaPill(
                 text = if (rotDeg == 0) "ROT 0°" else "${rotDeg}°",
                 palette = palette,
@@ -154,7 +155,7 @@ internal fun ClosedBetaTopCluster(
             )
             ClosedBetaPill("BRUSH LAB", palette, rippleController) { state.showBrushSettings = true }
             ClosedBetaPill(
-                text = "TIMELINE",
+                text = "SCRUB",
                 palette = palette,
                 rippleController = rippleController,
                 selected = timelineOpen,
@@ -181,6 +182,15 @@ internal fun ClosedBetaTopCluster(
                 onClick = onOpenReport,
             )
         }
+        Text(
+            text = statusLine,
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.1.sp,
+            maxLines = 1,
+            style = TextStyle(shadow = Shadow(Color(0xF02A001A), Offset(0f, 1.5f), blurRadius = 8f)),
+        )
         if (timingOpen) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 ClosedBetaPill("HOLD −", palette, rippleController) { onAdjustHold(-1) }
@@ -206,8 +216,8 @@ internal fun ClosedBetaPill(
     val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = modifier
-            .height(if (selected) 32.dp else 30.dp)
-            .widthIn(min = 60.dp)
+            .height(GlassHorizonLayout.PILL_HEIGHT_DP.dp)
+            .widthIn(min = 64.dp)
             .clip(shape)
             .background(
                 if (selected) {
@@ -235,7 +245,7 @@ internal fun ClosedBetaPill(
         Text(
             text = text,
             color = Color.White,
-            fontSize = 9.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.9.sp,
             textAlign = TextAlign.Center,
@@ -283,14 +293,15 @@ internal fun ClosedBetaNode(
         label = "puck-spiral-${node.name}",
     )
 
-    val puckSizeDp = 56.dp
+    val puckSizeDp = GlassHorizonLayout.NODE_SIZE_DP.dp
     val minX = with(density) { (10.dp - baseX).toPx() }
-    val maxX = with(density) { (maxWidth - 66.dp - baseX).toPx() }
+    val maxX = with(density) { (maxWidth - (GlassHorizonLayout.NODE_SIZE_DP + 10f).dp - baseX).toPx() }
     val minY = with(density) { (10.dp - baseY).toPx() }
-    val maxY = with(density) { (maxHeight - 86.dp - baseY).toPx() }
+    val maxY = with(density) { (maxHeight - (GlassHorizonLayout.NODE_SIZE_DP + 30f).dp - baseY).toPx() }
 
-    val currentCenterX = with(density) { baseX.toPx() + liveOffsetX + 28.dp.toPx() }
-    val currentCenterY = with(density) { baseY.toPx() + liveOffsetY + 28.dp.toPx() }
+    val puckCenterDp = (GlassHorizonLayout.NODE_SIZE_DP / 2f).dp
+    val currentCenterX = with(density) { baseX.toPx() + liveOffsetX + puckCenterDp.toPx() }
+    val currentCenterY = with(density) { baseY.toPx() + liveOffsetY + puckCenterDp.toPx() }
     val workspaceW = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
     val workspaceH = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
 
@@ -486,7 +497,7 @@ internal fun ClosedBetaKid(
     ) {
         Box(
             modifier = Modifier
-                .size(46.dp)
+                .size(GlassHorizonLayout.CHILD_SIZE_DP.dp)
                 .concaveFrostedPuck(
                     palette = palette,
                     active = action.selected || dragging || detached,
