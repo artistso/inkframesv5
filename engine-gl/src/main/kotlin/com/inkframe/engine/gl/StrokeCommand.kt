@@ -2,6 +2,7 @@ package com.inkframe.engine.gl
 
 import com.inkframe.core.common.Command
 import com.inkframe.core.common.IntRect
+import com.inkframe.core.common.UndoStack
 import java.nio.ByteBuffer
 
 /**
@@ -40,4 +41,11 @@ class StrokeCommand(
 
     /** Approximate heap cost of this command's snapshots, for history budgeting. */
     val byteSize: Int get() = snapshot.before.capacity() + snapshot.after.capacity()
+}
+
+/** No-effect strokes preserve both history branches and never allocate a snapshot command. */
+internal fun UndoStack.recordStrokeIfChanged(change: PixelChange, command: () -> StrokeCommand): Boolean {
+    if (!change.hasChanges) return false
+    pushAlreadyApplied(command())
+    return true
 }

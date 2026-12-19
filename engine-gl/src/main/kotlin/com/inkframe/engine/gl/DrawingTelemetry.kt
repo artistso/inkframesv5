@@ -5,6 +5,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+enum class StrokeOutcome { NONE, IN_PROGRESS, COMMITTED, NO_CHANGE, CANCELLED, UPLOAD_FAILED }
+enum class StrokeCancellation { NAVIGATION, SYSTEM, OTHER }
+
 /**
  * Immutable snapshot of real-time drawing, touch, and OpenGL telemetry.
  *
@@ -39,10 +42,23 @@ data class DrawingReportSnapshot(
     val glVersion: String = "uninitialized",
     val lastGlError: String = "NONE",
     val lastEngineError: String = "NONE",
+    val strokesNoEffect: Int = 0,
+    val strokesUploadFailed: Int = 0,
+    val strokesCancelledForNavigation: Int = 0,
+    val strokesCancelledBySystem: Int = 0,
+    val lastStrokeOutcome: StrokeOutcome = StrokeOutcome.NONE,
+    val lastStrokeBeforeNonZeroPixels: Int = 0,
+    val lastStrokeChangedPixels: Int = 0,
+    val lastStrokeClearedPixels: Int = 0,
+    val lastStrokeReducedAlphaPixels: Int = 0,
+    val lastStrokeCancelReason: StrokeCancellation? = null,
 ) {
     fun formatForReport(): String = buildString {
-        appendLine("Strokes: committed=$strokesCommitted attempted=$strokesAttempted cancelled=$strokesCancelled")
+        appendLine("Strokes: committed=$strokesCommitted attempted=$strokesAttempted cancelled=$strokesCancelled noEffect=$strokesNoEffect uploadFailed=$strokesUploadFailed")
+        appendLine("Cancellations: navigation=$strokesCancelledForNavigation system=$strokesCancelledBySystem")
+        appendLine("Last stroke outcome: $lastStrokeOutcome${lastStrokeCancelReason?.let { " ($it)" }.orEmpty()}")
         appendLine("Last stroke: pts=$lastStrokePoints dabs=$lastStrokeDabs nonZeroPx=$lastStrokeNonZeroPixels rect=$lastStrokeDirtyRect cel=$lastStrokeSurfaceId")
+        appendLine("Pixels: before=$lastStrokeBeforeNonZeroPixels after=$lastStrokeNonZeroPixels changed=$lastStrokeChangedPixels cleared=$lastStrokeClearedPixels alphaReduced=$lastStrokeReducedAlphaPixels")
         appendLine("Last brush: $lastStrokeBrush color=$lastStrokeColorHex tool=$lastStrokeTool")
         appendLine("Undo/Redo: canUndo=$canUndo (depth=$undoDepth) canRedo=$canRedo (depth=$redoDepth)")
         appendLine("Touch: down=$touchDownCount move=$touchMoveCount up=$touchUpCount cancel=$touchCancelCount ptrDown=$touchPointerDownCount")
@@ -60,6 +76,16 @@ class DrawingTelemetry {
     private val strokesAttempted = AtomicInteger(0)
     private val strokesCommitted = AtomicInteger(0)
     private val strokesCancelled = AtomicInteger(0)
+    private val strokesNoEffect = AtomicInteger(0)
+    private val strokesUploadFailed = AtomicInteger(0)
+    private val strokesCancelledForNavigation = AtomicInteger(0)
+    private val strokesCancelledBySystem = AtomicInteger(0)
+    private val lastStrokeOutcome = AtomicReference(StrokeOutcome.NONE)
+    private val lastStrokeCancelReason = AtomicReference<StrokeCancellation?>(null)
+    private val lastStrokeBeforeNonZeroPixels = AtomicInteger(0)
+    private val lastStrokeChangedPixels = AtomicInteger(0)
+    private val lastStrokeClearedPixels = AtomicInteger(0)
+    private val lastStrokeReducedAlphaPixels = AtomicInteger(0)
     private val lastStrokePoints = AtomicInteger(0)
     private val lastStrokeDabs = AtomicInteger(0)
     private val lastStrokeDirtyRect = AtomicReference("none")
@@ -108,32 +134,63 @@ class DrawingTelemetry {
 
     fun recordStrokeBegin(surfaceId: Long, brushLabel: String, colorArgb: Int) {
         strokesAttempted.incrementAndGet()
+        lastStrokeOutcome.set(StrokeOutcome.IN_PROGRESS)
+        lastStrokeCancelReason.set(null)
+        lastStrokePoints.set(0)
+        lastStrokeDabs.set(0)
+        lastStrokeDirtyRect.set("none")
+        lastStrokeNonZeroPixels.set(0)
+        lastStrokeBeforeNonZeroPixels.set(0)
+        lastStrokeChangedPixels.set(0)
+        lastStrokeClearedPixels.set(0)
+        lastStrokeReducedAlphaPixels.set(0)
         lastStrokeSurfaceId.set(surfaceId)
         lastStrokeBrush.set(brushLabel)
         lastStrokeColorHex.set("#%08X".format(colorArgb))
     }
 
     fun recordStrokeCommit(
-        committed: Boolean,
+        outcome: StrokeOutcome,
         points: Int,
         dabs: Int,
         dirtyRect: String,
         nonZeroPixels: Int,
+        beforeNonZeroPixels: Int,
+        changedPixels: Int,
+        clearedPixels: Int,
+        reducedAlphaPixels: Int,
         canUndoNow: Boolean,
         canRedoNow: Boolean,
         undoSize: Int,
         redoSize: Int,
     ) {
-        if (committed) strokesCommitted.incrementAndGet()
+        when (outcome) {
+            StrokeOutcome.COMMITTED -> strokesCommitted.incrementAndGet()
+            StrokeOutcome.NO_CHANGE -> strokesNoEffect.incrementAndGet()
+            StrokeOutcome.UPLOAD_FAILED -> strokesUploadFailed.incrementAndGet()
+            else -> error("Invalid stroke completion outcome: $outcome")
+        }
         lastStrokePoints.set(points)
         lastStrokeDabs.set(dabs)
         lastStrokeDirtyRect.set(dirtyRect)
         lastStrokeNonZeroPixels.set(nonZeroPixels)
+        lastStrokeBeforeNonZeroPixels.set(beforeNonZeroPixels)
+        lastStrokeChangedPixels.set(changedPixels)
+        lastStrokeClearedPixels.set(clearedPixels)
+        lastStrokeReducedAlphaPixels.set(reducedAlphaPixels)
+        lastStrokeOutcome.set(outcome)
         recordUndoState(canUndoNow, canRedoNow, undoSize, redoSize)
     }
 
-    fun recordStrokeCancel(points: Int, dabs: Int) {
+    fun recordStrokeCancel(points: Int, dabs: Int, reason: StrokeCancellation) {
         strokesCancelled.incrementAndGet()
+        when (reason) {
+            StrokeCancellation.NAVIGATION -> strokesCancelledForNavigation.incrementAndGet()
+            StrokeCancellation.SYSTEM -> strokesCancelledBySystem.incrementAndGet()
+            StrokeCancellation.OTHER -> Unit
+        }
+        lastStrokeCancelReason.set(reason)
+        lastStrokeOutcome.set(StrokeOutcome.CANCELLED)
         lastStrokePoints.set(points)
         lastStrokeDabs.set(dabs)
     }
@@ -193,6 +250,16 @@ class DrawingTelemetry {
         glVersion = glVersion.get(),
         lastGlError = lastGlError.get(),
         lastEngineError = lastEngineError.get(),
+        strokesNoEffect = strokesNoEffect.get(),
+        strokesUploadFailed = strokesUploadFailed.get(),
+        strokesCancelledForNavigation = strokesCancelledForNavigation.get(),
+        strokesCancelledBySystem = strokesCancelledBySystem.get(),
+        lastStrokeOutcome = lastStrokeOutcome.get(),
+        lastStrokeBeforeNonZeroPixels = lastStrokeBeforeNonZeroPixels.get(),
+        lastStrokeChangedPixels = lastStrokeChangedPixels.get(),
+        lastStrokeClearedPixels = lastStrokeClearedPixels.get(),
+        lastStrokeReducedAlphaPixels = lastStrokeReducedAlphaPixels.get(),
+        lastStrokeCancelReason = lastStrokeCancelReason.get(),
     )
 
     companion object {

@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Brush accuracy and diagnostics
+- Respect eraser opacity during the deterministic stroke commit. Zero pen pressure is retained for light contacts, and paint preview honours selected colour alpha.
+- Skip texture writes and Undo entries when no visible pixels change. Keep the live GPU overlay separate from the actual committed dirty rectangle.
+- Report committed, no-effect, cancelled and failed-upload strokes separately, plus visible pixel changes, cleared pixels, alpha reductions and the cause of cancellation.
+
 ### Workspace controls
 - Switch between frame editing and resizing with Resize and Done. Zen hides the perimeter, and Android Back dismisses the active workspace control.
 - Open tools toward available screen space, scroll compact command rows and reserve room for timing controls above the stage.
