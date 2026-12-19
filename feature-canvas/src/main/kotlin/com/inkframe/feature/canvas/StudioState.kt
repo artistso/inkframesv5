@@ -380,6 +380,7 @@ class StudioState : ViewModel() {
             updateScene { currentScene ->
                 TimelineOps.insertFrames(currentScene, currentScene.frameCount, to - currentScene.frameCount + 1)
             }
+            if (frameActiveLayerIds.isNotEmpty()) frameActiveLayerIds = frameActiveLayerIds + activeLayerId
         }
         updateScene { TimelineOps.setHold(it, to, sourceHold) }
         updateLayer(activeLayerId) { TimelineOps.duplicateCel(it, currentFrame, to, newId) }

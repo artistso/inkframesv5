@@ -7,6 +7,7 @@ semantic versioning once it reaches a public release.
 ## [Unreleased]
 
 ### Canvas and timeline
+- Trace the first bend in short strokes, include the last lift coordinate and bound brush sample storage on long strokes.
 - Preserve manual zoom, rotation and the artwork under the centre when resizing. Continue an established two-finger pan with the remaining finger until lift.
 - Highlight the frame destination while dragging. Release over empty space to cancel. Long projects now show a window of up to 120 frames around the selected page.
 - Keep imported layer choices with their frames. Pause playback while scrubbing and skip redundant seeks within a held exposure.

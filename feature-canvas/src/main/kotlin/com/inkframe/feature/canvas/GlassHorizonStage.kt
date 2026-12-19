@@ -351,7 +351,7 @@ internal fun ClosedBetaFrameBoard(
     val slotPoints = remember(slotCount, width, height, circular) {
         List(slotCount) { idx -> betaPerimeterPoint(idx, slotCount, width, height, circular) }
     }
-    val targets = remember(slotPoints, density, visible, firstFrame, frameCount) {
+    val targets = remember(slotPoints, density, visible, firstFrame, frameCount, state.project.id) {
         with(density) {
             TimelineDrag.DropTargets(
                 slotPoints.map { (x, y) -> x.toPx() to y.toPx() },

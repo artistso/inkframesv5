@@ -512,8 +512,8 @@ FloodFill (core-common, pure)          PaintEngine (GL)                CanvasVie
 
 The Glass Horizon perimeter uses `TimelineDrag.DropTargets` to preview and commit a
 whole-frame move across all layers via `StudioState.moveFrame`. Coordinates are
-relative to the grabbed slot and are measured in pixels. The 20 dp hit radius does
-not extend to empty slots, ties or drops on the source. For projects longer than
+relative to the grabbed slot and are measured in pixels. Drops require an existing frame within 20 dp.
+Ties, the source and empty slots cancel the move. For projects longer than
 120 frames, the board displays a bounded window with absolute labels. The floating
 rail uses `TimelineDrag.ScrubTrack` for hold-weighted seeking across the entire scene.
 

@@ -178,6 +178,21 @@ class StudioStatePlaybackTest {
     }
 
     @Test
+    fun duplicateAtEndCanBeDraggedAndMirroredOnAnImportedTimeline() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        state.bindFrameActiveLayers(listOf("layer", "layer"))
+        state.moveFrame(0, 1)
+        state.duplicateCelToNextFrame()
+        state.moveFrame(2, 0)
+        state.pingPongScene()
+        state.reverseScene()
+        assertEquals(4, state.frameActiveLayerIds.size)
+        assertEquals(state.scene.frameCount, state.frameActiveLayerIds.size)
+        assertTrue(state.frameActiveLayerIds.all { it == "layer" })
+    }
+
+    @Test
     fun invalidDropDoesNotMoveTheLastFrame() {
         val state = StudioState()
         state.replaceProject(twoFrameProject())
