@@ -102,4 +102,13 @@ class OnionSkinPlannerTest {
     fun rejectsRangeAboveMax() {
         OnionSkinSettings(framesBefore = OnionSkinSettings.MAX_RANGE + 1)
     }
+
+    @Test
+    fun duplicateSurfacesUseClosestGhostAndSkipCurrentDrawing() {
+        val settings = OnionSkinSettings(framesBefore = 3, framesAfter = 3)
+        val ids = mapOf(2 to 20L, 3 to 20L, 4 to 50L, 6 to 60L, 7 to 60L, 8 to 50L)
+        val ghosts = OnionSkinPlanner.plan(5, settings, 50L) { ids[it] }
+        assertEquals(listOf(20L, 60L), ghosts.map { it.surfaceId })
+        assertEquals(listOf(-2, 1), ghosts.map { it.offset })
+    }
 }

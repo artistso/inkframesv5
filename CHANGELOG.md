@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Animation preview
+- Open Timing → Preview for frame rate, inclusive in/out range, loop or one-shot playback, and per-frame exposure controls. The scrub rail marks the selected range.
+- Use monotonic elapsed time and catch up across held exposures after delayed rendering. Pause on manual frame selection, drawing, or backgrounding.
+- Hide onion skins during preview; restore them when stopped. Skip the displayed surface and duplicate surfaces in ghosts. Adjust past and future ranges, opacity, tint and active/all-visible-layer scope.
+
 ### Brush accuracy and diagnostics
 - Respect eraser opacity during the deterministic stroke commit. Zero pen pressure is retained for light contacts, and paint preview honours selected colour alpha.
 - Skip texture writes and Undo entries when no visible pixels change. Keep the live GPU overlay separate from the actual committed dirty rectangle.

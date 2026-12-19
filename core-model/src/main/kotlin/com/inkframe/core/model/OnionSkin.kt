@@ -17,6 +17,8 @@ data class OnionSkinSettings(
     val afterTint: RgbaColor = RgbaColor(0.25f, 0.55f, 0.95f),  // blue-ish (future)
     /** How strongly the tint colour replaces the ghost's own colour, 0..1. */
     val tintStrength: Float = 0.6f,
+    /** Include ghosts on all visible layers instead of only the active layer. */
+    val allVisibleLayers: Boolean = false,
 ) {
     init {
         require(framesBefore in 0..MAX_RANGE) { "framesBefore out of range" }
@@ -53,6 +55,13 @@ object OnionSkinPlanner {
         currentFrame: Int,
         settings: OnionSkinSettings,
         surfaceAt: (frame: Int) -> Long?,
+    ): List<OnionGhost> = plan(currentFrame, settings, surfaceAt(currentFrame), surfaceAt)
+
+    fun plan(
+        currentFrame: Int,
+        settings: OnionSkinSettings,
+        currentSurfaceId: Long?,
+        surfaceAt: (frame: Int) -> Long?,
     ): List<OnionGhost> {
         if (!settings.enabled) return emptyList()
         val ghosts = ArrayList<OnionGhost>()
@@ -80,7 +89,12 @@ object OnionSkinPlanner {
         }
 
         // Stack farthest first (largest |offset|), nearest last (drawn on top).
-        return ghosts.sortedByDescending { kotlin.math.abs(it.offset) }
+        // Mirrored or repeated cels may reference the same surface. Show only the
+        // closest occurrence, and never ghost the drawing already being displayed.
+        return ghosts.filter { it.surfaceId != currentSurfaceId }
+            .sortedBy { kotlin.math.abs(it.offset) }
+            .distinctBy { it.surfaceId }
+            .sortedByDescending { kotlin.math.abs(it.offset) }
     }
 
     /**
