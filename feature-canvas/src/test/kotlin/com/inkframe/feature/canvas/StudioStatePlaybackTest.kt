@@ -104,6 +104,33 @@ class StudioStatePlaybackTest {
     }
 
     @Test
+    fun cancelledStrokeRollsBackOnlyItsNewBlankCel() {
+        val state = StudioState()
+        state.replaceProject(InkFrameDefaults.newProject())
+        assertFalse(state.hasCelAtCurrentFrame)
+
+        val prepared = state.prepareActiveCel()
+        assertTrue(prepared.wasCreated)
+        assertTrue(state.hasCelAtCurrentFrame)
+
+        prepared.rollback()
+        assertFalse(state.hasCelAtCurrentFrame)
+    }
+
+    @Test
+    fun cancelledStrokeNeverRemovesAnExistingCel() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        val prepared = state.prepareActiveCel()
+
+        assertFalse(prepared.wasCreated)
+        prepared.rollback()
+
+        assertTrue(state.hasCelAtCurrentFrame)
+        assertEquals(10L, state.activeLayer.cels[0]?.surfaceId)
+    }
+
+    @Test
     fun frameChangeRestoresTheImportedActiveLayer() {
         val state = StudioState()
         val ink = Layer(id = "ink", name = "Ink", holdPrevious = false)

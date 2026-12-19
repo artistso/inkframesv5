@@ -58,7 +58,15 @@ class CanvasView(
 ) : TextureView(context), TextureView.SurfaceTextureListener {
 
     /** What to draw with right now and where (the active cel's surface). */
-    data class StrokeConfig(val targetSurfaceId: Long, val brush: Brush, val color: RgbaColor)
+    data class StrokeConfig(
+        val targetSurfaceId: Long,
+        val brush: Brush,
+        val color: RgbaColor,
+        /** True only when this gesture reserved a new, still-blank document cel. */
+        val targetWasCreated: Boolean = false,
+        /** Removes that reserved cel if the gesture ends before pixels are committed. */
+        val rollbackTarget: () -> Unit = {},
+    )
 
     private val telemetry = DrawingTelemetry()
     private val renderer: CanvasRenderer
@@ -183,7 +191,9 @@ class CanvasView(
         renderer.post(
             CanvasRenderer.EngineEvent.Run { engine ->
                 val changed = engine.floodFill(cfg.targetSurfaceId, px, py, cfg.color)
+                if (!changed && cfg.targetWasCreated) engine.releaseSurface(cfg.targetSurfaceId)
                 post {
+                    if (!changed && cfg.targetWasCreated) cfg.rollbackTarget()
                     onFilled?.invoke(changed)
                     if (changed) onArtworkChanged?.invoke()
                 }
@@ -410,6 +420,9 @@ class CanvasView(
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
     private var activeStrokeCfg: StrokeConfig? = null
+    private var drawPointerId = -1
+    private var drawToolType = MotionEvent.TOOL_TYPE_UNKNOWN
+    private var strokeSettled = false
     private val multiFingerTap = MultiFingerTapDetector()
 
     private var navIdA = -1
@@ -487,6 +500,8 @@ class CanvasView(
                         val cfg = strokeConfig()
                         activeStrokeCfg = cfg
                         mode = Mode.DRAW
+                        drawPointerId = event.getPointerId(0)
+                        drawToolType = toolType
                         physicalEraserStroke = isPhysicalEraserTool(toolType)
                         val contactBrush = brushForStylusTool(cfg.brush, toolType)
                         renderer.post(
@@ -510,12 +525,18 @@ class CanvasView(
                     event.eventTime,
                 )
                 if (mode == Mode.DRAW) {
-                    // Abandon wet single-finger tap/stroke cleanly when a second finger arrives for nav/tap.
-                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
-                    physicalEraserStroke = false
-                    activeStrokeCfg = null
+                    when (additionalPointerAction(drawToolType)) {
+                        AdditionalPointerAction.KEEP_STYLUS_STROKE -> {
+                            // The pen keeps ownership. An extra contact is a palm, not a pan.
+                        }
+                        AdditionalPointerAction.CANCEL_TOUCH_STROKE_AND_NAVIGATE -> {
+                            cancelActiveStroke()
+                            if (event.pointerCount >= 2) beginNavigation(event)
+                        }
+                    }
+                } else if (event.pointerCount >= 2) {
+                    beginNavigation(event)
                 }
-                if (event.pointerCount >= 2) beginNavigation(event)
                 requestRender()
             }
 
@@ -525,13 +546,18 @@ class CanvasView(
                 }
                 when (mode) {
                     Mode.DRAW -> {
-                        val vx = event.getX(0); val vy = event.getY(0)
-                        val cPos = toCanvas(vx, vy)
-                        telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
-                        for (h in 0 until event.historySize) {
-                            renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0, h)))
+                        val pointerIndex = event.findPointerIndex(drawPointerId)
+                        if (pointerIndex < 0) {
+                            cancelActiveStroke()
+                        } else {
+                            val vx = event.getX(pointerIndex); val vy = event.getY(pointerIndex)
+                            val cPos = toCanvas(vx, vy)
+                            telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
+                            for (h in 0 until event.historySize) {
+                                renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex, h)))
+                            }
+                            renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex)))
                         }
-                        renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0)))
                         requestRender()
                     }
                     Mode.NAVIGATE -> {
@@ -543,7 +569,9 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (event.pointerCount - 1 >= 2) {
+                if (mode == Mode.DRAW && event.getPointerId(event.actionIndex) == drawPointerId) {
+                    commitActiveStroke()
+                } else if (event.pointerCount - 1 >= 2) {
                     val upIdx = event.actionIndex
                     val remaining = (0 until event.pointerCount).filter { it != upIdx }
                     navIdA = event.getPointerId(remaining[0])
@@ -559,21 +587,17 @@ class CanvasView(
             MotionEvent.ACTION_UP -> {
                 telemetry.recordTouchUp()
                 if (mode == Mode.DRAW) {
-                    renderer.post(
-                        CanvasRenderer.EngineEvent.End { committed ->
-                            if (committed) post { onArtworkChanged?.invoke() }
-                        },
-                    )
-                } else {
+                    commitActiveStroke()
+                } else if (!strokeSettled) {
                     when (multiFingerTap.onAllPointersUp(event.eventTime)) {
                         MultiFingerTapDetector.TapAction.UNDO -> undo()
                         MultiFingerTapDetector.TapAction.REDO -> redo()
                         MultiFingerTapDetector.TapAction.NONE -> Unit
                     }
                 }
+                strokeSettled = false
                 multiFingerTap.reset()
-                physicalEraserStroke = false
-                activeStrokeCfg = null
+                clearDrawTracking()
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1
                 requestRender()
@@ -582,11 +606,10 @@ class CanvasView(
             MotionEvent.ACTION_CANCEL -> {
                 telemetry.recordTouchCancel()
                 if (mode == Mode.DRAW) {
-                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
+                    cancelActiveStroke()
                 }
                 multiFingerTap.reset()
-                physicalEraserStroke = false
-                activeStrokeCfg = null
+                clearDrawTracking()
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1
                 requestRender()
@@ -595,6 +618,50 @@ class CanvasView(
             else -> return false
         }
         return true
+    }
+
+    private fun clearDrawTracking() {
+        physicalEraserStroke = false
+        activeStrokeCfg = null
+        drawPointerId = -1
+        drawToolType = MotionEvent.TOOL_TYPE_UNKNOWN
+    }
+
+    private fun cancelActiveStroke() {
+        val cfg = activeStrokeCfg
+        renderer.post(
+            CanvasRenderer.EngineEvent.Run { engine ->
+                engine.cancelStroke(releaseTargetSurface = cfg?.targetWasCreated == true)
+            },
+        )
+        if (cfg?.targetWasCreated == true) cfg.rollbackTarget()
+        clearDrawTracking()
+        mode = Mode.IDLE
+    }
+
+    private fun commitActiveStroke() {
+        val cfg = activeStrokeCfg
+        renderer.post(
+            CanvasRenderer.EngineEvent.End { committed ->
+                if (!committed && cfg?.targetWasCreated == true) {
+                    renderer.post(
+                        CanvasRenderer.EngineEvent.Run { engine ->
+                            engine.releaseSurface(cfg.targetSurfaceId)
+                        },
+                    )
+                }
+                post {
+                    if (committed) {
+                        onArtworkChanged?.invoke()
+                    } else if (cfg?.targetWasCreated == true) {
+                        cfg.rollbackTarget()
+                    }
+                }
+            },
+        )
+        strokeSettled = true
+        mode = Mode.IDLE
+        clearDrawTracking()
     }
 
     private fun beginNavigation(event: MotionEvent) {

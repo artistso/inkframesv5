@@ -93,6 +93,7 @@ class PaintEngine(
     // ---- Stroke lifecycle ---------------------------------------------------
 
     fun beginStroke(surfaceId: Long, brush: Brush, color: RgbaColor, first: InputSample) {
+        if (activeStroke != null) cancelStroke()
         val cel = getOrCreateSurface(surfaceId)
         activeStroke = StrokeProcessor(brush)
         strokeCel = cel
@@ -187,11 +188,15 @@ class PaintEngine(
         return didCommit
     }
 
-    /** Discards an in-progress wet stroke without committing pixels (e.g. when a 2nd finger lands for pinch-zoom or 2-finger undo). */
-    fun cancelStroke() {
+    /**
+     * Discards an in-progress wet stroke without committing pixels.
+     * When [releaseTargetSurface] is true, a newly reserved blank surface is released too.
+     */
+    fun cancelStroke(releaseTargetSurface: Boolean = false) {
         if (activeStroke != null) {
             telemetry.recordStrokeCancel(strokePointCount, strokeDabs.size)
         }
+        val cancelledSurfaceId = strokeCelId
         activeStroke = null
         strokeCel = null
         strokeCelId = -1L
@@ -200,6 +205,7 @@ class PaintEngine(
         strokeDabs.clear()
         dirty.reset()
         strokeScratch?.clear(0f, 0f, 0f, 0f)
+        if (releaseTargetSurface && cancelledSurfaceId >= 0L) releaseSurface(cancelledSurfaceId)
     }
 
     /**
