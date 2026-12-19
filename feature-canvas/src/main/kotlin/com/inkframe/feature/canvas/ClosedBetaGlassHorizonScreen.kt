@@ -2,7 +2,11 @@ package com.inkframe.feature.canvas
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.zIndex
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -69,6 +73,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var openNode by rememberSaveable { mutableStateOf<BetaNode?>(null) }
     var showAllRings by rememberSaveable { mutableStateOf(true) }
     var timelineOpen by rememberSaveable { mutableStateOf(false) }
+    var resizing by rememberSaveable { mutableStateOf(false) }
     var timingOpen by rememberSaveable { mutableStateOf(false) }
     var theme by rememberSaveable {
         mutableStateOf(BetaTheme.entries.firstOrNull { it.name == storedTheme } ?: BetaTheme.PLUM)
@@ -381,10 +386,21 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 
+    BackHandler(enabled = state.zenMode || resizing || openNode != null || timingOpen || timelineOpen) {
+        when {
+            state.zenMode -> state.zenMode = false
+            openNode != null -> openNode = null
+            resizing -> resizing = false
+            timingOpen -> timingOpen = false
+            else -> timelineOpen = false
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.violet),
+            .background(palette.violet)
+            .safeDrawingPadding(),
     ) {
         GlassHorizonAtmosphere(
             isBlue = theme == BetaTheme.BLUE,
@@ -395,23 +411,52 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val density = androidx.compose.ui.platform.LocalDensity.current
         var stageWidthDeltaDp by rememberSaveable { mutableStateOf(0f) }
         var stageHeightDeltaDp by rememberSaveable { mutableStateOf(0f) }
-        var nodeOffsets by remember {
-            mutableStateOf(
-                BetaNode.entries.associateWith { n ->
-                    androidx.compose.ui.geometry.Offset(
-                        themePreferences.getFloat("node_${n.name}_dx", 0f),
-                        themePreferences.getFloat("node_${n.name}_dy", 0f),
-                    )
-                },
-            )
+        val compact = maxHeight < 520.dp
+        val header = if (compact) 46.dp else 96.dp
+        val barW = (maxWidth * 0.54f).coerceIn(360.dp, 640.dp)
+            .coerceAtMost((maxWidth - 24.dp).coerceAtLeast(1.dp))
+        val railY = header + if (timingOpen) 40.dp else 0.dp
+        val homes = remember(maxWidth, maxHeight) {
+            val left = listOf(BetaNode.TOOLS, BetaNode.LINE, BetaNode.FRAMES, BetaNode.LAYERS, BetaNode.STUDIO)
+            val right = listOf(BetaNode.COLOR, BetaNode.SELECT, BetaNode.FX, BetaNode.GALLERY, BetaNode.REPORT, BetaNode.THEMES)
+            BetaNode.entries.associateWith { node ->
+                val column = if (node in left) left else right
+                val center = WorkspaceLayout.home(
+                    maxWidth.value, maxHeight.value, node in right, column.indexOf(node), column.size,
+                )
+                Offset(center.x - 28f, center.y - 28f)
+            }
         }
-        var timelineOffset by remember {
-            mutableStateOf(
-                androidx.compose.ui.geometry.Offset(
-                    themePreferences.getFloat("floating_timeline_dx", 0f),
-                    themePreferences.getFloat("floating_timeline_dy", 0f),
-                ),
-            )
+
+        // New saves use fractions of usable travel. Honour pixel offsets from older projects.
+        val nodeX = WorkspaceLayout.Travel(10f, maxWidth.value - 66f)
+        val nodeY = WorkspaceLayout.Travel(10f, maxHeight.value - 86f)
+        val railX = WorkspaceLayout.Travel(12f, (maxWidth - barW).value - 12f)
+        val railTravelY = WorkspaceLayout.Travel(12f, maxHeight.value - 64f)
+        val railHome = Offset((maxWidth - barW).value / 2, railY.value)
+        val px = density.density
+        fun restore(key: String, home: Offset, x: WorkspaceLayout.Travel, y: WorkspaceLayout.Travel): Offset {
+            val u = themePreferences.getFloat("${key}_u", Float.NaN)
+            val v = themePreferences.getFloat("${key}_v", Float.NaN)
+            return if (u.isFinite() && v.isFinite()) {
+                (Offset(x.restore(u), y.restore(v)) - home) * px
+            } else {
+                Offset(themePreferences.getFloat("${key}_dx", 0f), themePreferences.getFloat("${key}_dy", 0f))
+            }
+        }
+        fun save(key: String, home: Offset, delta: Offset, x: WorkspaceLayout.Travel, y: WorkspaceLayout.Travel) {
+            val point = home + delta / px
+            themePreferences.edit()
+                .putFloat("${key}_u", x.fraction(point.x))
+                .putFloat("${key}_v", y.fraction(point.y))
+                .remove("${key}_dx").remove("${key}_dy")
+                .apply()
+        }
+        var nodeOffsets by remember(maxWidth, maxHeight, px) {
+            mutableStateOf(homes.mapValues { (node, home) -> restore("node_${node.name}", home, nodeX, nodeY) })
+        }
+        var timelineOffset by remember(maxWidth, maxHeight, railHome, px) {
+            mutableStateOf(restore("floating_timeline", railHome, railX, railTravelY))
         }
         var detachedActionOffsets by remember {
             mutableStateOf(
@@ -427,19 +472,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 },
             )
         }
-        fun saveNodeOffset(node: BetaNode, offset: androidx.compose.ui.geometry.Offset) {
+        fun saveNodeOffset(node: BetaNode, offset: Offset) {
             nodeOffsets = nodeOffsets + (node to offset)
-            themePreferences.edit()
-                .putFloat("node_${node.name}_dx", offset.x)
-                .putFloat("node_${node.name}_dy", offset.y)
-                .apply()
+            save("node_${node.name}", homes.getValue(node), offset, nodeX, nodeY)
         }
-        fun saveTimelineOffset(offset: androidx.compose.ui.geometry.Offset) {
+        fun saveTimelineOffset(offset: Offset) {
             timelineOffset = offset
-            themePreferences.edit()
-                .putFloat("floating_timeline_dx", offset.x)
-                .putFloat("floating_timeline_dy", offset.y)
-                .apply()
+            save("floating_timeline", railHome, offset, railX, railTravelY)
         }
         fun detachAction(key: String, offset: androidx.compose.ui.geometry.Offset) {
             val next = detachedActionOffsets + (key to offset)
@@ -462,12 +501,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         fun resetNodeLayout() {
             val editor = themePreferences.edit()
             BetaNode.entries.forEach { n ->
+                editor.remove("node_${n.name}_u").remove("node_${n.name}_v")
                 editor.remove("node_${n.name}_dx").remove("node_${n.name}_dy")
             }
             detachedActionOffsets.keys.forEach { key ->
                 editor.remove("detach_${key}_dx").remove("detach_${key}_dy")
             }
             editor.remove("detached_action_keys")
+                .remove("floating_timeline_u").remove("floating_timeline_v")
                 .remove("floating_timeline_dx")
                 .remove("floating_timeline_dy")
                 .apply()
@@ -484,28 +525,35 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val canvasHeightLimit = maxHeight * if (state.zenMode) 0.86f else 0.64f
         val baseCanvasWidth = minOf(canvasWidthLimit, canvasHeightLimit * documentAspect)
         val baseCanvasHeight = baseCanvasWidth / documentAspect
-        val bounds = remember(maxWidth, maxHeight) {
-            StageBounds(maxWidth.value * 0.90f, maxHeight.value * 0.84f)
+        val stageStart = if (state.zenMode) 12.dp else {
+            railY + (if (timelineOpen) 52.dp else 0.dp) + 24.dp
+        }
+        val stageEnd = maxHeight - if (state.zenMode) 12.dp else 34.dp
+        val bounds = remember(maxWidth, stageEnd, stageStart) {
+            StageBounds(maxWidth.value * 0.90f, (stageEnd - stageStart).value - 28f)
         }
         val canvasWidth = bounds.width(baseCanvasWidth.value + stageWidthDeltaDp).dp
         val canvasHeight = bounds.height(baseCanvasHeight.value + stageHeightDeltaDp).dp
         val frameWidth = canvasWidth + 28.dp
         val frameHeight = canvasHeight + 28.dp
-        val stageTop = if (state.zenMode) {
-            maxOf((maxHeight - frameHeight) / 2, 16.dp)
-        } else {
-            maxOf((maxHeight - frameHeight) / 2 + 16.dp, 114.dp)
-        }
+        val stageTop = stageStart + ((stageEnd - stageStart - frameHeight) / 2).coerceAtLeast(0.dp)
         val frameLeft = (maxWidth - frameWidth) / 2
         val frameTop = stageTop
 
         if (!state.zenMode) {
-            ClosedBetaTitle(
+            if (!compact) ClosedBetaTitle(
                 palette = palette,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
+            if (!compact) ClosedBetaPill(
+                text = "ZEN", palette = palette, rippleController = rippleController,
+                modifier = Modifier.align(Alignment.TopStart).offset(16.dp, 12.dp).zIndex(3f),
+                onClick = { openNode = null; state.zenMode = true },
+            )
             ClosedBetaTopCluster(
+                resizing = resizing,
+                onToggleResize = { openNode = null; resizing = !resizing },
                 palette = palette,
                 state = state,
                 rippleController = rippleController,
@@ -519,7 +567,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 },
                 onResetRotation = { canvasView?.snapRotationZero() },
                 onTogglePlayback = ::togglePlayback,
-                onToggleAllRings = { showAllRings = !showAllRings },
+                onToggleAllRings = { resizing = false; showAllRings = !showAllRings },
                 onToggleTimeline = { timelineOpen = !timelineOpen },
                 onToggleTiming = { timingOpen = !timingOpen },
                 onOpenReport = {
@@ -539,7 +587,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     state.pingPongScene()
                     canvasView?.requestRender()
                 },
-                modifier = Modifier.align(Alignment.TopCenter).offset(y = 58.dp),
+                modifier = Modifier.align(Alignment.TopCenter).offset(y = header - 38.dp),
             )
         } else {
             ClosedBetaPill(
@@ -547,12 +595,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 palette = palette,
                 rippleController = rippleController,
                 selected = true,
-                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-16).dp, y = 16.dp),
+                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-16).dp, y = 16.dp).zIndex(7f),
                 onClick = { state.zenMode = false },
             )
         }
 
         ClosedBetaStage(
+            resizing = resizing,
             state = state,
             palette = palette,
             rippleController = rippleController,
@@ -588,12 +637,6 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             modifier = Modifier.align(Alignment.TopStart).offset(x = frameLeft, y = frameTop),
         )
 
-        // Left & right upper/mid concave puck arcs — NOTHING pinned along the bottom edge!
-        val leftX = 20.dp
-        val rightX = maxWidth - 78.dp
-        val leftStep = ((maxHeight * 0.62f - 84.dp) / 4f).coerceIn(72.dp, 102.dp)
-        val rightStep = ((maxHeight * 0.68f - 84.dp) / 5f).coerceIn(66.dp, 92.dp)
-
         if (!state.zenMode) {
             ClosedBetaNode(
                 node = BetaNode.TOOLS,
@@ -615,9 +658,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         state.brush = brush
                     }
                 },
-                fan = Fan.RIGHT,
-                baseX = leftX,
-                baseY = 84.dp,
+                baseX = homes.getValue(BetaNode.TOOLS).x.dp,
+                baseY = homes.getValue(BetaNode.TOOLS).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.TOOLS] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -660,9 +702,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "undo", label = "UNDO", glyph = "↶", selected = state.canUndo) { canvasView?.undo() },
                     BetaAction(id = "redo", label = "REDO", glyph = "↷", selected = state.canRedo) { canvasView?.redo() },
                 ),
-                fan = Fan.RIGHT_DOWN,
-                baseX = leftX,
-                baseY = 84.dp + leftStep,
+                baseX = homes.getValue(BetaNode.LINE).x.dp,
+                baseY = homes.getValue(BetaNode.LINE).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.LINE] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -687,9 +728,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "del", label = "DEL", glyph = "×") { state.removeFrame(); canvasView?.requestRender() },
                     BetaAction(id = "loop", label = "LOOP", glyph = "∞", selected = state.scene.loop) { state.toggleLoop() },
                 ),
-                fan = Fan.RIGHT,
-                baseX = leftX,
-                baseY = 84.dp + leftStep * 2f,
+                baseX = homes.getValue(BetaNode.FRAMES).x.dp,
+                baseY = homes.getValue(BetaNode.FRAMES).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.FRAMES] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -725,9 +765,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     },
                     BetaAction(id = "del", label = "DELETE", glyph = "×") { state.deleteLayer(state.activeLayerId); canvasView?.requestRender() },
                 ),
-                fan = Fan.RIGHT,
-                baseX = leftX,
-                baseY = 84.dp + leftStep * 3f,
+                baseX = homes.getValue(BetaNode.LAYERS).x.dp,
+                baseY = homes.getValue(BetaNode.LAYERS).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.LAYERS] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -751,9 +790,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     },
                     BetaAction(id = "reset_ui", label = "RESET UI", glyph = "RS") { resetNodeLayout() },
                 ),
-                fan = Fan.RIGHT,
-                baseX = leftX,
-                baseY = 84.dp + leftStep * 4f,
+                baseX = homes.getValue(BetaNode.STUDIO).x.dp,
+                baseY = homes.getValue(BetaNode.STUDIO).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.STUDIO] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -781,9 +819,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         canvasView?.requestRender()
                     }
                 },
-                fan = Fan.LEFT_DOWN,
-                baseX = rightX,
-                baseY = 84.dp,
+                baseX = homes.getValue(BetaNode.COLOR).x.dp,
+                baseY = homes.getValue(BetaNode.COLOR).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.COLOR] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -811,9 +848,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "rot_r", label = "ROT +15°", glyph = "↻") { canvasView?.rotateByDegrees(15f) },
                     BetaAction(id = "rot_0", label = "ROT 0°", glyph = "0°") { canvasView?.snapRotationZero() },
                 ),
-                fan = Fan.LEFT,
-                baseX = rightX,
-                baseY = 84.dp + rightStep,
+                baseX = homes.getValue(BetaNode.SELECT).x.dp,
+                baseY = homes.getValue(BetaNode.SELECT).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.SELECT] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -844,9 +880,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         showReport = true
                     },
                 ),
-                fan = Fan.LEFT,
-                baseX = rightX,
-                baseY = 84.dp + rightStep * 2f,
+                baseX = homes.getValue(BetaNode.FX).x.dp,
+                baseY = homes.getValue(BetaNode.FX).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.FX] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -875,9 +910,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "mp4", label = "VIDEO", glyph = "MP") { launchExport(ExportManager.ExportFormat.MP4) },
                     BetaAction(id = "png", label = "PNG", glyph = "PN") { launchExport(ExportManager.ExportFormat.PNG_SEQUENCE) },
                 ),
-                fan = Fan.LEFT,
-                baseX = rightX,
-                baseY = 84.dp + rightStep * 3f,
+                baseX = homes.getValue(BetaNode.GALLERY).x.dp,
+                baseY = homes.getValue(BetaNode.GALLERY).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.GALLERY] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -903,9 +937,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         saveLauncher.launch(MediaTypes.suggestedFileName(state.project.name, MediaTypes.DocumentKind.PROJECT))
                     },
                 ),
-                fan = Fan.LEFT,
-                baseX = rightX,
-                baseY = 84.dp + rightStep * 4f,
+                baseX = homes.getValue(BetaNode.REPORT).x.dp,
+                baseY = homes.getValue(BetaNode.REPORT).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.REPORT] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -928,9 +961,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         selectTheme(BetaTheme.BLUE)
                     },
                 ),
-                fan = Fan.LEFT_UP,
-                baseX = rightX,
-                baseY = 84.dp + rightStep * 5f,
+                baseX = homes.getValue(BetaNode.THEMES).x.dp,
+                baseY = homes.getValue(BetaNode.THEMES).y.dp,
                 maxWidth = maxWidth,
                 maxHeight = maxHeight,
                 dragOffsetPx = nodeOffsets[BetaNode.THEMES] ?: androidx.compose.ui.geometry.Offset.Zero,
@@ -941,13 +973,12 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             )
 
             if (timelineOpen) {
-                val barW = (maxWidth * 0.54f).coerceIn(320.dp, 640.dp)
                 FloatingGlassTimeline(
                     state = state,
                     palette = palette,
                     rippleController = rippleController,
                     baseX = (maxWidth - barW) / 2,
-                    baseY = 104.dp,
+                    baseY = railY,
                     barWidth = barW,
                     maxWidth = maxWidth,
                     maxHeight = maxHeight,
@@ -962,7 +993,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 )
             }
 
-            if (openNode != null || timingOpen || timelineOpen) {
+            if (!compact && (openNode != null || timingOpen || timelineOpen)) {
                 CollapseAllOrb(
                     palette = palette,
                     rippleController = rippleController,

@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Workspace controls
+- Switch between frame editing and resizing with Resize and Done. Zen hides the perimeter, and Android Back dismisses the active workspace control.
+- Open tools toward available screen space, scroll compact command rows and reserve room for timing controls above the stage.
+- Restore moved primary controls and the timeline relative to the current window. Reset UI clears both older pixel positions and the new relative positions.
+
 ### Canvas and timeline
 - Trace the first bend in short strokes, include the last lift coordinate and bound brush sample storage on long strokes.
 - Preserve manual zoom, rotation and the artwork under the centre when resizing. Continue an established two-finger pan with the remaining finger until lift.
