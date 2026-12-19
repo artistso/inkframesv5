@@ -70,6 +70,7 @@ internal object CpuStrokeRasterizer {
         }
 
         val paintAlphaScale = (opacity * color.a).coerceIn(0f, 1f)
+        val eraseAlphaScale = opacity.coerceIn(0f, 1f)
         for (localY in 0 until height) {
             val bufferRow = height - 1 - localY
             for (localX in 0 until width) {
@@ -83,15 +84,18 @@ internal object CpuStrokeRasterizer {
                 val mask = cover.coerceIn(0f, 1f)
 
                 if (erase) {
-                    val outA = dstA * (1f - mask)
-                    bytes[offset + 3] = channel(outA)
-                    if (outA <= 0.0001f) {
+                    if (dstA <= 0f || eraseAlphaScale <= 0f) continue
+                    val outA = dstA * (1f - mask * eraseAlphaScale)
+                    val alpha = channel(outA)
+                    bytes[offset + 3] = alpha
+                    if (alpha == 0.toByte()) {
                         bytes[offset] = 0
                         bytes[offset + 1] = 0
                         bytes[offset + 2] = 0
                     }
                 } else {
                     val srcA = (mask * paintAlphaScale).coerceIn(0f, 1f)
+                    if (srcA <= 0f) continue
                     val outA = srcA + dstA * (1f - srcA)
                     if (outA <= 0f) continue
                     val outR = (color.r * srcA + dstR * dstA * (1f - srcA)) / outA

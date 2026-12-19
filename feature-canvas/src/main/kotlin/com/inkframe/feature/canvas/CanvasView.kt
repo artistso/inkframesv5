@@ -25,6 +25,7 @@ import com.inkframe.engine.gl.DrawingTelemetry
 import com.inkframe.engine.gl.InputSample
 import com.inkframe.engine.gl.PaintEngine
 import com.inkframe.engine.gl.SurfaceBackupStore
+import com.inkframe.engine.gl.StrokeCancellation
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -456,7 +457,11 @@ class CanvasView(
                 tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx)
                 orient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
             }
-            val pressure = if (p <= 0f) 0.5f else p
+            // Zero is a valid light contact pressure for a pen. Only non-pen devices
+            // with no pressure information need the conventional half-pressure fallback.
+            val tool = event.getToolType(idx)
+            val isPen = tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
+            val pressure = if (!isPen && p <= 0f) 0.5f else p
             val time = if (hist < 0) event.eventTime else event.getHistoricalEventTime(hist)
             return InputSample(toCanvas(x, y), pressure, time, tilt, orient)
         }
@@ -527,7 +532,7 @@ class CanvasView(
                 )
                 if (mode == Mode.DRAW) {
                     // Abandon wet single-finger tap/stroke cleanly when a second finger arrives for nav/tap.
-                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
+                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke(StrokeCancellation.NAVIGATION) })
                     physicalEraserStroke = false
                     activeStrokeCfg = null
                 }
@@ -610,7 +615,7 @@ class CanvasView(
             MotionEvent.ACTION_CANCEL -> {
                 telemetry.recordTouchCancel()
                 if (mode == Mode.DRAW) {
-                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
+                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke(StrokeCancellation.SYSTEM) })
                 }
                 multiFingerTap.reset()
                 lastDrawSample = null

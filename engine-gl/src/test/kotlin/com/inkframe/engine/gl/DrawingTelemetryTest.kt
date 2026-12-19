@@ -17,11 +17,15 @@ class DrawingTelemetryTest {
         telemetry.recordTouchUp()
         telemetry.recordStrokeBegin(1L, "Ink Pen 14px", 0xFF000000.toInt())
         telemetry.recordStrokeCommit(
-            committed = true,
+            outcome = StrokeOutcome.COMMITTED,
             points = 12,
             dabs = 28,
             dirtyRect = "500,370 64x48",
             nonZeroPixels = 412,
+            beforeNonZeroPixels = 0,
+            changedPixels = 412,
+            clearedPixels = 0,
+            reducedAlphaPixels = 0,
             canUndoNow = true,
             canRedoNow = false,
             undoSize = 1,
@@ -46,6 +50,43 @@ class DrawingTelemetryTest {
         assertTrue(formatted.contains("pts=12"))
         assertTrue(formatted.contains("nonZeroPx=412"))
         assertTrue(formatted.contains("canUndo=true (depth=1)"))
+        assertTrue(formatted.contains("changed=412"))
+        assertEquals(StrokeOutcome.COMMITTED, snap.lastStrokeOutcome)
+    }
+
+    @Test
+    fun outcomesSeparateNoEffectCancelledUploadFailedAndErase() {
+        val telemetry = DrawingTelemetry()
+        fun begin() = telemetry.recordStrokeBegin(15L, "Eraser 40px", 0xffc39a18.toInt())
+        fun end(outcome: StrokeOutcome, before: Int, after: Int, changed: Int) {
+            telemetry.recordStrokeCommit(outcome, 102, 340, "386,116 173x39",
+                after, before, changed, before - after, before - after,
+                true, false, 76, 0)
+        }
+        begin()
+        end(StrokeOutcome.COMMITTED, 10, 0, 10)
+        assertEquals(10, telemetry.snapshot().lastStrokeClearedPixels)
+        assertEquals(0, telemetry.snapshot().lastStrokeNonZeroPixels)
+        begin()
+        end(StrokeOutcome.NO_CHANGE, 0, 0, 0)
+        begin()
+        end(StrokeOutcome.UPLOAD_FAILED, 0, 0, 0)
+        begin()
+        telemetry.recordStrokeCancel(3, 1, StrokeCancellation.NAVIGATION)
+        begin()
+        telemetry.recordStrokeCancel(2, 1, StrokeCancellation.SYSTEM)
+        val report = telemetry.snapshot()
+        assertEquals(5, report.strokesAttempted)
+        assertEquals(1, report.strokesCommitted)
+        assertEquals(1, report.strokesNoEffect)
+        assertEquals(1, report.strokesUploadFailed)
+        assertEquals(2, report.strokesCancelled)
+        assertEquals(1, report.strokesCancelledForNavigation)
+        assertEquals(1, report.strokesCancelledBySystem)
+        assertEquals(StrokeOutcome.CANCELLED, report.lastStrokeOutcome)
+        assertEquals(StrokeCancellation.SYSTEM, report.lastStrokeCancelReason)
+        assertEquals(0, report.lastStrokeClearedPixels)
+        assertEquals("none", report.lastStrokeDirtyRect)
     }
 
     @Test

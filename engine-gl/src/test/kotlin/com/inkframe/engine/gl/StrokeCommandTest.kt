@@ -104,4 +104,34 @@ class StrokeCommandTest {
         stack.undo(); assertEquals(0, cel.pixels[0].toInt())
         assertFalse(stack.undo())
     }
+
+    @Test
+    fun noEffectStrokePreservesRedoAndARealEraseCanBeUndone() {
+        val cel = FakeCel(4)
+        val stack = UndoStack()
+        val rect = IntRect(0, 0, 1, 1)
+        val blank = buf(0, 0, 0, 0)
+        val ink = buf(20, 30, 40, 255)
+        fun record(before: ByteBuffer, after: ByteBuffer): Boolean {
+            val change = PixelChange.between(before, after)
+            return stack.recordStrokeIfChanged(change) {
+                StrokeCommand(StrokeSnapshot(1L, rect, before, after),
+                    restore = { _, _, p -> cel.restore(p) })
+            }
+        }
+        cel.restore(ink)
+        assertTrue(record(blank, ink))
+        assertTrue(stack.undo())
+        assertFalse(stack.recordStrokeIfChanged(PixelChange.between(blank, blank)) {
+            error("No-effect stroke must not create a command")
+        })
+        assertEquals(0, stack.undoCount)
+        assertEquals(1, stack.redoCount)
+        assertTrue(stack.redo())
+        cel.restore(blank)
+        assertTrue(record(ink, blank))
+        assertArrayEquals(byteArrayOf(0, 0, 0, 0), cel.pixels)
+        assertTrue(stack.undo())
+        assertArrayEquals(byteArrayOf(20, 30, 40, -1), cel.pixels)
+    }
 }

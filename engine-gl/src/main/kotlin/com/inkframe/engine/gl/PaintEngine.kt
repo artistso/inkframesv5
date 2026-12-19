@@ -118,8 +118,9 @@ class PaintEngine(
     fun endStroke(): Boolean {
         val proc = activeStroke ?: return false
         var didCommit = false
+        var uploadFailed = false
         var dirtyLabel = "none"
-        var nonZeroPx = 0
+        var pixels = PixelChange()
         val cel = strokeCel
         val brush = strokeBrush
         val celId = strokeCelId
@@ -135,15 +136,8 @@ class PaintEngine(
                 val glRect = topToGlRect(topRect)
                 val before = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
 
-                // Keep the GPU preview path, then replace the committed dirty rectangle with
-                // deterministic CPU-rasterized pixels. This prevents device-specific FBO/blend
-                // failures from accepting input without leaving artwork.
-                brushRenderer.compositeScratchToCel(
-                    target = cel,
-                    scratch = scratch(),
-                    opacity = strokeOpacity,
-                    erase = brush.kind == BrushKind.ERASER,
-                )
+                // The GPU overlay is only a live preview. Commit a single deterministic
+                // rectangle so there are no writes outside the saved undo region.
                 val committed = CpuStrokeRasterizer.commit(
                     baseBottomUpRgba = before,
                     topRect = topRect,
@@ -153,26 +147,44 @@ class PaintEngine(
                     erase = brush.kind == BrushKind.ERASER,
                     dabs = strokeDabs,
                 )
-                cel.writePixels(glRect.x, glRect.y, glRect.w, glRect.h, committed)
-
-                val after = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
-                nonZeroPx = DrawingTelemetry.countNonZeroAlphaPixels(after)
-                val snapshot = StrokeSnapshot(celId, glRect, before, after)
-                // The stroke is already on the cel, so register without re-applying.
-                undoStack.pushAlreadyApplied(
-                    StrokeCommand(snapshot, restore = ::restorePixels),
-                )
-                onHistoryChanged?.invoke()
-                didCommit = true
+                val expected = PixelChange.between(before, committed)
+                pixels = expected
+                if (expected.hasChanges) {
+                    cel.writePixels(glRect.x, glRect.y, glRect.w, glRect.h, committed)
+                    // The report and history describe actual texture bytes, not just CPU output.
+                    val after = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
+                    pixels = PixelChange.between(before, after)
+                    didCommit = undoStack.recordStrokeIfChanged(pixels) {
+                        StrokeCommand(
+                            StrokeSnapshot(celId, glRect, before, after),
+                            restore = ::restorePixels,
+                            label = if (brush.kind == BrushKind.ERASER) "Erase" else "Brush stroke",
+                        )
+                    }
+                    if (didCommit) {
+                        onHistoryChanged?.invoke()
+                    } else {
+                        uploadFailed = true
+                        telemetry.recordEngineError(IllegalStateException("Stroke upload changed no visible pixels"))
+                    }
+                }
             }
         }
         val dabs = strokeDabs.size
         telemetry.recordStrokeCommit(
-            committed = didCommit,
+            outcome = when {
+                didCommit -> StrokeOutcome.COMMITTED
+                uploadFailed -> StrokeOutcome.UPLOAD_FAILED
+                else -> StrokeOutcome.NO_CHANGE
+            },
             points = points,
             dabs = dabs,
             dirtyRect = dirtyLabel,
-            nonZeroPixels = nonZeroPx,
+            nonZeroPixels = pixels.afterNonZeroPixels,
+            beforeNonZeroPixels = pixels.beforeNonZeroPixels,
+            changedPixels = pixels.changedPixels,
+            clearedPixels = pixels.clearedPixels,
+            reducedAlphaPixels = pixels.reducedAlphaPixels,
             canUndoNow = undoStack.canUndo,
             canRedoNow = undoStack.canRedo,
             undoSize = undoStack.undoCount,
@@ -188,9 +200,9 @@ class PaintEngine(
     }
 
     /** Discards an in-progress wet stroke without committing pixels (e.g. when a 2nd finger lands for pinch-zoom or 2-finger undo). */
-    fun cancelStroke() {
+    fun cancelStroke(reason: StrokeCancellation = StrokeCancellation.OTHER) {
         if (activeStroke != null) {
-            telemetry.recordStrokeCancel(strokePointCount, strokeDabs.size)
+            telemetry.recordStrokeCancel(strokePointCount, strokeDabs.size, reason)
         }
         activeStroke = null
         strokeCel = null
@@ -368,7 +380,8 @@ class PaintEngine(
             brushRenderer.blit(pv, cel)                       // preview := cel
             brushRenderer.compositeScratchToCel(              // preview += wet stroke
                 target = pv, scratch = scratch(),
-                opacity = strokeOpacity, erase = brush.kind == BrushKind.ERASER,
+                opacity = if (brush.kind == BrushKind.ERASER) strokeOpacity else strokeOpacity * strokeColor.a,
+                erase = brush.kind == BrushKind.ERASER,
             )
             previewSurface = pv
         }
