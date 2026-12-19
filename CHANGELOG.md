@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### History Studio
+- Keep up to 48 reversible document edits per open project: frame operations, exposure and playback timing, layer edits, cel creation/clear/duplicate/paste, and canvas shape. Restore original cel handles, layer selection and frame timing without rolling back current pixel values.
+- Keep document undo/redo distinct from brush/pixel undo/redo. Group compound operations and opacity slider gestures into one edit; real pixel changes and new document edits discard stale document redo. Project replacement clears history.
+- Open History from the top controls, Report ring, Layers → Stack or Timing → Preview. Show next undo/redo labels and recent edits; retain confirmation safeguards.
+
 ### Layer Studio and artwork safety
 - Add a frosted layer stack under Layers → Stack, with direct selection, visibility and lock, rename, reorder, opacity, and all eight blend modes.
 - Reject new paint, eraser, fill and cel edits on hidden or locked layers without disabling multi-finger navigation. Warn before clearing cels, deleting layers or frames, or replacing an authored cel by paste or duplicate. Protect locked cels from frame deletion.

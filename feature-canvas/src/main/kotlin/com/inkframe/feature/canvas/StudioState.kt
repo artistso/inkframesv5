@@ -12,6 +12,7 @@ import com.inkframe.core.model.Brush
 import com.inkframe.core.model.CanvasSpec
 import com.inkframe.core.model.Cel
 import com.inkframe.core.model.DefaultBrushes
+import com.inkframe.core.model.DocumentEditHistory
 import com.inkframe.core.model.Layer
 import com.inkframe.core.model.LayerOps
 import com.inkframe.core.model.OnionGhost
@@ -69,6 +70,18 @@ class StudioState : ViewModel() {
     var canRedo by mutableStateOf(false)
         private set
 
+    private data class EditSnapshot(
+        val project: Project,
+        val frame: Int,
+        val layerId: String,
+        val frameLayerIds: List<String>,
+    )
+
+    private val documentHistory = DocumentEditHistory<EditSnapshot>(capacity = 48)
+    var editHistory by mutableStateOf(DocumentEditHistory.Summary())
+        private set
+    private var editDepth = 0
+
     var statusMessage by mutableStateOf<String?>(null)
     private var _isBusy by mutableStateOf(false)
     val isBusy: Boolean get() = _isBusy
@@ -97,6 +110,9 @@ class StudioState : ViewModel() {
     }
 
     fun markArtworkModified() {
+        // A real pixel change starts a new editing branch. Do not allow a stale
+        // structural redo to hide a drawing the artist just made or revised.
+        if (documentHistory.discardRedo()) publishEditHistory()
         val now = System.currentTimeMillis()
         project = project.copy(modifiedAtEpochMs = maxOf(now, project.modifiedAtEpochMs + 1L))
         refreshRenderSnapshot()
@@ -130,6 +146,8 @@ class StudioState : ViewModel() {
 
     fun bindEngine(e: PaintEngine) {
         engine = e
+        canUndo = e.canUndo
+        canRedo = e.canRedo
         e.onHistoryChanged = {
             canUndo = e.canUndo
             canRedo = e.canRedo
@@ -157,7 +175,7 @@ class StudioState : ViewModel() {
             return existing.surfaceId
         }
         val sid = surfaceIds.getAndIncrement()
-        updateLayer(layer.id) { it.copy(cels = it.cels + (currentFrame to Cel(surfaceId = sid))) }
+        updateLayer(layer.id, "Create drawing cel") { it.copy(cels = it.cels + (currentFrame to Cel(surfaceId = sid))) }
         refreshRenderSnapshot()
         return sid
     }
@@ -219,6 +237,9 @@ class StudioState : ViewModel() {
     }
 
     fun replaceProject(loaded: Project) {
+        // Engine-backed surface handles belong only to this project session.
+        documentHistory.clear()
+        publishEditHistory()
         // Cel clipboard entries are engine surface references. Any project replacement may
         // reset or recreate the engine, so retaining them would produce phantom paste cels.
         clipboardCel = null
@@ -305,48 +326,51 @@ class StudioState : ViewModel() {
 
     // --- Playback range, FPS, loop and holds ---------------------------------
 
-    fun setInPointToCurrent() = updateScene {
+    fun setInPointToCurrent() = updateScene("Set playback in-point") {
         it.copy(playbackRange = PlaybackOps.setInPoint(it.playbackRange, currentFrame, it.frameCount))
     }
 
-    fun setOutPointToCurrent() = updateScene {
+    fun setOutPointToCurrent() = updateScene("Set playback out-point") {
         it.copy(playbackRange = PlaybackOps.setOutPoint(it.playbackRange, currentFrame, it.frameCount))
     }
 
-    fun clearPlaybackRange() = updateScene {
+    fun clearPlaybackRange() = updateScene("Reset playback range") {
         it.copy(playbackRange = PlaybackOps.fullRange(it.frameCount))
     }
 
-    fun toggleLoop() = updateScene { it.copy(loop = !it.loop) }
+    fun toggleLoop() = updateScene("Change loop mode") { it.copy(loop = !it.loop) }
 
-    fun setFps(fps: Int) {
+    fun setFps(fps: Int) = documentEdit("Change frame rate") {
+        val next = PlaybackOps.clampFps(fps)
+        if (project.canvas.fps == next) return@documentEdit
         stop()
         project = project.copy(
-            canvas = project.canvas.copy(fps = PlaybackOps.clampFps(fps)),
-            modifiedAtEpochMs = System.currentTimeMillis(),
+            canvas = project.canvas.copy(fps = next),
+            modifiedAtEpochMs = nextModifiedAt(),
         )
     }
 
-    fun toggleCircularCanvas() {
+    fun toggleCircularCanvas() = documentEdit("Change canvas shape") {
+        stop()
         val next = !project.canvas.isCircular
         project = project.copy(
             canvas = project.canvas.copy(isCircular = next),
-            modifiedAtEpochMs = System.currentTimeMillis(),
+            modifiedAtEpochMs = nextModifiedAt(),
         )
         statusMessage = if (next) "CANVAS · CIRCLE" else "CANVAS · RECTANGLE"
     }
 
     fun setCurrentHold(hold: Int) {
-        updateScene { TimelineOps.setHold(it, currentFrame, hold) }
+        updateScene("Change frame hold") { TimelineOps.setHold(it, currentFrame, hold) }
         playbackTicksRemaining = currentHold
         statusMessage = "HOLD · $currentHold"
     }
 
     fun adjustCurrentHold(delta: Int) = setCurrentHold(currentHold + delta)
 
-    fun addLayer(name: String = "Layer ${scene.layers.size + 1}") {
+    fun addLayer(name: String = "Layer ${scene.layers.size + 1}") = documentEdit("Add layer") {
         val layer = Layer(name = name)
-        updateScene { it.copy(layers = it.layers + layer) }
+        updateScene("Add layer") { it.copy(layers = it.layers + layer) }
         selectLayer(layer.id)
     }
 
@@ -365,19 +389,20 @@ class StudioState : ViewModel() {
 
     // --- Layer management ----------------------------------------------------
 
-    fun moveLayerUp(id: String) = updateScene { LayerOps.moveUp(it, id) }
-    fun moveLayerDown(id: String) = updateScene { LayerOps.moveDown(it, id) }
-    fun renameLayer(id: String, name: String) = updateScene { LayerOps.rename(it, id, name) }
-    fun toggleLayerVisible(id: String) = updateScene { LayerOps.toggleVisible(it, id) }
-    fun toggleLayerLocked(id: String) = updateScene { LayerOps.toggleLocked(it, id) }
-    fun setLayerOpacity(id: String, opacity: Float) = updateScene { LayerOps.setOpacity(it, id, opacity) }
-    fun setLayerBlendMode(id: String, mode: BlendMode) = updateScene { LayerOps.setBlendMode(it, id, mode) }
+    fun moveLayerUp(id: String) = updateScene("Move layer up") { LayerOps.moveUp(it, id) }
+    fun moveLayerDown(id: String) = updateScene("Move layer down") { LayerOps.moveDown(it, id) }
+    fun renameLayer(id: String, name: String) = updateScene("Rename layer") { LayerOps.rename(it, id, name) }
+    fun toggleLayerVisible(id: String) = updateScene("Change layer visibility") { LayerOps.toggleVisible(it, id) }
+    fun toggleLayerLocked(id: String) = updateScene("Change layer lock") { LayerOps.toggleLocked(it, id) }
+    fun setLayerOpacity(id: String, opacity: Float, group: Any? = null) =
+        updateScene("Change layer opacity", group) { LayerOps.setOpacity(it, id, opacity) }
+    fun setLayerBlendMode(id: String, mode: BlendMode) = updateScene("Change blend mode") { LayerOps.setBlendMode(it, id, mode) }
 
-    fun deleteLayer(id: String) {
-        val layer = scene.layerById(id) ?: return
-        if (scene.layers.size <= 1 || layer.locked) return
+    fun deleteLayer(id: String) = documentEdit("Delete layer") {
+        val layer = scene.layerById(id) ?: return@documentEdit
+        if (scene.layers.size <= 1 || layer.locked) return@documentEdit
         val nextActive = LayerOps.activeAfterDelete(scene, id, activeLayerId)
-        updateScene { LayerOps.delete(it, id) }
+        updateScene("Delete layer") { LayerOps.delete(it, id) }
         frameActiveLayerIds = frameActiveLayerIds.map { if (it == id) nextActive else it }
         selectLayer(nextActive)
     }
@@ -416,11 +441,11 @@ class StudioState : ViewModel() {
 
     fun hasCelAt(frame: Int): Boolean = activeLayer.cels.containsKey(frame)
 
-    fun moveCel(from: Int, to: Int) {
-        if (!allowActiveLayerEdit() || from == to) return
-        if (!activeLayer.cels.containsKey(from)) return
+    fun moveCel(from: Int, to: Int) = documentEdit("Move cel") {
+        if (!allowActiveLayerEdit() || from == to) return@documentEdit
+        if (!activeLayer.cels.containsKey(from)) return@documentEdit
         val dest = to.coerceIn(0, scene.frameCount - 1)
-        updateLayer(activeLayerId) { TimelineOps.moveCel(it, from, dest) }
+        updateLayer(activeLayerId, "Move cel") { TimelineOps.moveCel(it, from, dest) }
         val layerId = activeLayerId
         setFrame(dest)
         selectLayer(layerId)
@@ -428,7 +453,7 @@ class StudioState : ViewModel() {
 
     fun clearCelAtCurrentFrame() {
         if (!allowActiveLayerEdit()) return
-        updateLayer(activeLayerId) { TimelineOps.clearCel(it, currentFrame) }
+        updateLayer(activeLayerId, "Clear cel") { TimelineOps.clearCel(it, currentFrame) }
     }
 
     fun copyCel() {
@@ -452,42 +477,42 @@ class StudioState : ViewModel() {
     fun cutCel() {
         if (!allowActiveLayerEdit() || !hasCelAtCurrentFrame) return
         copyCel()
-        updateLayer(activeLayerId) { TimelineOps.clearCel(it, currentFrame) }
+        updateLayer(activeLayerId, "Cut cel") { TimelineOps.clearCel(it, currentFrame) }
     }
 
-    fun duplicateCelToNextFrame() {
-        if (!allowActiveLayerEdit()) return
+    fun duplicateCelToNextFrame() = documentEdit("Duplicate cel") {
+        if (!allowActiveLayerEdit()) return@documentEdit
         val sourceLayerId = activeLayerId
-        val src = activeLayer.celAt(currentFrame) ?: return
+        val src = activeLayer.celAt(currentFrame) ?: return@documentEdit
         val sourceHold = currentHold
         val to = currentFrame + 1
         val newId = surfaceIds.getAndIncrement()
         if (to >= scene.frameCount) {
-            updateScene { currentScene ->
+            updateScene("Insert frame") { currentScene ->
                 TimelineOps.insertFrames(currentScene, currentScene.frameCount, to - currentScene.frameCount + 1)
             }
             if (frameActiveLayerIds.isNotEmpty()) frameActiveLayerIds = frameActiveLayerIds + activeLayerId
         }
-        updateScene { TimelineOps.setHold(it, to, sourceHold) }
-        updateLayer(sourceLayerId) { TimelineOps.pasteCel(it, to, src, newId) }
+        updateScene("Change frame hold") { TimelineOps.setHold(it, to, sourceHold) }
+        updateLayer(sourceLayerId, "Duplicate cel") { TimelineOps.pasteCel(it, to, src, newId) }
         postEngineWork?.invoke { engine -> engine.cloneSurface(src.surfaceId, newId) }
         setFrame(to)
         selectLayer(sourceLayerId)
     }
 
-    fun pasteCel() {
-        if (!allowActiveLayerEdit()) return
-        val clip = clipboardCel ?: return
+    fun pasteCel() = documentEdit("Paste cel") {
+        if (!allowActiveLayerEdit()) return@documentEdit
+        val clip = clipboardCel ?: return@documentEdit
         val newId = surfaceIds.getAndIncrement()
-        updateLayer(activeLayerId) { TimelineOps.pasteCel(it, currentFrame, clip, newId) }
-        updateScene { TimelineOps.setHold(it, currentFrame, clipboardHold) }
+        updateLayer(activeLayerId, "Paste cel") { TimelineOps.pasteCel(it, currentFrame, clip, newId) }
+        updateScene("Change frame hold") { TimelineOps.setHold(it, currentFrame, clipboardHold) }
         playbackTicksRemaining = currentHold
         postEngineWork?.invoke { engine -> engine.cloneSurface(clip.surfaceId, newId) }
     }
 
-    fun insertFrame() {
+    fun insertFrame() = documentEdit("Insert frame") {
         val insertionFrame = (currentFrame + 1).coerceAtMost(scene.frameCount)
-        updateScene { currentScene ->
+        updateScene("Insert frame") { currentScene ->
             val inserted = TimelineOps.insertFrames(currentScene, insertionFrame, 1)
             inserted.copy(playbackRange = PlaybackOps.fullRange(inserted.frameCount))
         }
@@ -500,37 +525,37 @@ class StudioState : ViewModel() {
         isPlaying = false
     }
 
-    fun removeFrame() {
-        if (scene.frameCount <= 1 || scene.layers.any { it.locked && it.cels.containsKey(currentFrame) }) return
+    fun removeFrame() = documentEdit("Delete frame") {
+        if (scene.frameCount <= 1 || scene.layers.any { it.locked && it.cels.containsKey(currentFrame) }) return@documentEdit
         if (currentFrame in frameActiveLayerIds.indices) {
             frameActiveLayerIds = frameActiveLayerIds.toMutableList().apply { removeAt(currentFrame) }
         }
-        updateScene { TimelineOps.removeFrames(it, currentFrame, 1) }
+        updateScene("Delete frame") { TimelineOps.removeFrames(it, currentFrame, 1) }
         setFrame(currentFrame)
     }
 
     fun extendExposure(holdFrames: Int = 1) {
-        updateScene { TimelineOps.extendExposure(it, currentFrame, holdFrames) }
+        updateScene("Extend exposure") { TimelineOps.extendExposure(it, currentFrame, holdFrames) }
         playbackTicksRemaining = currentHold
         statusMessage = "HOLD · $currentHold"
     }
 
     fun applyAllHolds(hold: Int) {
-        updateScene { TimelineOps.setAllHolds(it, hold) }
+        updateScene("Set all holds") { TimelineOps.setAllHolds(it, hold) }
         playbackTicksRemaining = currentHold
         statusMessage = if (hold == 2) "TIMING · ON TWOS" else "TIMING · ALL HOLD $hold"
     }
 
-    fun reverseScene() {
+    fun reverseScene() = documentEdit("Reverse frames") {
         frameActiveLayerIds = frameActiveLayerIds.reversed()
-        updateScene { TimelineOps.reverseFrames(it) }
+        updateScene("Reverse frames") { TimelineOps.reverseFrames(it) }
         setFrame(scene.frameCount - 1 - currentFrame)
         statusMessage = "TIMING · REVERSED"
     }
 
-    fun pingPongScene() {
+    fun pingPongScene() = documentEdit("Create ping-pong cycle") {
         val before = scene.frameCount
-        updateScene { TimelineOps.pingPong(it) }
+        updateScene("Create ping-pong cycle") { TimelineOps.pingPong(it) }
         if (frameActiveLayerIds.isNotEmpty() && scene.frameCount > before) {
             frameActiveLayerIds = frameActiveLayerIds + List(scene.frameCount - before) { frameActiveLayerIds[before - 2 - it] }
         }
@@ -542,32 +567,100 @@ class StudioState : ViewModel() {
         }
     }
 
-    fun moveFrame(from: Int, to: Int) {
+    fun moveFrame(from: Int, to: Int) = documentEdit("Move frame") {
         val n = scene.frameCount
-        if (n <= 1) return
-        if (from !in 0 until n || to !in 0 until n || from == to) return
+        if (n <= 1) return@documentEdit
+        if (from !in 0 until n || to !in 0 until n || from == to) return@documentEdit
         if (frameActiveLayerIds.isNotEmpty()) {
             frameActiveLayerIds = frameActiveLayerIds.toMutableList()
                 .apply { add(to, removeAt(from)) }
         }
         isPlaying = false
-        updateScene { TimelineOps.moveFrame(it, from, to) }
+        updateScene("Move frame") { TimelineOps.moveFrame(it, from, to) }
         setFrame(to)
     }
 
-    fun updateLayer(id: String, transform: (Layer) -> Layer) {
-        updateScene { sc -> sc.copy(layers = sc.layers.map { if (it.id == id) transform(it) else it }) }
+    fun updateLayer(id: String, label: String = "Edit layer", transform: (Layer) -> Layer) {
+        updateScene(label) { sc -> sc.copy(layers = sc.layers.map { if (it.id == id) transform(it) else it }) }
     }
 
-    private fun updateScene(transform: (Scene) -> Scene) {
+    private fun updateScene(label: String, group: Any? = null, transform: (Scene) -> Scene) = documentEdit(label, group) {
         stop()
         val before = scene
         val after = transform(before)
-        if (after == before) return
+        if (after == before) return@documentEdit
         project = project.copy(
             scenes = project.scenes.map { if (it.id == before.id) after else it },
-            modifiedAtEpochMs = maxOf(System.currentTimeMillis(), project.modifiedAtEpochMs + 1L),
+            modifiedAtEpochMs = nextModifiedAt(),
         )
+        refreshRenderSnapshot()
+        onUiInvalidate?.invoke()
+    }
+
+    // --- Document edit history (separate from the GL pixel history) ---------
+
+    private fun nextModifiedAt(): Long = maxOf(System.currentTimeMillis(), project.modifiedAtEpochMs + 1L)
+
+    private fun captureEdit(): EditSnapshot = EditSnapshot(
+        // Undo never rewinds the save/recovery clock. Normalize it for no-op detection.
+        project = project.copy(modifiedAtEpochMs = 0L),
+        frame = currentFrame,
+        layerId = activeLayerId,
+        frameLayerIds = frameActiveLayerIds.toList(),
+    )
+
+    private fun publishEditHistory() {
+        editHistory = documentHistory.summary
+    }
+
+    /** A compound command records one before/after pair, after all selection updates. */
+    private fun documentEdit(label: String, group: Any? = null, block: () -> Unit) {
+        if (editDepth > 0) {
+            block()
+            return
+        }
+        val before = captureEdit()
+        editDepth++
+        try {
+            block()
+        } finally {
+            editDepth--
+            val after = captureEdit()
+            if ((before.project != after.project || before.frameLayerIds != after.frameLayerIds) &&
+                documentHistory.record(label, before, after, group)
+            ) {
+                publishEditHistory()
+            }
+        }
+    }
+
+    fun undoDocumentEdit(): Boolean {
+        if (isBusy) return false
+        val entry = documentHistory.undo() ?: return false
+        restoreEdit(entry.before)
+        statusMessage = "EDIT UNDO · ${entry.label}"
+        publishEditHistory()
+        return true
+    }
+
+    fun redoDocumentEdit(): Boolean {
+        if (isBusy) return false
+        val entry = documentHistory.redo() ?: return false
+        restoreEdit(entry.after)
+        statusMessage = "EDIT REDO · ${entry.label}"
+        publishEditHistory()
+        return true
+    }
+
+    private fun restoreEdit(snapshot: EditSnapshot) {
+        // GPU surfaces are retained for this project session (including those detached
+        // by deletion). Keep their ids and current pixels, and never rewind the id allocator.
+        isPlaying = false
+        project = snapshot.project.copy(modifiedAtEpochMs = nextModifiedAt())
+        currentFrame = snapshot.frame.coerceIn(0, scene.frameCount - 1)
+        activeLayerId = scene.layerById(snapshot.layerId)?.id ?: scene.layers.first().id
+        frameActiveLayerIds = snapshot.frameLayerIds.takeIf { it.size == scene.frameCount } ?: emptyList()
+        playbackTicksRemaining = currentHold
         refreshRenderSnapshot()
         onUiInvalidate?.invoke()
     }

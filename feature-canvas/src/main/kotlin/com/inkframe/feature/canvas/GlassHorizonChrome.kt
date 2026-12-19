@@ -131,6 +131,7 @@ internal fun ClosedBetaTopCluster(
     onToggleTimeline: () -> Unit,
     onToggleTiming: () -> Unit,
     onOpenAnimation: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenReport: () -> Unit,
     onAdjustHold: (Int) -> Unit,
     onApplyTwos: () -> Unit,
@@ -184,6 +185,13 @@ internal fun ClosedBetaTopCluster(
                 rippleController = rippleController,
                 selected = timingOpen,
                 onClick = onToggleTiming,
+            )
+            ClosedBetaPill(
+                text = "HISTORY",
+                palette = palette,
+                rippleController = rippleController,
+                selected = state.editHistory.canUndo || state.editHistory.canRedo,
+                onClick = onOpenHistory,
             )
             ClosedBetaPill(
                 text = "REPORT",
