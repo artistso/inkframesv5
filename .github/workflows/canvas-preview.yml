@@ -1,0 +1,42 @@
+name: Canvas branch verification
+on:
+  push:
+    branches: [fix/canvas-drag-stability]
+permissions:
+  contents: read
+concurrency:
+  group: canvas-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      INKFRAME_APPLICATION_ID: com.inkframe.studio.preview
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager --install "platforms;android-34" "platforms;android-36" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: python3 tools/check_native_boundary.py
+      - run: bash ./gradlew :app:compileReleaseKotlin test :app:assembleDebug --stacktrace --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InkFrame-canvas-preview
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports
+          path: '**/build/reports/tests/'
+          retention-days: 7
