@@ -1,6 +1,7 @@
 package com.inkframe.engine.gl
 
 import android.content.Context
+import com.inkframe.core.common.CircularCanvasMask
 import com.inkframe.core.common.DirtyRegion
 import com.inkframe.core.common.FloodFill
 import com.inkframe.core.common.IntRect
@@ -32,6 +33,9 @@ class PaintEngine(
     val telemetry: DrawingTelemetry = DrawingTelemetry(),
 ) {
     private val surfaces = ConcurrentHashMap<Long, GlSurface>()
+
+    /** When true, export readback clips to the inscribed ellipse. Live present uses the GPU mask. */
+    @Volatile var isCircular: Boolean = false
 
     private val brushRenderer by lazy { BrushRenderer(context) }
     private val compositor by lazy { Compositor(context, canvasWidth, canvasHeight) }
@@ -410,6 +414,9 @@ class PaintEngine(
         val buffer = flat.readPixels(0, 0, canvasWidth, canvasHeight)
         val out = IntArray(canvasWidth * canvasHeight)
         PixelConvert.rgbaBottomUpToArgbTopDown(buffer, canvasWidth, canvasHeight, out)
+        if (isCircular) {
+            CircularCanvasMask.clipArgb(out, canvasWidth, canvasHeight)
+        }
         return out
     }
 

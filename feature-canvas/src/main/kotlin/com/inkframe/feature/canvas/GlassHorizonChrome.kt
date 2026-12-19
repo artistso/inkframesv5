@@ -88,7 +88,7 @@ internal fun BetaNode?.toggle(node: BetaNode): BetaNode? = if (this == node) nul
 @Composable
 internal fun ClosedBetaTitle(palette: BetaPalette, modifier: Modifier = Modifier) {
     Column(
-        modifier = modifier.padding(top = 10.dp),
+        modifier = modifier.padding(top = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -97,17 +97,17 @@ internal fun ClosedBetaTitle(palette: BetaPalette, modifier: Modifier = Modifier
                 brush = UiBrush.verticalGradient(listOf(Color.White, palette.rose, palette.accent)),
                 fontFamily = FontFamily.Serif,
                 fontWeight = FontWeight.Bold,
-                fontSize = 19.sp,
-                letterSpacing = 4.2.sp,
+                fontSize = 20.sp,
+                letterSpacing = 4.4.sp,
                 shadow = Shadow(Color(0xF02A001A), Offset(0f, 2f), blurRadius = 12f),
             ),
         )
         Text(
             text = "THE GLASS HORIZON",
             color = palette.dim,
-            fontSize = 9.5.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 2.6.sp,
+            letterSpacing = 2.8.sp,
             style = TextStyle(shadow = Shadow(Color(0xF02A001A), Offset(0f, 1.5f), blurRadius = 8f)),
         )
     }
@@ -132,11 +132,14 @@ internal fun ClosedBetaTopCluster(
     onApplyTwos: () -> Unit,
     onReverse: () -> Unit,
     onPingPong: () -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val rotDeg = state.rotationDegrees.roundToInt()
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            ClosedBetaPill("ENGINE · V2", palette, rippleController, selected = true) {}
+            ClosedBetaPill("BRUSH LAB", palette, rippleController) { state.showBrushSettings = true }
             ClosedBetaPill(
                 text = if (state.isPlaying) "PAUSE" else "PLAY",
                 palette = palette,
@@ -144,22 +147,16 @@ internal fun ClosedBetaTopCluster(
                 selected = state.isPlaying,
                 onClick = onTogglePlayback,
             )
-            ClosedBetaPill("FIT", palette, rippleController) { onFit() }
-            ClosedBetaPill(
-                text = if (rotDeg == 0) "ROT 0°" else "${rotDeg}°",
-                palette = palette,
-                rippleController = rippleController,
-                selected = rotDeg != 0,
-                onClick = onResetRotation,
-            )
-            ClosedBetaPill("BRUSH LAB", palette, rippleController) { state.showBrushSettings = true }
-            ClosedBetaPill(
-                text = "TIMELINE",
-                palette = palette,
-                rippleController = rippleController,
-                selected = timelineOpen,
-                onClick = onToggleTimeline,
-            )
+            ClosedBetaPill("CENTER", palette, rippleController) { onFit() }
+            if (!compact) {
+                ClosedBetaPill(
+                    text = if (rotDeg == 0) "ROT 0°" else "${rotDeg}°",
+                    palette = palette,
+                    rippleController = rippleController,
+                    selected = rotDeg != 0,
+                    onClick = onResetRotation,
+                )
+            }
             ClosedBetaPill(
                 text = if (showAllRings) "ALL RINGS" else "1 RING",
                 palette = palette,
@@ -168,21 +165,42 @@ internal fun ClosedBetaTopCluster(
                 onClick = onToggleAllRings,
             )
             ClosedBetaPill(
+                text = "SCRUB",
+                palette = palette,
+                rippleController = rippleController,
+                selected = timelineOpen,
+                onClick = onToggleTimeline,
+            )
+            ClosedBetaPill(
                 text = "TIMING",
                 palette = palette,
                 rippleController = rippleController,
                 selected = timingOpen,
                 onClick = onToggleTiming,
             )
-            ClosedBetaPill(
-                text = "REPORT",
-                palette = palette,
-                rippleController = rippleController,
-                onClick = onOpenReport,
-            )
+            if (!compact) {
+                ClosedBetaPill(
+                    text = "REPORT",
+                    palette = palette,
+                    rippleController = rippleController,
+                    onClick = onOpenReport,
+                )
+            }
+        }
+        if (compact) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ClosedBetaPill(
+                    text = if (rotDeg == 0) "ROT 0°" else "${rotDeg}°",
+                    palette = palette,
+                    rippleController = rippleController,
+                    selected = rotDeg != 0,
+                    onClick = onResetRotation,
+                )
+                ClosedBetaPill("REPORT", palette, rippleController, onClick = onOpenReport)
+            }
         }
         if (timingOpen) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 ClosedBetaPill("HOLD −", palette, rippleController) { onAdjustHold(-1) }
                 ClosedBetaPill("HOLD ${state.currentHold}", palette, rippleController, selected = true) {}
                 ClosedBetaPill("HOLD +", palette, rippleController) { onAdjustHold(1) }
@@ -191,6 +209,34 @@ internal fun ClosedBetaTopCluster(
                 ClosedBetaPill("PING-PONG", palette, rippleController, onClick = onPingPong)
             }
         }
+    }
+}
+
+@Composable
+internal fun ClosedBetaStatusHud(
+    palette: BetaPalette,
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = modifier
+            .height(28.dp)
+            .clip(shape)
+            .background(UiBrush.horizontalGradient(listOf(Color(0x6614000E), palette.glassStrong, Color(0x6614000E))))
+            .border(1.dp, palette.stroke, shape)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp,
+            maxLines = 1,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -206,8 +252,8 @@ internal fun ClosedBetaPill(
     val shape = RoundedCornerShape(16.dp)
     Box(
         modifier = modifier
-            .height(if (selected) 32.dp else 30.dp)
-            .widthIn(min = 60.dp)
+            .height(GlassHorizonLayout.PILL_HEIGHT_DP.dp)
+            .widthIn(min = 72.dp)
             .clip(shape)
             .background(
                 if (selected) {
@@ -235,7 +281,7 @@ internal fun ClosedBetaPill(
         Text(
             text = text,
             color = Color.White,
-            fontSize = 9.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.9.sp,
             textAlign = TextAlign.Center,
@@ -283,14 +329,14 @@ internal fun ClosedBetaNode(
         label = "puck-spiral-${node.name}",
     )
 
-    val puckSizeDp = 56.dp
+    val puckSizeDp = GlassHorizonLayout.NODE_SIZE_DP.dp
     val minX = with(density) { (10.dp - baseX).toPx() }
-    val maxX = with(density) { (maxWidth - 66.dp - baseX).toPx() }
+    val maxX = with(density) { (maxWidth - 74.dp - baseX).toPx() }
     val minY = with(density) { (10.dp - baseY).toPx() }
-    val maxY = with(density) { (maxHeight - 86.dp - baseY).toPx() }
+    val maxY = with(density) { (maxHeight - 90.dp - baseY).toPx() }
 
-    val currentCenterX = with(density) { baseX.toPx() + liveOffsetX + 28.dp.toPx() }
-    val currentCenterY = with(density) { baseY.toPx() + liveOffsetY + 28.dp.toPx() }
+    val currentCenterX = with(density) { baseX.toPx() + liveOffsetX + 29.dp.toPx() }
+    val currentCenterY = with(density) { baseY.toPx() + liveOffsetY + 29.dp.toPx() }
     val workspaceW = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
     val workspaceH = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
 
@@ -448,7 +494,7 @@ internal fun ClosedBetaNode(
         Text(
             text = node.label,
             color = Color.White.copy(alpha = 0.92f),
-            fontSize = 8.5.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.Black,
             letterSpacing = 1.2.sp,
             style = TextStyle(shadow = Shadow(Color(0xEA000000), Offset(0f, 1.5f), blurRadius = 6f)),
@@ -486,7 +532,7 @@ internal fun ClosedBetaKid(
     ) {
         Box(
             modifier = Modifier
-                .size(46.dp)
+                .size(48.dp)
                 .concaveFrostedPuck(
                     palette = palette,
                     active = action.selected || dragging || detached,
@@ -546,7 +592,7 @@ internal fun ClosedBetaKid(
         Text(
             text = action.label,
             color = Color.White.copy(alpha = 0.90f),
-            fontSize = 7.5.sp,
+            fontSize = 8.5.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.8.sp,
             style = TextStyle(shadow = Shadow(Color(0xEA000000), Offset(0f, 1f), blurRadius = 5f)),
@@ -573,7 +619,7 @@ internal fun CollapseAllOrb(
     ) {
         Box(
             modifier = Modifier
-                .size(46.dp)
+                .size(48.dp)
                 .concaveFrostedPuck(palette = palette, active = true)
                 .clip(CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 95.dp)
@@ -585,7 +631,7 @@ internal fun CollapseAllOrb(
         Text(
             text = "COLLAPSE",
             color = Color.White.copy(alpha = 0.85f),
-            fontSize = 7.5.sp,
+            fontSize = 8.5.sp,
             fontWeight = FontWeight.Black,
             letterSpacing = 0.9.sp,
             style = TextStyle(shadow = Shadow(Color(0xEA000000), Offset(0f, 1f), blurRadius = 5f)),

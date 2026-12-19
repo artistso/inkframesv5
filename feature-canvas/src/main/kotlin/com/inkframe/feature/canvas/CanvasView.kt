@@ -12,6 +12,7 @@ import android.opengl.EGLSurface
 import android.util.AtomicFile
 import android.view.MotionEvent
 import android.view.TextureView
+import com.inkframe.core.common.CircularCanvasMask
 import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.ViewportTransform
 import com.inkframe.core.model.Brush
@@ -160,11 +161,21 @@ class CanvasView(
         }
     }
 
+    @Volatile private var circularMask = false
+
     fun setCircularMask(circular: Boolean) {
+        circularMask = circular
         if (renderer.isCircular != circular) {
             renderer.isCircular = circular
+            runOnEngine { engine -> engine.isCircular = circular }
             requestRender()
         }
+    }
+
+    private fun canvasPointAllowed(vx: Float, vy: Float): Boolean {
+        if (!circularMask) return true
+        val canvas = toCanvas(vx, vy)
+        return CircularCanvasMask.contains(canvas.x, canvas.y, canvasW, canvasH)
     }
 
     fun runOnEngine(block: (PaintEngine) -> Unit) {
@@ -487,14 +498,21 @@ class CanvasView(
                         mode = Mode.IDLE
                         physicalEraserStroke = false
                         activeStrokeCfg = null
-                        sampleColorAtView(vx, vy)
+                        if (canvasPointAllowed(vx, vy)) sampleColorAtView(vx, vy)
                     }
                     fillActive -> {
                         mode = Mode.IDLE
                         physicalEraserStroke = false
-                        val cfg = strokeConfig()
                         activeStrokeCfg = null
-                        floodFillAtView(vx, vy, cfg)
+                        if (canvasPointAllowed(vx, vy)) {
+                            val cfg = strokeConfig()
+                            floodFillAtView(vx, vy, cfg)
+                        }
+                    }
+                    circularMask && !canvasPointAllowed(vx, vy) -> {
+                        mode = Mode.IDLE
+                        physicalEraserStroke = false
+                        activeStrokeCfg = null
                     }
                     else -> {
                         val cfg = strokeConfig()
@@ -554,9 +572,15 @@ class CanvasView(
                             val cPos = toCanvas(vx, vy)
                             telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
                             for (h in 0 until event.historySize) {
-                                renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex, h)))
+                                val hx = event.getHistoricalX(pointerIndex, h)
+                                val hy = event.getHistoricalY(pointerIndex, h)
+                                if (canvasPointAllowed(hx, hy)) {
+                                    renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex, h)))
+                                }
                             }
-                            renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex)))
+                            if (canvasPointAllowed(vx, vy)) {
+                                renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex)))
+                            }
                         }
                         requestRender()
                     }

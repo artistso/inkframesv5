@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Native Android — Glass Horizon studio polish
+- The closed-beta workspace uses measured Tab S12 Ultra landscape geometry: 20sp `INKFRAME` title, 48dp command pills, 58dp primary nodes, and a status HUD for the active tool, layer, opacity, blend mode, hold, and canvas shape.
+- Command nodes follow the closed-beta left/right/bottom layout so they stay off the OpenGL stage. The scrub rail sits below the frame by default.
+- Circular canvas mode keeps the GPU present mask, rejects strokes outside the inscribed ellipse, clips export readback, and round-trips through native archives and web-archive import.
+
 ### Native Android — Tab S12 Ultra debug APK and stylus ownership
 - Pushes to main publish the debug APK as the Actions artifact `Inkframe-Tab-S12-Ultra-APK`.
 - An S Pen or eraser stroke stays active when a palm touches the glass. A cancelled stroke rolls back a blank cel that was reserved for that stroke.
