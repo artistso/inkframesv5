@@ -81,6 +81,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var timingOpen by rememberSaveable { mutableStateOf(false) }
     var showAnimation by rememberSaveable { mutableStateOf(false) }
     var showLayers by rememberSaveable { mutableStateOf(false) }
+    var showHistory by rememberSaveable { mutableStateOf(false) }
     var pendingArtworkEdit by remember { mutableStateOf<PendingArtworkEdit?>(null) }
     var theme by rememberSaveable {
         mutableStateOf(BetaTheme.entries.firstOrNull { it.name == storedTheme } ?: BetaTheme.PLUM)
@@ -377,7 +378,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         layerCount = state.scene.layers.size,
         brushName = state.brush.name,
         brushSizePx = state.brush.sizePx.roundToInt(),
-    )
+    ) + "\nDocument history: undo=${state.editHistory.undoLabels.size} redo=${state.editHistory.redoLabels.size}"
 
     fun buildDrawingTelemetrySummary(): String =
         canvasView?.drawingReport()?.formatForReport() ?: "CanvasView not attached yet"
@@ -605,6 +606,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 onOpenAnimation = {
                     state.stop()
                     showAnimation = true
+                },
+                onOpenHistory = {
+                    state.stop()
+                    showHistory = true
                 },
                 onOpenReport = {
                     reportCopied = false
@@ -968,6 +973,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 open = openNode == BetaNode.REPORT,
                 onToggle = { openNode = openNode.toggle(BetaNode.REPORT) },
                 actions = listOf(
+                    BetaAction(id = "history", label = "HISTORY", glyph = "HI") {
+                        state.stop()
+                        showHistory = true
+                    },
                     BetaAction(id = "undo", label = "UNDO", glyph = "↶", selected = state.canUndo) { canvasView?.undo() },
                     BetaAction(id = "redo", label = "REDO", glyph = "↷", selected = state.canRedo) { canvasView?.redo() },
                     BetaAction(id = "report", label = "REPORT", glyph = "RP") {
@@ -1055,11 +1064,25 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         )
     }
 
+    if (showHistory) {
+        GlassHistoryDialog(
+            state = state,
+            palette = palette,
+            onPixelUndo = { canvasView?.undo() },
+            onPixelRedo = { canvasView?.redo() },
+            onDismiss = { showHistory = false },
+        )
+    }
+
     if (showLayers) {
         GlassLayersDialog(
             state = state,
             palette = palette,
             onDelete = { requestArtworkEdit(ArtworkEdit.DELETE_LAYER) },
+            onOpenHistory = {
+                showLayers = false
+                showHistory = true
+            },
             onDismiss = { showLayers = false },
         )
     }
@@ -1087,6 +1110,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             state = state,
             palette = palette,
             onRender = { canvasView?.requestRender() },
+            onOpenHistory = {
+                showAnimation = false
+                showHistory = true
+            },
             onDismiss = { showAnimation = false },
         )
     }

@@ -156,14 +156,17 @@ class CanvasView(
     }
 
     fun undo() {
-        renderer.post(CanvasRenderer.EngineEvent.Undo)
-        onArtworkChanged?.invoke()
+        // Only report a change after a real pixel undo, not a disabled/empty action.
+        renderer.post(CanvasRenderer.EngineEvent.Run { engine ->
+            if (engine.undo()) post { onArtworkChanged?.invoke() }
+        })
         requestRender()
     }
 
     fun redo() {
-        renderer.post(CanvasRenderer.EngineEvent.Redo)
-        onArtworkChanged?.invoke()
+        renderer.post(CanvasRenderer.EngineEvent.Run { engine ->
+            if (engine.redo()) post { onArtworkChanged?.invoke() }
+        })
         requestRender()
     }
 
