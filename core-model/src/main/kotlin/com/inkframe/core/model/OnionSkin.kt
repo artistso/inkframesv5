@@ -28,6 +28,15 @@ data class OnionSkinSettings(
     }
 }
 
+/** A neighbouring frame whose full layer stack should be ghosted. */
+data class GhostFrame(
+    val frame: Int,
+    val opacity: Float,
+    val tint: RgbaColor,
+    val tintStrength: Float,
+    val offset: Int,
+)
+
 /** One onion-skin ghost to composite below the current frame. */
 data class OnionGhost(
     val surfaceId: Long,
@@ -80,6 +89,38 @@ object OnionSkinPlanner {
         }
 
         // Stack farthest first (largest |offset|), nearest last (drawn on top).
+        return ghosts.sortedByDescending { kotlin.math.abs(it.offset) }
+    }
+
+    /**
+     * Neighbouring frames to ghost, farthest first. The compositor paints each
+     * frame's own layer stack at the returned opacity and tint.
+     */
+    fun ghostFrames(currentFrame: Int, frameCount: Int, settings: OnionSkinSettings): List<GhostFrame> {
+        if (!settings.enabled || frameCount <= 0) return emptyList()
+        val ghosts = ArrayList<GhostFrame>()
+        for (distance in settings.framesBefore downTo 1) {
+            val frame = currentFrame - distance
+            if (frame !in 0 until frameCount) continue
+            ghosts += GhostFrame(
+                frame = frame,
+                opacity = opacityForDistance(distance, settings.framesBefore, settings),
+                tint = settings.beforeTint,
+                tintStrength = settings.tintStrength,
+                offset = -distance,
+            )
+        }
+        for (distance in settings.framesAfter downTo 1) {
+            val frame = currentFrame + distance
+            if (frame !in 0 until frameCount) continue
+            ghosts += GhostFrame(
+                frame = frame,
+                opacity = opacityForDistance(distance, settings.framesAfter, settings),
+                tint = settings.afterTint,
+                tintStrength = settings.tintStrength,
+                offset = distance,
+            )
+        }
         return ghosts.sortedByDescending { kotlin.math.abs(it.offset) }
     }
 
