@@ -38,4 +38,4 @@ python3 tools/check_native_boundary.py
 
 ## Debug APK
 
-Pushes to `main` and `workflow_dispatch` run `.github/workflows/tab-s12-ultra-apk.yml` and upload `app/build/outputs/apk/debug/*.apk` as the Actions artifact `Inkframe-Tab-S12-Ultra-APK`.
+Pull requests run these commands in `.github/workflows/pr-checks.yml`. Pushes to `main` run them in `.github/workflows/main-ci.yml`, then upload `app/build/outputs/apk/debug/*.apk` as the Actions artifact `Inkframe-Tab-S12-Ultra-APK` and assemble one `com.inkframe.studio` release APK. `legacyWebTest` fails the job.

@@ -19,9 +19,9 @@ Release builds are limited to `arm64-v8a`. Debug builds are not ABI-filtered, so
 
 ## Download the debug APK
 
-Each push to `main`, and each manual run of the **Tab S12 Ultra debug APK** workflow, builds a debug APK and uploads it as the Actions artifact `Inkframe-Tab-S12-Ultra-APK`.
+Each push to `main` runs [Main CI](https://github.com/artistso/inkframesv5/actions/workflows/main-ci.yml). A successful run uploads the debug APK as the Actions artifact `Inkframe-Tab-S12-Ultra-APK`.
 
-1. Open [Actions](https://github.com/artistso/inkframesv5/actions/workflows/tab-s12-ultra-apk.yml) and select a successful run on `main`.
+1. Open [Main CI](https://github.com/artistso/inkframesv5/actions/workflows/main-ci.yml) and select a successful run on `main`.
 2. Download the `Inkframe-Tab-S12-Ultra-APK` artifact and unzip it.
 3. Install the APK on the tablet. With USB debugging enabled:
 

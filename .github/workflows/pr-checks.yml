@@ -1,0 +1,20 @@
+name: Required checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pre-push:
+    name: AGENTS.md pre-push checks
+    uses: ./.github/workflows/required-checks.yml
+    with:
+      publish_debug_apk: false
+      comment_on_failure: false

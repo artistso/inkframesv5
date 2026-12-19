@@ -5,9 +5,9 @@ name: Android Mainline
 # update-compatible QA APK for com.inkframe.studio.qa. Production signing remains separate,
 # secret, and conditional. Debug APKs are never built.
 
+# Push builds moved to main-ci.yml. This file is the manual QA package
+# (com.inkframe.studio.qa) only. It does not run on push.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -86,7 +86,7 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:compileReleaseKotlin test --stacktrace --console=plain 2>&1 | tee gradle-test.log
       - name: Upload compiler and test diagnostics
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: mainline-release-diagnostics-${{ github.sha }}
@@ -96,7 +96,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Report compiler result to migration issue
-        if: always()
+        if: failure()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -226,7 +226,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Publish latest stable QA artifact record
-        if: always()
+        if: failure()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -307,7 +307,7 @@ jobs:
             } > signing-readiness.md
           fi
       - name: Report production signing readiness
-        if: always()
+        if: failure()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -412,7 +412,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Report production APK result
-        if: always()
+        if: failure()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

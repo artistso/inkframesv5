@@ -1,8 +1,8 @@
 name: Tab S12 Ultra debug APK
 
+# Superseded on push by main-ci.yml, which uploads Inkframe-Tab-S12-Ultra-APK
+# from the required-checks assembleDebug. Manual dispatch only.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
