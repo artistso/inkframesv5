@@ -54,7 +54,7 @@ class CanvasView(
     canvasHeight: Int,
     private val sceneProvider: () -> List<PaintEngine.LayerDrawSpec>,
     private val backgroundColorProvider: () -> RgbaColor = { RgbaColor.WHITE },
-    private val strokeConfig: () -> StrokeConfig,
+    private val strokeConfig: () -> StrokeConfig?,
     private val onEngineReady: (PaintEngine) -> Unit,
 ) : TextureView(context), TextureView.SurfaceTextureListener {
 
@@ -502,20 +502,28 @@ class CanvasView(
                         physicalEraserStroke = false
                         val cfg = strokeConfig()
                         activeStrokeCfg = null
-                        floodFillAtView(vx, vy, cfg)
+                        if (cfg != null) floodFillAtView(vx, vy, cfg)
+                        else onFilled?.invoke(false)
                     }
                     else -> {
                         val cfg = strokeConfig()
                         activeStrokeCfg = cfg
-                        mode = Mode.DRAW
-                        physicalEraserStroke = isPhysicalEraserTool(toolType)
-                        val contactBrush = brushForStylusTool(cfg.brush, toolType)
-                        renderer.post(
-                            CanvasRenderer.EngineEvent.Begin(
-                                cfg.targetSurfaceId, contactBrush, cfg.color, sample(0).also { lastDrawSample = it },
-                            ),
-                        )
-                        requestRender()
+                        if (cfg == null) {
+                            // Keep consuming the gesture so a second finger can still pan/zoom.
+                            mode = Mode.IDLE
+                            physicalEraserStroke = false
+                            lastDrawSample = null
+                        } else {
+                            mode = Mode.DRAW
+                            physicalEraserStroke = isPhysicalEraserTool(toolType)
+                            val contactBrush = brushForStylusTool(cfg.brush, toolType)
+                            renderer.post(
+                                CanvasRenderer.EngineEvent.Begin(
+                                    cfg.targetSurfaceId, contactBrush, cfg.color, sample(0).also { lastDrawSample = it },
+                                ),
+                            )
+                            requestRender()
+                        }
                     }
                 }
             }

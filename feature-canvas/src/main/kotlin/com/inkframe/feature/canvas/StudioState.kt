@@ -4,6 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import com.inkframe.core.model.ArtworkEdit
+import com.inkframe.core.model.ArtworkEditDecision
+import com.inkframe.core.model.ArtworkEditPolicy
 import com.inkframe.core.model.BlendMode
 import com.inkframe.core.model.Brush
 import com.inkframe.core.model.CanvasSpec
@@ -134,7 +137,17 @@ class StudioState : ViewModel() {
         }
     }
 
-    fun ensureActiveCel(): Long {
+    val activeLayerEditable: Boolean get() = activeLayer.visible && !activeLayer.locked
+
+    private fun allowActiveLayerEdit(): Boolean {
+        if (activeLayerEditable) return true
+        statusMessage = if (activeLayer.locked) "LAYER LOCKED · UNLOCK TO EDIT" else "LAYER HIDDEN · SHOW TO EDIT"
+        return false
+    }
+
+    fun ensureActiveCel(): Long? {
+        // Do not allocate hidden or locked cels, even for eraser and fill gestures.
+        if (!allowActiveLayerEdit()) return null
         // Drawing always targets a stable, paused frame, even during preview.
         stop()
         val layer = activeLayer
@@ -334,7 +347,20 @@ class StudioState : ViewModel() {
     fun addLayer(name: String = "Layer ${scene.layers.size + 1}") {
         val layer = Layer(name = name)
         updateScene { it.copy(layers = it.layers + layer) }
-        activeLayerId = layer.id
+        selectLayer(layer.id)
+    }
+
+    /** Change the editing target and refresh onion skin immediately. Imported frame
+     * layer choices should follow a deliberate selection when that frame is revisited. */
+    fun selectLayer(id: String) {
+        if (scene.layerById(id) == null) return
+        stop()
+        activeLayerId = id
+        if (currentFrame in frameActiveLayerIds.indices) {
+            frameActiveLayerIds = frameActiveLayerIds.toMutableList().apply { set(currentFrame, id) }
+        }
+        refreshRenderSnapshot()
+        onUiInvalidate?.invoke()
     }
 
     // --- Layer management ----------------------------------------------------
@@ -348,9 +374,29 @@ class StudioState : ViewModel() {
     fun setLayerBlendMode(id: String, mode: BlendMode) = updateScene { LayerOps.setBlendMode(it, id, mode) }
 
     fun deleteLayer(id: String) {
+        val layer = scene.layerById(id) ?: return
+        if (scene.layers.size <= 1 || layer.locked) return
         val nextActive = LayerOps.activeAfterDelete(scene, id, activeLayerId)
         updateScene { LayerOps.delete(it, id) }
-        activeLayerId = nextActive
+        frameActiveLayerIds = frameActiveLayerIds.map { if (it == id) nextActive else it }
+        selectLayer(nextActive)
+    }
+
+    fun artworkEditDecision(kind: ArtworkEdit): ArtworkEditDecision =
+        ArtworkEditPolicy.decide(kind, scene, activeLayerId, currentFrame, canPaste)
+
+    /** Recheck the current document at execution, not just when opening a confirmation. */
+    fun executeArtworkEdit(kind: ArtworkEdit, confirmed: Boolean = false): Boolean {
+        val decision = artworkEditDecision(kind)
+        if (decision is ArtworkEditDecision.Blocked || (decision is ArtworkEditDecision.Confirm && !confirmed)) return false
+        when (kind) {
+            ArtworkEdit.CLEAR_CEL -> clearCelAtCurrentFrame()
+            ArtworkEdit.DELETE_FRAME -> removeFrame()
+            ArtworkEdit.DELETE_LAYER -> deleteLayer(activeLayerId)
+            ArtworkEdit.DUPLICATE_CEL -> duplicateCelToNextFrame()
+            ArtworkEdit.PASTE_CEL -> pasteCel()
+        }
+        return true
     }
 
     fun updateBrush(transform: (Brush) -> Brush) {
@@ -371,33 +417,48 @@ class StudioState : ViewModel() {
     fun hasCelAt(frame: Int): Boolean = activeLayer.cels.containsKey(frame)
 
     fun moveCel(from: Int, to: Int) {
-        if (from == to) return
+        if (!allowActiveLayerEdit() || from == to) return
         if (!activeLayer.cels.containsKey(from)) return
         val dest = to.coerceIn(0, scene.frameCount - 1)
         updateLayer(activeLayerId) { TimelineOps.moveCel(it, from, dest) }
-        currentFrame = dest
-        playbackTicksRemaining = currentHold
+        val layerId = activeLayerId
+        setFrame(dest)
+        selectLayer(layerId)
     }
 
     fun clearCelAtCurrentFrame() {
+        if (!allowActiveLayerEdit()) return
         updateLayer(activeLayerId) { TimelineOps.clearCel(it, currentFrame) }
     }
 
     fun copyCel() {
-        val cel = TimelineOps.explicitCel(activeLayer, currentFrame)
-        clipboardCel = cel
-        if (cel != null) clipboardHold = currentHold
+        stop()
+        // Copy the visible exposure, not a live handle that could change before paste.
+        val cel = activeLayer.celAt(currentFrame) ?: run {
+            statusMessage = "NO CEL TO COPY"
+            return
+        }
+        val previousCopy = clipboardCel?.surfaceId
+        val snapshot = surfaceIds.getAndIncrement()
+        postEngineWork?.invoke { engine ->
+            engine.cloneSurface(cel.surfaceId, snapshot)
+            previousCopy?.let(engine::releaseSurface)
+        }
+        clipboardCel = cel.copy(surfaceId = snapshot)
+        clipboardHold = currentHold
+        statusMessage = "CEL COPIED"
     }
 
     fun cutCel() {
-        val cel = TimelineOps.explicitCel(activeLayer, currentFrame) ?: return
-        clipboardCel = cel
-        clipboardHold = currentHold
+        if (!allowActiveLayerEdit() || !hasCelAtCurrentFrame) return
+        copyCel()
         updateLayer(activeLayerId) { TimelineOps.clearCel(it, currentFrame) }
     }
 
     fun duplicateCelToNextFrame() {
-        val src = TimelineOps.explicitCel(activeLayer, currentFrame) ?: return
+        if (!allowActiveLayerEdit()) return
+        val sourceLayerId = activeLayerId
+        val src = activeLayer.celAt(currentFrame) ?: return
         val sourceHold = currentHold
         val to = currentFrame + 1
         val newId = surfaceIds.getAndIncrement()
@@ -408,13 +469,14 @@ class StudioState : ViewModel() {
             if (frameActiveLayerIds.isNotEmpty()) frameActiveLayerIds = frameActiveLayerIds + activeLayerId
         }
         updateScene { TimelineOps.setHold(it, to, sourceHold) }
-        updateLayer(activeLayerId) { TimelineOps.duplicateCel(it, currentFrame, to, newId) }
+        updateLayer(sourceLayerId) { TimelineOps.pasteCel(it, to, src, newId) }
         postEngineWork?.invoke { engine -> engine.cloneSurface(src.surfaceId, newId) }
-        currentFrame = to
-        playbackTicksRemaining = currentHold
+        setFrame(to)
+        selectLayer(sourceLayerId)
     }
 
     fun pasteCel() {
+        if (!allowActiveLayerEdit()) return
         val clip = clipboardCel ?: return
         val newId = surfaceIds.getAndIncrement()
         updateLayer(activeLayerId) { TimelineOps.pasteCel(it, currentFrame, clip, newId) }
@@ -439,7 +501,7 @@ class StudioState : ViewModel() {
     }
 
     fun removeFrame() {
-        if (scene.frameCount <= 1) return
+        if (scene.frameCount <= 1 || scene.layers.any { it.locked && it.cels.containsKey(currentFrame) }) return
         if (currentFrame in frameActiveLayerIds.indices) {
             frameActiveLayerIds = frameActiveLayerIds.toMutableList().apply { removeAt(currentFrame) }
         }
@@ -499,11 +561,15 @@ class StudioState : ViewModel() {
 
     private fun updateScene(transform: (Scene) -> Scene) {
         stop()
+        val before = scene
+        val after = transform(before)
+        if (after == before) return
         project = project.copy(
-            scenes = project.scenes.map { if (it.id == scene.id) transform(it) else it },
-            modifiedAtEpochMs = System.currentTimeMillis(),
+            scenes = project.scenes.map { if (it.id == before.id) after else it },
+            modifiedAtEpochMs = maxOf(System.currentTimeMillis(), project.modifiedAtEpochMs + 1L),
         )
         refreshRenderSnapshot()
+        onUiInvalidate?.invoke()
     }
 
     private companion object {

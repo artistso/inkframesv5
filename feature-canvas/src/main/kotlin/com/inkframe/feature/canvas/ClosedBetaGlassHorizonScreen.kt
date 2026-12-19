@@ -34,7 +34,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.inkframe.core.model.ArtworkEdit
+import com.inkframe.core.model.ArtworkEditDecision
 import com.inkframe.core.model.BlendMode
+import com.inkframe.core.model.Project
 import com.inkframe.core.model.DefaultBrushes
 import com.inkframe.core.model.ExportPlanner
 import com.inkframe.core.model.GlassCommandPolicy
@@ -77,6 +80,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var resizing by rememberSaveable { mutableStateOf(false) }
     var timingOpen by rememberSaveable { mutableStateOf(false) }
     var showAnimation by rememberSaveable { mutableStateOf(false) }
+    var showLayers by rememberSaveable { mutableStateOf(false) }
+    var pendingArtworkEdit by remember { mutableStateOf<PendingArtworkEdit?>(null) }
     var theme by rememberSaveable {
         mutableStateOf(BetaTheme.entries.firstOrNull { it.name == storedTheme } ?: BetaTheme.PLUM)
     }
@@ -338,6 +343,22 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         insertFrame = state::insertFrame,
         requestRender = { canvasView?.requestRender() },
     )
+
+    fun requestArtworkEdit(kind: ArtworkEdit) {
+        state.stop()
+        when (val decision = state.artworkEditDecision(kind)) {
+            is ArtworkEditDecision.Blocked -> android.widget.Toast.makeText(
+                context, decision.reason, android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            is ArtworkEditDecision.Confirm -> pendingArtworkEdit = PendingArtworkEdit(
+                kind, decision, state.project, state.activeLayerId, state.currentFrame,
+            )
+            ArtworkEditDecision.Ready -> {
+                state.executeArtworkEdit(kind)
+                canvasView?.requestRender()
+            }
+        }
+    }
 
     fun togglePlayback() {
         state.togglePlay()
@@ -709,8 +730,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         state.updateOnionSkin { it.copy(enabled = !it.enabled) }
                     },
                     BetaAction(id = "clear", label = "CLEAR", glyph = "CL") {
-                        state.clearCelAtCurrentFrame()
-                        canvasView?.requestRender()
+                        requestArtworkEdit(ArtworkEdit.CLEAR_CEL)
                     },
                     BetaAction(id = "undo", label = "UNDO", glyph = "↶", selected = state.canUndo) { canvasView?.undo() },
                     BetaAction(id = "redo", label = "REDO", glyph = "↷", selected = state.canRedo) { canvasView?.redo() },
@@ -735,10 +755,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "rail", label = "TIMELINE", glyph = "TL", selected = timelineOpen) { timelineOpen = !timelineOpen },
                     BetaAction(id = "play", label = "PLAY", glyph = "▶", selected = state.isPlaying) { togglePlayback() },
                     BetaAction(id = "add", label = "ADD", glyph = "+") { navigate.insert() },
-                    BetaAction(id = "dup", label = "DUP", glyph = "DP") { state.duplicateCelToNextFrame(); canvasView?.requestRender() },
-                    BetaAction(id = "copy", label = "COPY", glyph = "CP") { state.copyCel() },
-                    BetaAction(id = "paste", label = "PASTE", glyph = "PS", selected = state.canPaste) { state.pasteCel(); canvasView?.requestRender() },
-                    BetaAction(id = "del", label = "DEL", glyph = "×") { state.removeFrame(); canvasView?.requestRender() },
+                    BetaAction(id = "dup", label = "DUP", glyph = "DP") { requestArtworkEdit(ArtworkEdit.DUPLICATE_CEL) },
+                    BetaAction(id = "copy", label = "COPY", glyph = "CP") {
+                        state.copyCel()
+                        android.widget.Toast.makeText(context, state.statusMessage ?: "CEL COPIED", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    BetaAction(id = "paste", label = "PASTE", glyph = "PS", selected = state.canPaste) { requestArtworkEdit(ArtworkEdit.PASTE_CEL) },
+                    BetaAction(id = "del", label = "DEL", glyph = "×") { requestArtworkEdit(ArtworkEdit.DELETE_FRAME) },
                     BetaAction(id = "loop", label = "LOOP", glyph = "∞", selected = state.scene.loop) { state.toggleLoop() },
                 ),
                 baseX = homes.getValue(BetaNode.FRAMES).x.dp,
@@ -758,13 +781,18 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 open = openNode == BetaNode.LAYERS,
                 onToggle = { openNode = openNode.toggle(BetaNode.LAYERS) },
                 actions = listOf(
+                    BetaAction(id = "stack", label = "STACK", glyph = "ST") {
+                        state.stop()
+                        showLayers = true
+                    },
                     BetaAction(id = "add", label = "ADD", glyph = "+") { state.addLayer(); canvasView?.requestRender() },
                     BetaAction(id = "next", label = "NEXT", glyph = "NX") {
                         val layers = state.scene.layers
                         val current = layers.indexOfFirst { it.id == state.activeLayerId }.coerceAtLeast(0)
-                        state.activeLayerId = layers[(current + 1) % layers.size].id
-                        state.refreshRenderSnapshot()
-                        canvasView?.requestRender()
+                        state.selectLayer(layers[(current + 1) % layers.size].id)
+                    },
+                    BetaAction(id = "lock", label = if (state.activeLayer.locked) "UNLOCK" else "LOCK", glyph = "LK", selected = state.activeLayer.locked) {
+                        state.toggleLayerLocked(state.activeLayerId)
                     },
                     BetaAction(id = "vis", label = "VISIBLE", glyph = "VS", selected = state.activeLayer.visible) {
                         state.toggleLayerVisible(state.activeLayerId)
@@ -776,7 +804,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         state.setLayerBlendMode(state.activeLayerId, next)
                         canvasView?.requestRender()
                     },
-                    BetaAction(id = "del", label = "DELETE", glyph = "×") { state.deleteLayer(state.activeLayerId); canvasView?.requestRender() },
+                    BetaAction(id = "del", label = "DELETE", glyph = "×") { requestArtworkEdit(ArtworkEdit.DELETE_LAYER) },
                 ),
                 baseX = homes.getValue(BetaNode.LAYERS).x.dp,
                 baseY = homes.getValue(BetaNode.LAYERS).y.dp,
@@ -1027,6 +1055,33 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         )
     }
 
+    if (showLayers) {
+        GlassLayersDialog(
+            state = state,
+            palette = palette,
+            onDelete = { requestArtworkEdit(ArtworkEdit.DELETE_LAYER) },
+            onDismiss = { showLayers = false },
+        )
+    }
+
+    pendingArtworkEdit?.let { pending ->
+        GlassArtworkConfirmation(
+            decision = pending.decision,
+            palette = palette,
+            onDismiss = { pendingArtworkEdit = null },
+            onConfirm = {
+                pendingArtworkEdit = null
+                if (pending.project == state.project && pending.layerId == state.activeLayerId &&
+                    pending.frame == state.currentFrame && state.executeArtworkEdit(pending.kind, confirmed = true)
+                ) {
+                    canvasView?.requestRender()
+                } else {
+                    android.widget.Toast.makeText(context, "Artwork changed · review the edit again.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
+    }
+
     if (showAnimation) {
         GlassAnimationDialog(
             state = state,
@@ -1190,3 +1245,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 }
+
+private data class PendingArtworkEdit(
+    val kind: ArtworkEdit,
+    val decision: ArtworkEditDecision.Confirm,
+    val project: Project,
+    val layerId: String,
+    val frame: Int,
+)

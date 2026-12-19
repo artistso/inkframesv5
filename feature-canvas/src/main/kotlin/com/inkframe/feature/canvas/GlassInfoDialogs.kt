@@ -16,6 +16,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.text.style.TextOverflow
+import com.inkframe.core.model.ArtworkEditDecision
+import com.inkframe.core.model.BlendMode
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import com.inkframe.core.model.OnionSkinSettings
@@ -97,6 +106,11 @@ internal fun GlassQuickHelpDialog(
         InfoBlock(
             heading = "FRAMES & TIMING",
             body = "Tap any slot on the perimeter frame board or drag across the bottom scrub rail. Use TIMING to adjust holds (1–8), apply Twos, Reverse and Ping-Pong, or open PREVIEW for FPS, loop range and onion skin controls.",
+            palette = palette,
+        )
+        InfoBlock(
+            heading = "LAYERS & ARTWORK",
+            body = "Open Layers → Stack to select, rename, reorder, lock, hide, blend and adjust a layer. Locked and hidden layers cannot receive paint, erase or fill. Destructive cel, frame and layer edits ask before replacing artwork.",
             palette = palette,
         )
         InfoBlock(
@@ -387,5 +401,117 @@ private fun AnimationSlider(
                 inactiveTrackColor = palette.stroke.copy(alpha = 0.45f),
             ),
         )
+    }
+}
+
+/** Layer ordering is top-to-bottom in the panel, matching the rendered stack. */
+@Composable
+internal fun GlassLayersDialog(
+    state: StudioState,
+    palette: BetaPalette,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val layer = state.activeLayer
+    val layers = state.scene.layers
+    val index = layers.indexOfFirst { it.id == layer.id }
+    var name by remember(layer.id, layer.name) { mutableStateOf(layer.name) }
+    GlassModalShell("LAYER STUDIO", "${layers.size} LAYERS · FRAME ${state.currentFrame + 1}",
+        palette, onDismiss, wide = true) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            ModalPill("+ ADD LAYER", palette, false) { state.addLayer() }
+            ModalPill("DONE", palette, true, onClick = onDismiss)
+        }
+        Text("TOP OF STACK", color = palette.rose, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+        for (item in layers.asReversed()) {
+            val selected = item.id == layer.id
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(InfoCardShape)
+                    .background(if (selected) palette.accent.copy(alpha = 0.24f) else Color(0x22FFF0F3))
+                    .border(1.dp, if (selected) palette.rim else palette.stroke.copy(alpha = 0.45f), InfoCardShape)
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    Modifier.weight(1f).clickable { state.selectLayer(item.id) }.padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(item.name, color = Color.White, fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${if (selected) "ACTIVE · " else ""}${(item.opacity * 100).roundToInt()}% · ${item.blendMode.displayName}",
+                        color = palette.dim, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                ModalPill(if (item.visible) "VISIBLE" else "HIDDEN", palette, item.visible) {
+                    state.toggleLayerVisible(item.id)
+                }
+                ModalPill(if (item.locked) "LOCKED" else "UNLOCKED", palette, item.locked) {
+                    state.toggleLayerLocked(item.id)
+                }
+            }
+        }
+        Text("ACTIVE LAYER", color = palette.rose, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(64) },
+                label = { Text("Name") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = palette.rim,
+                    unfocusedBorderColor = palette.stroke,
+                    focusedLabelColor = palette.rim,
+                    unfocusedLabelColor = palette.dim,
+                    cursorColor = palette.rim,
+                ),
+            )
+            ModalPill("RENAME", palette, false) { state.renameLayer(layer.id, name) }
+        }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (index < layers.lastIndex) ModalPill("MOVE UP", palette, false) { state.moveLayerUp(layer.id) }
+            if (index > 0) ModalPill("MOVE DOWN", palette, false) { state.moveLayerDown(layer.id) }
+            ModalPill("DELETE", palette, false, onClick = onDelete)
+        }
+        AnimationSlider("Opacity · ${(layer.opacity * 100).roundToInt()}%", layer.opacity, 0f..1f, palette) {
+            state.setLayerOpacity(layer.id, it)
+        }
+        Text("BLEND · ${layer.blendMode.displayName}", color = Color.White, fontSize = 12.sp)
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (mode in BlendMode.entries) {
+                ModalPill(mode.displayName.uppercase(), palette, layer.blendMode == mode) {
+                    state.setLayerBlendMode(layer.id, mode)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GlassArtworkConfirmation(
+    decision: ArtworkEditDecision.Confirm,
+    palette: BetaPalette,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    GlassModalShell("CONFIRM EDIT", "ARTWORK SAFETY", palette, onDismiss, wide = true) {
+        Text(decision.description, color = Color.White, fontSize = 14.sp, lineHeight = 21.sp)
+        Text("Pixel Undo does not restore structural edits.", color = palette.dim, fontSize = 12.sp)
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ModalPill("CANCEL", palette, true, onClick = onDismiss)
+            ModalPill(decision.actionLabel, palette, false, onClick = onConfirm)
+        }
     }
 }
