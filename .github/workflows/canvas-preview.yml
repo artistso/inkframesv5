@@ -1,0 +1,77 @@
+name: InkFrame canvas preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/canvas-drag-stability]
+permissions:
+  contents: read
+concurrency:
+  group: canvas-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      INKFRAME_APPLICATION_ID: com.inkframe.studio.preview
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager --install "platforms;android-34" "platforms;android-36" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: python3 tools/check_native_boundary.py
+      - name: Label the isolated preview on the Android launcher
+        run: |
+          mkdir -p app/src/debug/res/values
+          echo '<resources><string name="app_name">InkFrame Preview</string></resources>' > app/src/debug/res/values/preview.xml
+      - run: bash ./gradlew :app:compileReleaseKotlin test :app:assembleDebug --stacktrace --console=plain
+      - name: Check preview package, signature and native test results
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='com.inkframe.studio.preview'" "$RUNNER_TEMP/badging.txt"
+          grep -F "application-label:'InkFrame Preview'" "$RUNNER_TEMP/badging.txt"
+          grep -F "launchable-activity: name='com.inkframe.studio.SplashActivity'" "$RUNNER_TEMP/badging.txt"
+          if grep -F "android.permission.INTERNET" "$RUNNER_TEMP/badging.txt"; then exit 1; fi
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          tests = set()
+          for report in Path('.').glob('*/build/test-results/**/TEST-*.xml'):
+              for case in ElementTree.parse(report).iter('testcase'):
+                  if case.find('skipped') is None:
+                      tests.add((case.get('classname'), case.get('name')))
+          print(f'{len(tests)} distinct native test cases executed')
+          expected = {'quickBendPaintsTheFirstLegBeforeLift', 'longProjectUsesVisibleSlotsAndAbsoluteFrameNumbers',
+                      'reorderKeepsImportedLayerDrawingAndExposureTogether', 'resizingPreservesTheArtworkAnchorAndRotation',
+                      'overshootDoesNotLoseTheGrabPointAndCancellationRestoresIt'}
+          missing = expected.difference(name for _, name in tests)
+          if missing:
+              raise SystemExit(f'Missing regression tests: {missing}')
+          PY
+          cp "$apk" InkFrame-Preview.apk
+          sha256sum InkFrame-Preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InkFrame-canvas-preview
+          path: InkFrame-Preview.apk
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports
+          path: '**/build/reports/tests/'
+          retention-days: 7

@@ -39,4 +39,17 @@ class MultiFingerTapDetectorTest {
         detector.onPointerDown(1, 200f, 100f, pointerCount = 2, timeMs = 1020L)
         assertEquals(MultiFingerTapDetector.TapAction.NONE, detector.onAllPointersUp(timeMs = 1500L))
     }
+
+    @Test
+    fun onlyDeliberateNavigationCanHandOffToOneFinger() {
+        val detector = MultiFingerTapDetector(maxDriftPx = 8f)
+        detector.onPointerDown(6, 30f, 30f, 1, 0L)
+        detector.onPointerDown(2, 90f, 30f, 2, 20L)
+        detector.onPointerMove(2, 91f, 31f)
+        assertEquals(false, detector.canContinuePan)
+        detector.onPointerMove(6, 60f, 30f)
+        assertEquals(true, detector.canContinuePan)
+        assertEquals(MultiFingerTapDetector.TapAction.NONE, detector.onAllPointersUp(130L))
+        assertEquals(false, detector.canContinuePan)
+    }
 }

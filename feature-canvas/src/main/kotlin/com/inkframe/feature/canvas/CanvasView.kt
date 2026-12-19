@@ -112,12 +112,7 @@ class CanvasView(
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
-        viewW = w.toFloat()
-        viewH = h.toFloat()
-        if (!viewportInitialized || !userModifiedViewport) {
-            viewportInitialized = true
-            viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
-        }
+        updateViewSize(w, h)
         glThread?.shutdown()
         glThread = GlRenderThread(surface, w, h).also {
             it.start()
@@ -127,12 +122,7 @@ class CanvasView(
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
-        viewW = w.toFloat()
-        viewH = h.toFloat()
-        if (!viewportInitialized || !userModifiedViewport) {
-            viewportInitialized = true
-            viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
-        }
+        updateViewSize(w, h)
         glThread?.onSizeChanged(w, h)
     }
 
@@ -348,9 +338,10 @@ class CanvasView(
 
     private var viewport: ViewportTransform = ViewportTransform.IDENTITY
         set(value) {
+            val linearPartChanged = value.ax != field.ax || value.ay != field.ay
             field = value
             renderer.viewport = value
-            onViewportChanged?.invoke(value.scale, value.rotation)
+            if (linearPartChanged) onViewportChanged?.invoke(value.scale, value.rotation)
         }
 
     var onViewportChanged: ((scale: Float, rotationRad: Float) -> Unit)? = null
@@ -395,22 +386,37 @@ class CanvasView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        viewW = w.toFloat().coerceAtLeast(1f)
-        viewH = h.toFloat().coerceAtLeast(1f)
-        if (!viewportInitialized || !userModifiedViewport) {
-            viewportInitialized = true
-            viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
-            requestRender()
+        if (w > 0 && h > 0) updateViewSize(w, h)
+    }
+
+    // TextureView and its SurfaceTexture may both announce the same resize.
+    private fun updateViewSize(w: Int, h: Int) {
+        val width = w.toFloat()
+        val height = h.toFloat()
+        if (viewportInitialized && width == viewW && height == viewH) return
+        val next = if (viewportInitialized && userModifiedViewport) {
+            viewport.resized(viewW, viewH, width, height)
+        } else {
+            ViewportTransform.fit(canvasW, canvasH, width, height)
         }
+        viewW = width
+        viewH = height
+        viewportInitialized = true
+        viewport = next
+        // The texture callback wakes GL with the matching dimensions. Requesting a
+        // draw from layout here could present the new transform on the old surface.
     }
 
     // --- Input arbitration: 1 pointer draws, 2+ pointers pan/zoom/rotate/tap -
 
-    private enum class Mode { IDLE, DRAW, NAVIGATE }
+    private enum class Mode { IDLE, DRAW, NAVIGATE, CONTINUE_PAN }
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
+    private var lastDrawSample: InputSample? = null
     private var activeStrokeCfg: StrokeConfig? = null
-    private val multiFingerTap = MultiFingerTapDetector()
+    private val multiFingerTap = MultiFingerTapDetector(
+        maxDriftPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+    )
 
     private var navIdA = -1
     private var navIdB = -1
@@ -451,7 +457,17 @@ class CanvasView(
                 orient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
             }
             val pressure = if (p <= 0f) 0.5f else p
-            return InputSample(toCanvas(x, y), pressure, event.eventTime, tilt, orient)
+            val time = if (hist < 0) event.eventTime else event.getHistoricalEventTime(hist)
+            return InputSample(toCanvas(x, y), pressure, time, tilt, orient)
+        }
+
+        // Up events may carry a final movement, even when Android batched the preceding moves.
+        if (event.actionMasked == MotionEvent.ACTION_MOVE ||
+            event.actionMasked == MotionEvent.ACTION_POINTER_UP || event.actionMasked == MotionEvent.ACTION_UP
+        ) {
+            for (i in 0 until event.pointerCount) {
+                multiFingerTap.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i))
+            }
         }
 
         when (event.actionMasked) {
@@ -491,7 +507,7 @@ class CanvasView(
                         val contactBrush = brushForStylusTool(cfg.brush, toolType)
                         renderer.post(
                             CanvasRenderer.EngineEvent.Begin(
-                                cfg.targetSurfaceId, contactBrush, cfg.color, sample(0),
+                                cfg.targetSurfaceId, contactBrush, cfg.color, sample(0).also { lastDrawSample = it },
                             ),
                         )
                         requestRender()
@@ -520,9 +536,6 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_MOVE -> {
-                for (i in 0 until event.pointerCount) {
-                    multiFingerTap.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i))
-                }
                 when (mode) {
                     Mode.DRAW -> {
                         val vx = event.getX(0); val vy = event.getY(0)
@@ -531,18 +544,16 @@ class CanvasView(
                         for (h in 0 until event.historySize) {
                             renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0, h)))
                         }
-                        renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0)))
+                        renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0).also { lastDrawSample = it }))
                         requestRender()
                     }
-                    Mode.NAVIGATE -> {
-                        updateNavigation(event)
-                        requestRender()
-                    }
+                    Mode.NAVIGATE, Mode.CONTINUE_PAN -> updateNavigation(event)
                     Mode.IDLE -> Unit
                 }
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
+                if (mode == Mode.NAVIGATE) updateNavigation(event)
                 if (event.pointerCount - 1 >= 2) {
                     val upIdx = event.actionIndex
                     val remaining = (0 until event.pointerCount).filter { it != upIdx }
@@ -550,6 +561,13 @@ class CanvasView(
                     navIdB = event.getPointerId(remaining[1])
                     prevAx = event.getX(remaining[0]); prevAy = event.getY(remaining[0])
                     prevBx = event.getX(remaining[1]); prevBy = event.getY(remaining[1])
+                } else if (mode == Mode.NAVIGATE && multiFingerTap.canContinuePan) {
+                    val remaining = if (event.actionIndex == 0) 1 else 0
+                    navIdA = event.getPointerId(remaining)
+                    navIdB = -1
+                    prevAx = event.getX(remaining)
+                    prevAy = event.getY(remaining)
+                    mode = Mode.CONTINUE_PAN
                 } else {
                     mode = Mode.IDLE
                     navIdA = -1; navIdB = -1
@@ -558,7 +576,16 @@ class CanvasView(
 
             MotionEvent.ACTION_UP -> {
                 telemetry.recordTouchUp()
+                if (mode == Mode.CONTINUE_PAN) updateNavigation(event)
                 if (mode == Mode.DRAW) {
+                    // A fast flick can have a different lift coordinate with no last MOVE.
+                    // Keep the last contact pressure when the driver reports zero on lift.
+                    val previous = lastDrawSample
+                    val lift = sample(0)
+                    if (previous != null && previous.pos != lift.pos) {
+                        val end = if (event.getPressure(0) > 0f) lift else lift.copy(pressure = previous.pressure)
+                        renderer.post(CanvasRenderer.EngineEvent.Extend(end))
+                    }
                     renderer.post(
                         CanvasRenderer.EngineEvent.End { committed ->
                             if (committed) post { onArtworkChanged?.invoke() }
@@ -572,6 +599,7 @@ class CanvasView(
                     }
                 }
                 multiFingerTap.reset()
+                lastDrawSample = null
                 physicalEraserStroke = false
                 activeStrokeCfg = null
                 mode = Mode.IDLE
@@ -585,6 +613,7 @@ class CanvasView(
                     renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
                 }
                 multiFingerTap.reset()
+                lastDrawSample = null
                 physicalEraserStroke = false
                 activeStrokeCfg = null
                 mode = Mode.IDLE
@@ -609,9 +638,20 @@ class CanvasView(
      * Simultaneous two-finger pan, pinch-zoom, and free 360-degree rotation.
      */
     private fun updateNavigation(event: MotionEvent) {
+        if (!multiFingerTap.canContinuePan) return
         val ia = event.findPointerIndex(navIdA)
+        if (ia < 0) return
+        if (mode == Mode.CONTINUE_PAN) {
+            val x = event.getX(ia)
+            val y = event.getY(ia)
+            viewport = viewport.pan(x - prevAx, y - prevAy)
+            prevAx = x
+            prevAy = y
+            requestRender()
+            return
+        }
         val ib = event.findPointerIndex(navIdB)
-        if (ia < 0 || ib < 0) return
+        if (ib < 0) return
         val curA = Vec2(event.getX(ia), event.getY(ia))
         val curB = Vec2(event.getX(ib), event.getY(ib))
         val prevA = Vec2(prevAx, prevAy)
@@ -625,7 +665,7 @@ class CanvasView(
 
         userModifiedViewport = true
         viewport = next
-
+        requestRender()
         prevAx = curA.x; prevAy = curA.y
         prevBx = curB.x; prevBy = curB.y
     }

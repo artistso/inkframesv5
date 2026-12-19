@@ -124,4 +124,25 @@ class StrokeProcessorTest {
         assertTrue("expected tilted dab wider than base 20px", tilted[0].size > 25f)
         assertEquals(1.2f, tilted[0].rotationRad, 1e-3f)
     }
+
+    @Test
+    fun quickBendPaintsTheFirstLegBeforeLift() {
+        val sp = StrokeProcessor(brush())
+        sp.add(sample(0f, 0f))
+        sp.add(sample(40f, 0f))
+        val firstLeg = sp.add(sample(40f, 40f))
+        assertTrue(firstLeg.any { it.center.x in 16f..24f && abs(it.center.y) < 5f })
+        val last = sp.finish().last().center
+        assertEquals(40f, last.x, 1f)
+        assertEquals(40f, last.y, 1f)
+    }
+
+    @Test
+    fun fastStrokeWithRepeatedLiftHasNoGapAfterInitialDab() {
+        val sp = StrokeProcessor(brush())
+        val dabs = sp.add(sample(0f, 0f)) + sp.add(sample(90f, 0f)) +
+            sp.add(sample(90f, 0f)) + sp.finish()
+        assertTrue(dabs.size > 40)
+        assertTrue(dabs.zipWithNext().all { (a, b) -> a.center.distanceTo(b.center) < 2.1f })
+    }
 }

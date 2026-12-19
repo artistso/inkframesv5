@@ -233,7 +233,7 @@ captures pinch-zoom, two-finger rotation, and pan simultaneously (`applyGesture`
   (`inverseCoeffs_matchViewToCanvas`) asserts the shader's inverse equals `viewToCanvas`
   exactly, guaranteeing the painted point is under the finger.
 - **Arbitration (`CanvasView`):** one pointer draws; a second pointer abandons the wet
-  stroke and switches to NAVIGATE; lifting back to one pointer idles. Zoom is clamped
+  stroke and switches to NAVIGATE; after motion exceeds touch slop, the remaining pointer can continue to pan until lift. A tap idles on the first lift and cannot start a stroke. Zoom is clamped
   about the gesture midpoint (`withScaleClamped`) so it can't run away.
 - **Defaults:** the view fits the canvas on first layout (`fit`); the toolbar exposes
   Fit and tap-to-100%, with a live zoom %.
@@ -508,7 +508,16 @@ FloodFill (core-common, pure)          PaintEngine (GL)                CanvasVie
 - 10 fill behaviours (enclosed regions, borders, concave/snake connectivity, tolerance,
   dirty-rect bounds, large-region safety) are unit-tested without GL.
 
-## 2n. Drag-to-move cels
+## 2n. Moving frames and cels
+
+The Glass Horizon perimeter uses `TimelineDrag.DropTargets` to preview and commit a
+whole-frame move across all layers via `StudioState.moveFrame`. Coordinates are
+relative to the grabbed slot and are measured in pixels. Drops require an existing frame within 20 dp.
+Ties, the source and empty slots cancel the move. For projects longer than
+120 frames, the board displays a bounded window with absolute labels. The floating
+rail uses `TimelineDrag.ScrubTrack` for hold-weighted seeking across the entire scene.
+
+### Linear strip geometry
 
 Reorder drawings on the exposure sheet by dragging a frame cell:
 

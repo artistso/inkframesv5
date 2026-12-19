@@ -24,7 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 internal enum class BetaNode(val label: String, val glyph: String) {
@@ -270,9 +269,6 @@ internal fun ClosedBetaNode(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    var isDragging by remember { mutableStateOf(false) }
-    var liveOffsetX by remember(dragOffsetPx.x) { mutableFloatStateOf(dragOffsetPx.x) }
-    var liveOffsetY by remember(dragOffsetPx.y) { mutableFloatStateOf(dragOffsetPx.y) }
 
     val openProgress by animateFloatAsState(
         targetValue = if (open) 1f else 0f,
@@ -288,9 +284,9 @@ internal fun ClosedBetaNode(
     val maxX = with(density) { (maxWidth - 66.dp - baseX).toPx() }
     val minY = with(density) { (10.dp - baseY).toPx() }
     val maxY = with(density) { (maxHeight - 86.dp - baseY).toPx() }
-
-    val currentCenterX = with(density) { baseX.toPx() + liveOffsetX + 28.dp.toPx() }
-    val currentCenterY = with(density) { baseY.toPx() + liveOffsetY + 28.dp.toPx() }
+    val floating = rememberFloatingDrag(dragOffsetPx, minX, maxX, minY, maxY, onDragOffsetChange)
+    val currentCenterX = with(density) { baseX.toPx() + floating.position.x + 28.dp.toPx() }
+    val currentCenterY = with(density) { baseY.toPx() + floating.position.y + 28.dp.toPx() }
     val workspaceW = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
     val workspaceH = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
 
@@ -314,7 +310,7 @@ internal fun ClosedBetaNode(
     Box(
         modifier = modifier
             .offset(x = baseX, y = baseY)
-            .offset { IntOffset(liveOffsetX.roundToInt(), liveOffsetY.roundToInt()) },
+            .offset { IntOffset(floating.position.x.roundToInt(), floating.position.y.roundToInt()) },
         contentAlignment = Alignment.Center,
     ) {
         // 1. Continuous luminous prismatic golden-ratio seashell spiral spine + branch filaments
@@ -417,27 +413,10 @@ internal fun ClosedBetaNode(
         Box(
             modifier = Modifier
                 .size(puckSizeDp)
-                .concaveFrostedPuck(palette = palette, active = open || isDragging)
+                .concaveFrostedPuck(palette = palette, active = open || floating.active)
                 .clip(CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 128.dp)
-                .pointerInput(node, minX, maxX, minY, maxY) {
-                    detectDragGestures(
-                        onDragStart = { isDragging = true },
-                        onDragEnd = {
-                            isDragging = false
-                            onDragOffsetChange(Offset(liveOffsetX, liveOffsetY))
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                            onDragOffsetChange(Offset(liveOffsetX, liveOffsetY))
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            liveOffsetX = (liveOffsetX + dragAmount.x).coerceIn(minX, maxX)
-                            liveOffsetY = (liveOffsetY + dragAmount.y).coerceIn(minY, maxY)
-                        },
-                    )
-                }
+                .then(floating.handle())
                 .clickable(onClick = onToggle),
             contentAlignment = Alignment.Center,
         ) {
@@ -473,15 +452,17 @@ internal fun ClosedBetaKid(
     onReattach: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var dragging by remember { mutableStateOf(false) }
-    var dragDeltaX by remember { mutableFloatStateOf(0f) }
-    var dragDeltaY by remember { mutableFloatStateOf(0f) }
-    val totalX = baseOffsetPx.x + dragDeltaX
-    val totalY = baseOffsetPx.y + dragDeltaY
+    // The spiral is animated. Its changing position must not restart a live gesture.
+    val latestBase by rememberUpdatedState(baseOffsetPx)
+    val detach by rememberUpdatedState(onDetach)
+    val reattach by rememberUpdatedState(onReattach)
+    var heldPosition by remember(action.id, detached) { mutableStateOf<Offset?>(null) }
+    val dragging = heldPosition != null
+    val position = heldPosition ?: baseOffsetPx
 
     Box(
         modifier = modifier
-            .offset { IntOffset(totalX.roundToInt(), totalY.roundToInt()) },
+            .offset { IntOffset(position.x.roundToInt(), position.y.roundToInt()) },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -494,35 +475,26 @@ internal fun ClosedBetaKid(
                 )
                 .clip(CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 88.dp)
-                .pointerInput(baseOffsetPx, detached) {
+                .pointerInput(action.id, detached, reattachThresholdPx) {
+                    var origin = Offset.Zero
                     detectDragGestures(
                         onDragStart = {
-                            dragging = true
-                            dragDeltaX = 0f
-                            dragDeltaY = 0f
+                            origin = latestBase
+                            heldPosition = origin
                         },
                         onDragEnd = {
-                            val finalOff = Offset(baseOffsetPx.x + dragDeltaX, baseOffsetPx.y + dragDeltaY)
-                            val distFromParent = hypot(finalOff.x.toDouble(), finalOff.y.toDouble()).toFloat()
-                            val moved = hypot(dragDeltaX.toDouble(), dragDeltaY.toDouble()).toFloat()
-                            dragging = false
-                            dragDeltaX = 0f
-                            dragDeltaY = 0f
-                            if (detached && distFromParent <= reattachThresholdPx) {
-                                onReattach()
-                            } else if (moved > 18f) {
-                                onDetach(finalOff)
+                            val end = heldPosition ?: origin
+                            heldPosition = null
+                            if (detached && end.getDistance() <= reattachThresholdPx) {
+                                reattach()
+                            } else if (detached || (end - origin).getDistance() > 10.dp.toPx()) {
+                                detach(end)
                             }
                         },
-                        onDragCancel = {
-                            dragging = false
-                            dragDeltaX = 0f
-                            dragDeltaY = 0f
-                        },
-                        onDrag = { change, dragAmount ->
+                        onDragCancel = { heldPosition = null },
+                        onDrag = { change, amount ->
                             change.consume()
-                            dragDeltaX += dragAmount.x
-                            dragDeltaY += dragAmount.y
+                            heldPosition = (heldPosition ?: origin) + amount
                         },
                     )
                 }

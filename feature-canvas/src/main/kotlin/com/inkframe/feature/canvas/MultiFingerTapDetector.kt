@@ -21,6 +21,9 @@ internal class MultiFingerTapDetector(
     private var exceededDrift = false
     private val downPositions = HashMap<Int, Pair<Float, Float>>()
 
+    /** Only an established navigation gesture may hand off to the remaining finger. */
+    val canContinuePan: Boolean get() = active && exceededDrift && maxPointers >= 2
+
     fun reset() {
         active = false
         startTimeMs = 0L

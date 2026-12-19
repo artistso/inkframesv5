@@ -153,4 +153,51 @@ class StudioStatePlaybackTest {
             activeSceneId = scene.id,
         )
     }
+
+    @Test
+    fun reorderKeepsImportedLayerDrawingAndExposureTogether() {
+        val state = StudioState()
+        val project = twoFrameProject()
+        val scene = project.scenes.single()
+        val layers = scene.layers + Layer(id = "shadow", name = "Shadow")
+        state.replaceProject(project.copy(scenes = listOf(scene.copy(layers = layers))))
+        state.bindFrameActiveLayers(listOf("layer", "shadow"))
+        state.setFrame(1)
+        state.moveFrame(0, 1)
+        assertEquals(1, state.currentFrame)
+        assertEquals("layer", state.activeLayerId)
+        assertEquals(10L, state.activeLayer.cels[1]!!.surfaceId)
+        assertEquals(4, state.currentHold)
+        state.setFrame(0)
+        assertEquals("shadow", state.activeLayerId)
+        state.insertFrame()
+        state.setFrame(2)
+        assertEquals("layer", state.activeLayerId)
+        state.removeFrame()
+        assertEquals(listOf("shadow", "shadow"), state.frameActiveLayerIds)
+    }
+
+    @Test
+    fun duplicateAtEndCanBeDraggedAndMirroredOnAnImportedTimeline() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        state.bindFrameActiveLayers(listOf("layer", "layer"))
+        state.moveFrame(0, 1)
+        state.duplicateCelToNextFrame()
+        state.moveFrame(2, 0)
+        state.pingPongScene()
+        state.reverseScene()
+        assertEquals(4, state.frameActiveLayerIds.size)
+        assertEquals(state.scene.frameCount, state.frameActiveLayerIds.size)
+        assertTrue(state.frameActiveLayerIds.all { it == "layer" })
+    }
+
+    @Test
+    fun invalidDropDoesNotMoveTheLastFrame() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        val before = state.project
+        state.moveFrame(0, 2)
+        assertEquals(before, state.project)
+    }
 }

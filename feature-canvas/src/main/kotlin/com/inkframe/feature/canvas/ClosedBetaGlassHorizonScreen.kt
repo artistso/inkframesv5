@@ -484,8 +484,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val canvasHeightLimit = maxHeight * if (state.zenMode) 0.86f else 0.64f
         val baseCanvasWidth = minOf(canvasWidthLimit, canvasHeightLimit * documentAspect)
         val baseCanvasHeight = baseCanvasWidth / documentAspect
-        val canvasWidth = (baseCanvasWidth + stageWidthDeltaDp.dp).coerceIn(200.dp, maxWidth * 0.90f)
-        val canvasHeight = (baseCanvasHeight + stageHeightDeltaDp.dp).coerceIn(150.dp, maxHeight * 0.84f)
+        val bounds = remember(maxWidth, maxHeight) {
+            StageBounds(maxWidth.value * 0.90f, maxHeight.value * 0.84f)
+        }
+        val canvasWidth = bounds.width(baseCanvasWidth.value + stageWidthDeltaDp).dp
+        val canvasHeight = bounds.height(baseCanvasHeight.value + stageHeightDeltaDp).dp
         val frameWidth = canvasWidth + 28.dp
         val frameHeight = canvasHeight + 28.dp
         val stageTop = if (state.zenMode) {
@@ -567,15 +570,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             onResizeStageDelta = { dwPx, dhPx, proportional ->
                 val dw = with(density) { dwPx.toDp().value }
                 val dh = with(density) { dhPx.toDp().value }
-                if (proportional) {
-                    val dominant = if (kotlin.math.abs(dw) >= kotlin.math.abs(dh)) dw else dh * documentAspect
-                    stageWidthDeltaDp = (stageWidthDeltaDp + dominant).coerceIn(-180f, 340f)
-                    stageHeightDeltaDp = (stageHeightDeltaDp + dominant / documentAspect).coerceIn(-140f, 280f)
-                } else {
-                    stageWidthDeltaDp = (stageWidthDeltaDp + dw).coerceIn(-180f, 340f)
-                    stageHeightDeltaDp = (stageHeightDeltaDp + dh).coerceAtLeast(-140f).coerceAtMost(280f)
-                }
-                canvasView?.fitToScreen()
+                val (w, h) = bounds.resize(
+                    bounds.width(baseCanvasWidth.value + stageWidthDeltaDp),
+                    bounds.height(baseCanvasHeight.value + stageHeightDeltaDp),
+                    dw, dh, proportional,
+                )
+                stageWidthDeltaDp = w - baseCanvasWidth.value
+                stageHeightDeltaDp = h - baseCanvasHeight.value
             },
             onRotateDeltaDeg = { deltaDeg -> canvasView?.rotateByDegrees(deltaDeg) },
             onResetRotation = { canvasView?.snapRotationZero() },

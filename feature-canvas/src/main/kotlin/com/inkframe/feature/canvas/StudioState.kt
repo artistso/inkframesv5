@@ -190,7 +190,7 @@ class StudioState : ViewModel() {
         private set
 
     fun bindFrameActiveLayers(ids: List<String>) {
-        frameActiveLayerIds = ids
+        frameActiveLayerIds = if (ids.isEmpty()) emptyList() else List(scene.frameCount) { ids.getOrNull(it).orEmpty() }
         revealFrameLayer()
     }
 
@@ -380,6 +380,7 @@ class StudioState : ViewModel() {
             updateScene { currentScene ->
                 TimelineOps.insertFrames(currentScene, currentScene.frameCount, to - currentScene.frameCount + 1)
             }
+            if (frameActiveLayerIds.isNotEmpty()) frameActiveLayerIds = frameActiveLayerIds + activeLayerId
         }
         updateScene { TimelineOps.setHold(it, to, sourceHold) }
         updateLayer(activeLayerId) { TimelineOps.duplicateCel(it, currentFrame, to, newId) }
@@ -403,15 +404,22 @@ class StudioState : ViewModel() {
             val inserted = TimelineOps.insertFrames(currentScene, insertionFrame, 1)
             inserted.copy(playbackRange = PlaybackOps.fullRange(inserted.frameCount))
         }
-        currentFrame = insertionFrame
-        playbackTicksRemaining = currentHold
+        if (frameActiveLayerIds.isNotEmpty()) {
+            frameActiveLayerIds = frameActiveLayerIds.toMutableList().apply {
+                add(insertionFrame, activeLayerId)
+            }
+        }
+        setFrame(insertionFrame)
         isPlaying = false
     }
 
     fun removeFrame() {
+        if (scene.frameCount <= 1) return
+        if (currentFrame in frameActiveLayerIds.indices) {
+            frameActiveLayerIds = frameActiveLayerIds.toMutableList().apply { removeAt(currentFrame) }
+        }
         updateScene { TimelineOps.removeFrames(it, currentFrame, 1) }
-        currentFrame = currentFrame.coerceIn(0, scene.frameCount - 1)
-        playbackTicksRemaining = currentHold
+        setFrame(currentFrame)
     }
 
     fun extendExposure(holdFrames: Int = 1) {
@@ -427,15 +435,18 @@ class StudioState : ViewModel() {
     }
 
     fun reverseScene() {
+        frameActiveLayerIds = frameActiveLayerIds.reversed()
         updateScene { TimelineOps.reverseFrames(it) }
-        currentFrame = (scene.frameCount - 1 - currentFrame).coerceIn(0, scene.frameCount - 1)
-        playbackTicksRemaining = currentHold
+        setFrame(scene.frameCount - 1 - currentFrame)
         statusMessage = "TIMING · REVERSED"
     }
 
     fun pingPongScene() {
         val before = scene.frameCount
         updateScene { TimelineOps.pingPong(it) }
+        if (frameActiveLayerIds.isNotEmpty() && scene.frameCount > before) {
+            frameActiveLayerIds = frameActiveLayerIds + List(scene.frameCount - before) { frameActiveLayerIds[before - 2 - it] }
+        }
         playbackTicksRemaining = currentHold
         statusMessage = if (scene.frameCount > before) {
             "TIMING · PING-PONG (${scene.frameCount} FRAMES)"
@@ -447,13 +458,14 @@ class StudioState : ViewModel() {
     fun moveFrame(from: Int, to: Int) {
         val n = scene.frameCount
         if (n <= 1) return
-        val src = from.coerceIn(0, n - 1)
-        val dst = to.coerceIn(0, n - 1)
-        if (src == dst) return
-        updateScene { TimelineOps.moveFrame(it, src, dst) }
-        currentFrame = dst
-        playbackTicksRemaining = currentHold
-        refreshRenderSnapshot()
+        if (from !in 0 until n || to !in 0 until n || from == to) return
+        if (frameActiveLayerIds.isNotEmpty()) {
+            frameActiveLayerIds = frameActiveLayerIds.toMutableList()
+                .apply { add(to, removeAt(from)) }
+        }
+        isPlaying = false
+        updateScene { TimelineOps.moveFrame(it, from, to) }
+        setFrame(to)
     }
 
     fun updateLayer(id: String, transform: (Layer) -> Layer) {

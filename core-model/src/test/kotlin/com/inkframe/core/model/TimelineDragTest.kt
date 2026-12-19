@@ -75,4 +75,39 @@ class TimelineDragTest {
     fun frameAt_rejectsNonPositiveCellWidth() {
         TimelineDrag.frameAt(0f, 8, 0f, gap)
     }
+
+    @Test
+    fun longProjectUsesVisibleSlotsAndAbsoluteFrameNumbers() {
+        val start = TimelineDrag.windowStart(120, 121, 120)
+        assertEquals(1, start)
+        val board = TimelineDrag.DropTargets(List(120) { it * 20f to 0f }, 121, 18f)
+        assertEquals(120, start + board.target(118, 20f, 0f)!!)
+        assertNull(board.target(120, 0f, 0f))
+        assertEquals(0, TimelineDrag.windowStart(35, 36, 120))
+        assertEquals(120, TimelineDrag.windowStart(143, 250, 120))
+    }
+
+    @Test
+    fun dropRejectsSourceEmptySlotTiesAndCanvasInterior() {
+        val board = TimelineDrag.DropTargets(listOf(0f to 0f, 18f to 0f, 28f to 0f), 2, 20f)
+        assertNull(board.target(0, 2f, 0f))
+        assertNull(board.target(0, 9f, 0f))
+        assertNull(board.target(0, 28f, 0f))
+        assertNull(board.target(0, 18f, 40f))
+        assertEquals(1, board.target(0, 17f, 2f))
+        assertEquals(0, board.target(1, -18f, 0f))
+    }
+
+    @Test
+    fun scrubRespectsHoldsSkipsRepeatsAndUsesLiveWidth() {
+        val track = TimelineDrag.ScrubTrack(listOf(1, 3, 1))
+        assertEquals(0, track.seek(-1f, 100f, 2))
+        assertEquals(1, track.seek(20f, 100f, 0))
+        assertNull(track.seek(79f, 100f, 1))
+        assertEquals(2, track.seek(80f, 100f, 1))
+        assertEquals(1, track.seek(80f, 200f, 2))
+        assertEquals(2, track.seek(110f, 100f, 0))
+        assertNull(track.seek(10f, 0f, 0))
+        assertEquals(0.5f, track.center(1), 0.001f)
+    }
 }

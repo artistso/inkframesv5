@@ -35,7 +35,8 @@ data class Dab(val center: Vec2, val size: Float, val rotationRad: Float, val fl
  * flushed so strokes reach the pen-up position instead of visually stopping short.
  */
 class StrokeProcessor(private val brush: Brush) {
-    private val raw = ArrayList<InputSample>()
+    // Only the current Catmull-Rom window is needed, even on very long strokes.
+    private val raw = ArrayList<InputSample>(4)
     private var smoothed: Vec2? = null
     private var distanceSinceLastDab = 0f
     private var lastCurvePoint: Vec2? = null
@@ -55,6 +56,7 @@ class StrokeProcessor(private val brush: Brush) {
         val prev = smoothed
         val sm = if (prev == null) sample.pos else lerp(prev, sample.pos, 1f - s)
         smoothed = sm
+        if (raw.size == 4) raw.removeAt(0)
         raw.add(
             InputSample(
                 pos = sm,
@@ -72,7 +74,10 @@ class StrokeProcessor(private val brush: Brush) {
             lastDabPoint = dab.center
             return listOf(dab)
         }
-        if (raw.size < 4) return emptyList()
+        if (raw.size == 2) return emptyList()
+        // At the first bend there is no earlier neighbour. Duplicate the first point
+        // to emit segment 0→1 now, before the four-point window starts at 1→2.
+        if (raw.size == 3) return resampleSegment(raw[0], raw[0], raw[1], raw[2], forceEnd = false)
 
         val n = raw.size
         return resampleSegment(raw[n - 4], raw[n - 3], raw[n - 2], raw[n - 1], forceEnd = false)
