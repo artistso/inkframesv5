@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Native Android — Glass Horizon studio polish
+- The landscape studio reserves space for the title, command cluster, side nodes, and bottom scrub rail so those controls stay off the OpenGL stage on a 14.6-inch tablet and on smaller landscape tablets.
+- Command pills and primary nodes use 48 dp-class touch targets. The command cluster uses the closed-beta labels CENTER and SCRUB, and a status line names the active brush, layer, opacity, blend mode, visibility, frame, and hold.
+- Frame glass keeps the 14 dp optical padding, rose border, inner rim, and deep shadow. Circular canvas mode still stores rectangular bounds, and strokes, fills, and the eyedropper ignore points outside the inscribed ellipse.
+
 ### Native Android — Tab S12 Ultra debug APK and stylus ownership
 - Pushes to main publish the debug APK as the Actions artifact `Inkframe-Tab-S12-Ultra-APK`.
 - An S Pen or eraser stroke stays active when a palm touches the glass. A cancelled stroke rolls back a blank cel that was reserved for that stroke.

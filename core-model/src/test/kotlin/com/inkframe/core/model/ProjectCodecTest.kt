@@ -1,7 +1,9 @@
 package com.inkframe.core.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProjectCodecTest {
@@ -42,6 +44,31 @@ class ProjectCodecTest {
     }
 
     @Test
+    fun roundTrip_preservesCircularCanvasFlagAndRectangularBounds() {
+        val original = sampleProject().let { project ->
+            project.copy(canvas = project.canvas.copy(isCircular = true))
+        }
+        val restored = ProjectCodec.fromJsonString(ProjectCodec.toJsonString(original))
+        assertTrue(restored.canvas.isCircular)
+        assertEquals(1920, restored.canvas.widthPx)
+        assertEquals(1080, restored.canvas.heightPx)
+        assertEquals(original.canvas, restored.canvas)
+    }
+
+    @Test
+    fun missingCircularFlagDecodesAsRectangle() {
+        val json = """
+          {"version":2,"id":"p","name":"x",
+           "canvas":{"width":1024,"height":768,"fps":12},
+           "scenes":[{"id":"s","name":"S","frameCount":1,"layers":[{"id":"l","name":"L","cels":[]}]}]}
+        """.trimIndent()
+        val project = ProjectCodec.fromJsonString(json)
+        assertFalse(project.canvas.isCircular)
+        assertEquals(1024, project.canvas.widthPx)
+        assertEquals(768, project.canvas.heightPx)
+    }
+
+    @Test
     fun roundTrip_preservesEverything() {
         val original = sampleProject()
         val restored = ProjectCodec.fromJsonString(ProjectCodec.toJsonString(original))
@@ -49,6 +76,7 @@ class ProjectCodecTest {
         assertEquals(original.id, restored.id)
         assertEquals(original.name, restored.name)
         assertEquals(original.canvas, restored.canvas)
+        assertFalse(restored.canvas.isCircular)
         assertEquals(original.activeSceneId, restored.activeSceneId)
         assertEquals(original.createdAtEpochMs, restored.createdAtEpochMs)
         assertEquals(original.modifiedAtEpochMs, restored.modifiedAtEpochMs)

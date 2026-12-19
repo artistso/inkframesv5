@@ -97,12 +97,22 @@ internal fun ClosedBetaStage(
         Box(
             modifier = Modifier
                 .size(frameWidth, frameHeight)
-                .shadow(28.dp, frameShape, clip = false)
+                .shadow(32.dp, frameShape, clip = false, ambientColor = Color(0xCC14000E), spotColor = Color(0xE614000E))
                 .clip(frameShape)
-                .background(UiBrush.linearGradient(listOf(palette.glassStrong, palette.glassFill, Color(0x5514000E))))
+                .background(
+                    UiBrush.linearGradient(
+                        colors = listOf(palette.glassStrong, palette.glassFill, Color(0x6614000E)),
+                    ),
+                )
                 .border(1.dp, palette.stroke, frameShape)
-                .padding(14.dp),
+                .border(1.dp, palette.rim.copy(alpha = 0.42f), frameShape)
+                .padding(GlassHorizonLayout.FRAME_PADDING_DP.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), frameShape),
+            )
             Box(
                 modifier = Modifier
                     .size(canvasWidth, canvasHeight)
@@ -549,7 +559,7 @@ internal fun FloatingGlassTimeline(
             .offset(x = baseX, y = baseY)
             .offset { IntOffset(liveX.roundToInt(), liveY.roundToInt()) }
             .width(barWidth)
-            .height(48.dp)
+            .height(GlassHorizonLayout.SCRUB_HEIGHT_DP.dp)
             .shadow(16.dp, shape, clip = false)
             .clip(shape)
             .background(UiBrush.verticalGradient(listOf(Color(0x6814000E), Color(0x4C14000E))))
@@ -703,7 +713,7 @@ private fun RailStepButton(
 ) {
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(40.dp)
             .concaveFrostedPuck(palette = palette, active = selected)
             .clip(CircleShape)
             .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)

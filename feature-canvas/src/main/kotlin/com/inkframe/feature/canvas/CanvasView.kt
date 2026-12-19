@@ -15,6 +15,7 @@ import android.view.TextureView
 import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.ViewportTransform
 import com.inkframe.core.model.Brush
+import com.inkframe.core.model.CanvasMask
 import com.inkframe.core.model.ExportPlanner
 import com.inkframe.core.model.Project
 import com.inkframe.core.model.ProjectPackage
@@ -432,6 +433,11 @@ class CanvasView(
 
     private fun toCanvas(vx: Float, vy: Float): Vec2 = viewport.viewToCanvas(Vec2(vx, vy))
 
+    private fun acceptsCanvasPoint(vx: Float, vy: Float): Boolean {
+        val canvas = toCanvas(vx, vy)
+        return CanvasMask.contains(canvas.x, canvas.y, canvasW, canvasH, renderer.isCircular)
+    }
+
     private fun toolLabel(toolType: Int): String = when (toolType) {
         MotionEvent.TOOL_TYPE_STYLUS -> "STYLUS"
         MotionEvent.TOOL_TYPE_ERASER -> "ERASER"
@@ -487,14 +493,21 @@ class CanvasView(
                         mode = Mode.IDLE
                         physicalEraserStroke = false
                         activeStrokeCfg = null
-                        sampleColorAtView(vx, vy)
+                        if (acceptsCanvasPoint(vx, vy)) sampleColorAtView(vx, vy)
                     }
                     fillActive -> {
                         mode = Mode.IDLE
                         physicalEraserStroke = false
-                        val cfg = strokeConfig()
+                        if (acceptsCanvasPoint(vx, vy)) {
+                            val cfg = strokeConfig()
+                            activeStrokeCfg = null
+                            floodFillAtView(vx, vy, cfg)
+                        }
+                    }
+                    !acceptsCanvasPoint(vx, vy) -> {
+                        mode = Mode.IDLE
+                        physicalEraserStroke = false
                         activeStrokeCfg = null
-                        floodFillAtView(vx, vy, cfg)
                     }
                     else -> {
                         val cfg = strokeConfig()
@@ -554,9 +567,15 @@ class CanvasView(
                             val cPos = toCanvas(vx, vy)
                             telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
                             for (h in 0 until event.historySize) {
-                                renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex, h)))
+                                val hx = event.getHistoricalX(pointerIndex, h)
+                                val hy = event.getHistoricalY(pointerIndex, h)
+                                if (acceptsCanvasPoint(hx, hy)) {
+                                    renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex, h)))
+                                }
                             }
-                            renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex)))
+                            if (acceptsCanvasPoint(vx, vy)) {
+                                renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex)))
+                            }
                         }
                         requestRender()
                     }
