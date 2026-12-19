@@ -1,18 +1,8 @@
 name: Legacy Web Compatibility Diagnostics
 
+# Blocking legacyWebTest now runs inside required-checks.yml on every pull
+# request and every main push. This workflow is a manual diagnostic only.
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'core-common/**'
-      - 'core-model/**'
-      - '.github/workflows/legacy-web-compatibility.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'core-common/**'
-      - 'core-model/**'
-      - '.github/workflows/legacy-web-compatibility.yml'
   workflow_dispatch:
 
 permissions:
@@ -39,7 +29,6 @@ jobs:
           ./gradlew :core-model:test --stacktrace --console=plain 2>&1 | tee native-model-test.log
       - name: Run archived browser compatibility fixtures
         id: legacy
-        continue-on-error: true
         shell: bash
         run: |
           set -o pipefail

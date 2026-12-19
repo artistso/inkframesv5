@@ -1,12 +1,9 @@
 name: Real APK Release
 
-# Builds the canonical InkFrame Android package, not the QA package.
-# Output package: com.inkframe.studio
-# Runtime: native Kotlin + Compose + OpenGL ES. No WebView runtime and no packaged web app.
+# Superseded on push by main-ci.yml, which assembles the same com.inkframe.studio
+# release APK after the required checks. Manual dispatch only.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -151,7 +148,7 @@ jobs:
           retention-days: 30
 
       - name: Publish real APK artifact record
-        if: always()
+        if: failure()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

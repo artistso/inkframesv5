@@ -1,0 +1,209 @@
+name: Main CI
+
+# One path for a push to main:
+#   1. AGENTS.md checks (boundary, test, lintDebug, assembleDebug, legacyWebTest)
+#   2. That same debug APK uploaded as Inkframe-Tab-S12-Ultra-APK
+#   3. One com.inkframe.studio release APK
+# The QA package workflow stays manual. Tag signing stays in release.yml.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: main-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: AGENTS.md pre-push checks
+    uses: ./.github/workflows/required-checks.yml
+    with:
+      publish_debug_apk: true
+      comment_on_failure: true
+
+  release-apk:
+    name: Real package release APK
+    needs: checks
+    runs-on: ubuntu-latest
+    env:
+      INKFRAME_APPLICATION_ID: com.inkframe.studio
+      INKFRAME_VERSION_NAME: 0.5.0-native.${{ github.run_number }}
+      INKFRAME_KEYSTORE_BASE64: ${{ secrets.INKFRAME_KEYSTORE_BASE64 }}
+      INKFRAME_KEYSTORE_PASSWORD: ${{ secrets.INKFRAME_KEYSTORE_PASSWORD }}
+      INKFRAME_KEY_ALIAS: ${{ secrets.INKFRAME_KEY_ALIAS }}
+      INKFRAME_KEY_PASSWORD: ${{ secrets.INKFRAME_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deterministic signing dependency
+        run: python -m pip install --disable-pip-version-check --no-input cryptography==46.0.4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android API 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
+          sdkmanager --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve release signing identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "INKFRAME_VERSION_CODE=$((60000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+
+          if [[ -n "${INKFRAME_KEYSTORE_BASE64:-}" && -n "${INKFRAME_KEYSTORE_PASSWORD:-}" && -n "${INKFRAME_KEY_ALIAS:-}" && -n "${INKFRAME_KEY_PASSWORD:-}" ]]; then
+            KEYSTORE="$RUNNER_TEMP/inkframe-permanent-upload.jks"
+            printf '%s' "$INKFRAME_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+            test -s "$KEYSTORE"
+            chmod 600 "$KEYSTORE"
+            keytool -list -keystore "$KEYSTORE" -storepass "$INKFRAME_KEYSTORE_PASSWORD" -alias "$INKFRAME_KEY_ALIAS" >/dev/null
+            CERT_LINE="$(keytool -list -v -keystore "$KEYSTORE" -storepass "$INKFRAME_KEYSTORE_PASSWORD" -alias "$INKFRAME_KEY_ALIAS" | grep 'SHA256:' | head -n 1)"
+            echo "INKFRAME_KEYSTORE=$KEYSTORE" >> "$GITHUB_ENV"
+            echo "RELEASE_SIGNING_LINEAGE=permanent upload key" >> "$GITHUB_ENV"
+            echo "RELEASE_CERT_FINGERPRINT=${CERT_LINE#*SHA256: }" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          KEYSTORE="$RUNNER_TEMP/inkframe-local-release.p12"
+          export INKFRAME_KEYSTORE_PASSWORD='inkframe-local-release'
+          export INKFRAME_KEY_ALIAS='inkframe-local-release'
+          export INKFRAME_KEY_PASSWORD='inkframe-local-release'
+          FINGERPRINT="$(python tools/generate_local_release_keystore.py --output "$KEYSTORE" --password "$INKFRAME_KEYSTORE_PASSWORD")"
+          test -s "$KEYSTORE"
+          test -n "$FINGERPRINT"
+          keytool -list -keystore "$KEYSTORE" -storepass "$INKFRAME_KEYSTORE_PASSWORD" -alias "$INKFRAME_KEY_ALIAS" >/dev/null
+          echo "INKFRAME_KEYSTORE=$KEYSTORE" >> "$GITHUB_ENV"
+          echo "INKFRAME_KEYSTORE_PASSWORD=$INKFRAME_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "INKFRAME_KEY_ALIAS=$INKFRAME_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "INKFRAME_KEY_PASSWORD=$INKFRAME_KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "RELEASE_SIGNING_LINEAGE=generated local release key" >> "$GITHUB_ENV"
+          echo "RELEASE_CERT_FINGERPRINT=$FINGERPRINT" >> "$GITHUB_ENV"
+
+      - name: Assemble release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease --stacktrace --console=plain
+
+      - name: Verify real native package
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK='app/build/outputs/apk/release/app-release.apk'
+          test -s "$APK"
+          BT="${ANDROID_HOME}/build-tools/35.0.0"
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          BADGING="$RUNNER_TEMP/release-badging.txt"
+          "$BT/aapt" dump badging "$APK" | tee "$BADGING"
+          grep -F "package: name='com.inkframe.studio'" "$BADGING"
+          grep -F "launchable-activity: name='com.inkframe.studio.SplashActivity'" "$BADGING"
+          if grep -Fq 'application-debuggable' "$BADGING"; then
+            echo 'Release APK is unexpectedly debuggable.' >&2
+            exit 1
+          fi
+          if unzip -l "$APK" | grep -Eq 'assets/index\.html|assets/brush-engine-v2/|\.js$|\.html$'; then
+            echo 'Release APK unexpectedly packages retired web assets.' >&2
+            exit 1
+          fi
+          if "$BT/aapt" dump xmltree "$APK" AndroidManifest.xml | grep -Fq 'android.permission.INTERNET'; then
+            echo 'Release APK unexpectedly requests INTERNET.' >&2
+            exit 1
+          fi
+          if strings "$APK" | grep -Eq 'android/webkit/WebView|addJavascriptInterface|GlassCanvasScreen|StudioScreen\('; then
+            echo 'Release APK contains a rejected runtime marker.' >&2
+            exit 1
+          fi
+          abis="$(unzip -l "$APK" | grep -oE 'lib/[^/]+/' | sort -u || true)"
+          if [[ -n "$abis" ]]; then
+            echo "$abis"
+            while IFS= read -r abi; do
+              [[ "$abi" == "lib/arm64-v8a/" ]] || {
+                echo "Release APK contains unexpected ABI: $abi" >&2
+                exit 1
+              }
+            done <<< "$abis"
+          fi
+          if grep -F 'native-code:' "$BADGING" | grep -Eq "armeabi|x86"; then
+            echo 'Release badging lists an ABI other than arm64-v8a.' >&2
+            grep -F 'native-code:' "$BADGING" >&2
+            exit 1
+          fi
+          SHORT_SHA="${GITHUB_SHA::7}"
+          OUT="InkFrame-release-${SHORT_SHA}.apk"
+          cp "$APK" "$OUT"
+          sha256sum "$OUT" | tee "${OUT}.sha256"
+          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(cut -d' ' -f1 "${OUT}.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload real package APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkframe-release-${{ github.sha }}
+          path: |
+            ${{ steps.verify.outputs.apk }}
+            ${{ steps.verify.outputs.apk }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Write release summary
+        if: success()
+        shell: bash
+        env:
+          APK_NAME: ${{ steps.verify.outputs.apk }}
+          APK_SHA256: ${{ steps.verify.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Real package release APK"
+            echo
+            echo "- File: \`$APK_NAME\`"
+            echo "- SHA-256: \`$APK_SHA256\`"
+            echo "- Package: \`com.inkframe.studio\`"
+            echo "- Certificate SHA-256: \`$RELEASE_CERT_FINGERPRINT\`"
+            echo "- Signing lineage: \`$RELEASE_SIGNING_LINEAGE\`"
+            echo "- ABI: arm64-v8a only"
+            echo "- Artifact: \`inkframe-release-${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment when the release APK fails
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh issue comment 142 --repo "$GITHUB_REPOSITORY" --body "$(cat <<EOF
+          Release APK failed on \`${GITHUB_SHA::7}\`.
+
+          - Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          - No release APK was published from this run.
+          EOF
+          )"
