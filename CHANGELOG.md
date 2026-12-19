@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Layer Studio and artwork safety
+- Add a frosted layer stack under Layers → Stack, with direct selection, visibility and lock, rename, reorder, opacity, and all eight blend modes.
+- Reject new paint, eraser, fill and cel edits on hidden or locked layers without disabling multi-finger navigation. Warn before clearing cels, deleting layers or frames, or replacing an authored cel by paste or duplicate. Protect locked cels from frame deletion.
+- Snapshot copied exposures into independent engine surfaces and preserve hold timing. Refresh layer selection, cel duplication, and onion drawing immediately; avoid dirtying the project on no-op layer changes.
+
 ### Animation preview
 - Open Timing → Preview for frame rate, inclusive in/out range, loop or one-shot playback, and per-frame exposure controls. The scrub rail marks the selected range.
 - Use monotonic elapsed time and catch up across held exposures after delayed rendering. Pause on manual frame selection, drawing, or backgrounding.

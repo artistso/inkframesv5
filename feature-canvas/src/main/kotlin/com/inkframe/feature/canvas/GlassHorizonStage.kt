@@ -111,11 +111,13 @@ internal fun ClosedBetaStage(
                             sceneProvider = { state.drawSpecsSnapshot },
                             backgroundColorProvider = { state.backgroundColorSnapshot },
                             strokeConfig = {
-                                CanvasView.StrokeConfig(
-                                    targetSurfaceId = state.ensureActiveCel(),
-                                    brush = state.brush,
-                                    color = state.color,
-                                )
+                                state.ensureActiveCel()?.let { surfaceId ->
+                                    CanvasView.StrokeConfig(
+                                        targetSurfaceId = surfaceId,
+                                        brush = state.brush,
+                                        color = state.color,
+                                    )
+                                }
                             },
                             onEngineReady = state::bindEngine,
                         ).also { view ->
@@ -149,6 +151,19 @@ internal fun ClosedBetaStage(
                         view.setCircularMask(isCircular)
                     },
                 )
+
+                if (!state.activeLayerEditable) {
+                    Text(
+                        text = if (state.activeLayer.locked) "LAYER LOCKED" else "LAYER HIDDEN",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xC0240D24))
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
 
                 // Dedicated sibling Compose touch-capture layer scoped strictly to the paper box.
                 // Receives every raw Android MotionEvent (finger, S Pen, historical points, pressure,
