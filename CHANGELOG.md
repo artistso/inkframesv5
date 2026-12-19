@@ -9,6 +9,7 @@ semantic versioning once it reaches a public release.
 ### Native Android — frame-local compositor and archive quarantine
 - Live drawing, onion skin, and export all composite each frame from that frame's own layer stack. Visibility, opacity, and supported blend modes come from the stack; an unsupported blend fails closed.
 - Imported archives are checked for size, structure, ZIP damage, and SHA-256 checksums before they can replace the open project. A bad archive is quarantined and the current project stays put.
+- Native ZIP import also requires a complete central directory, bounds decompressed entry size, decodes the project document, and rejects an archive whose referenced cel images are missing.
 
 ## [0.5.10] — 2026-12-15
 
