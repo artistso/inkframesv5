@@ -123,6 +123,35 @@ class WebArchiveImporterTest {
     }
 
     @Test
+    fun circleCanvasShapeImportsAsNativeCircularStage() {
+        val source = WebProject(
+            name = "Round",
+            w = 8,
+            h = 8,
+            frames = listOf(Frame(listOf(WebLayer(1, "Ink", pixels = IntArray(64) { 0xFFFF0000.toInt() })))),
+            holds = listOf(1),
+            canvasShape = com.inkframe.core.model.web.CanvasShape.CIRCLE,
+        )
+        val imported = WebArchiveImporter.import(source)
+        assertTrue(imported.project.canvas.isCircular)
+        assertTrue(imported.notes.any { it.contains("circle") })
+        val restored = ProjectCodec.fromJsonString(ProjectCodec.toJsonString(imported.project))
+        assertTrue(restored.canvas.isCircular)
+    }
+
+    @Test
+    fun squareCanvasShapeStaysRectangular() {
+        val source = WebProject(
+            name = "Square",
+            w = 4,
+            h = 4,
+            frames = listOf(Frame(listOf(WebLayer(1, "Ink", pixels = IntArray(16))))),
+            holds = listOf(1),
+        )
+        assertFalse(WebArchiveImporter.import(source).project.canvas.isCircular)
+    }
+
+    @Test
     fun unsupportedBlendFailsClosed() {
         val source = WebProject(
             name = "Dodge",

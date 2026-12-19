@@ -72,6 +72,29 @@ class GlassCommandPolicyTest {
         assertTrue(report.contains("Brush: Ink Pen 14px"))
         assertFalse(report.contains("http"))
     }
+
+    @Test
+    fun studioHudShowsToolLayerOpacityBlendHoldAndShape() {
+        val hud = GlassCommandPolicy.studioHud(
+            brushName = "Ink Pen",
+            layerName = "Line",
+            opacity = 0.75f,
+            blendName = "Multiply",
+            hold = 2,
+            frameIndex = 0,
+            frameCount = 12,
+            circular = true,
+            statusMessage = "HOLD · 2",
+        )
+        assertTrue(hud.contains("TOOL INK PEN"))
+        assertTrue(hud.contains("LAYER LINE"))
+        assertTrue(hud.contains("OP 75"))
+        assertTrue(hud.contains("MULTIPLY"))
+        assertTrue(hud.contains("HOLD 2"))
+        assertTrue(hud.contains("1/12"))
+        assertTrue(hud.contains("CIRCLE"))
+        assertTrue(hud.contains("HOLD · 2"))
+    }
 }
 
 class RenderedFrameNavigationTest {

@@ -55,8 +55,9 @@ object WebArchiveImporter {
         val fps = source.fps.coerceIn(1, 120)
         if (width != source.w || height != source.h) notes += "Canvas size was clamped to ${width}x$height"
         if (fps != source.fps) notes += "Frame rate was clamped to $fps"
-        if (source.canvasShape != com.inkframe.core.model.web.CanvasShape.SQUARE) {
-            notes += "Canvas shape ${source.canvasShape.key} is recorded; the native stage stays rectangular"
+        val circular = source.canvasShape == com.inkframe.core.model.web.CanvasShape.CIRCLE
+        if (circular) {
+            notes += "Canvas shape circle is restored on the native stage"
         }
 
         val order = mutableListOf<Track>()
@@ -162,6 +163,7 @@ object WebArchiveImporter {
                 heightPx = height,
                 fps = fps,
                 backgroundColor = parsePaper(source.paper),
+                isCircular = circular,
             ),
             scenes = listOf(scene),
             activeSceneId = scene.id,

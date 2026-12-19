@@ -97,16 +97,33 @@ internal fun ClosedBetaStage(
         Box(
             modifier = Modifier
                 .size(frameWidth, frameHeight)
-                .shadow(28.dp, frameShape, clip = false)
+                .shadow(32.dp, frameShape, clip = false, ambientColor = Color(0xCC14000E), spotColor = Color(0xE614000E))
                 .clip(frameShape)
-                .background(UiBrush.linearGradient(listOf(palette.glassStrong, palette.glassFill, Color(0x5514000E))))
-                .border(1.dp, palette.stroke, frameShape)
-                .padding(14.dp),
+                .background(
+                    UiBrush.linearGradient(
+                        colors = listOf(
+                            palette.glassStrong,
+                            palette.rim.copy(alpha = 0.28f),
+                            palette.glassFill,
+                            Color(0x6614000E),
+                        ),
+                    ),
+                )
+                .border(1.dp, palette.rose.copy(alpha = 0.72f), frameShape)
+                .padding(GlassHorizonLayout.FRAME_PADDING_DP.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(1.2.dp, palette.rim.copy(alpha = 0.55f), frameShape)
+                    .padding(1.5.dp)
+                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), frameShape),
+            )
             Box(
                 modifier = Modifier
                     .size(canvasWidth, canvasHeight)
                     .align(Alignment.Center)
+                    .shadow(18.dp, paperShape, clip = false)
                     .clip(paperShape)
                     .border(1.dp, Color(0x6614000E), paperShape),
             ) {
@@ -357,7 +374,7 @@ internal fun ClosedBetaFrameBoard(
             val current = existing && index == state.currentFrame
             val filled = existing && state.activeLayer.cels.containsKey(index)
             val isDragged = draggingIndex == index
-            val slotSize = if (current || isDragged) 24.dp else 18.dp
+            val slotSize = if (current || isDragged) 26.dp else 20.dp
             val shape = RoundedCornerShape(6.dp)
             Box(
                 modifier = Modifier
@@ -442,9 +459,10 @@ internal fun ClosedBetaFrameBoard(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .offset(x = 1.dp, y = (-1).dp)
-                            .size(5.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
-                            .background(palette.rose),
+                            .background(palette.blush)
+                            .border(1.dp, palette.rose, CircleShape),
                     )
                 }
             }
@@ -549,7 +567,7 @@ internal fun FloatingGlassTimeline(
             .offset(x = baseX, y = baseY)
             .offset { IntOffset(liveX.roundToInt(), liveY.roundToInt()) }
             .width(barWidth)
-            .height(48.dp)
+            .height(56.dp)
             .shadow(16.dp, shape, clip = false)
             .clip(shape)
             .background(UiBrush.verticalGradient(listOf(Color(0x6814000E), Color(0x4C14000E))))
@@ -703,7 +721,7 @@ private fun RailStepButton(
 ) {
     Box(
         modifier = Modifier
-            .size(32.dp)
+            .size(48.dp)
             .concaveFrostedPuck(palette = palette, active = selected)
             .clip(CircleShape)
             .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)

@@ -49,6 +49,7 @@ class ProjectCodecTest {
         assertEquals(original.id, restored.id)
         assertEquals(original.name, restored.name)
         assertEquals(original.canvas, restored.canvas)
+        assertEquals(false, restored.canvas.isCircular)
         assertEquals(original.activeSceneId, restored.activeSceneId)
         assertEquals(original.createdAtEpochMs, restored.createdAtEpochMs)
         assertEquals(original.modifiedAtEpochMs, restored.modifiedAtEpochMs)
@@ -75,6 +76,27 @@ class ProjectCodecTest {
         assertEquals(BlendMode.MULTIPLY, restored.scenes[0].layers[0].blendMode)
         assertEquals(2..30, restored.scenes[0].playbackRange)
         assertEquals(false, restored.scenes[0].loop)
+    }
+
+    @Test
+    fun roundTrip_preservesCircularCanvasAndLeavesRectangularDefault() {
+        val circular = sampleProject().copy(
+            canvas = sampleProject().canvas.copy(isCircular = true),
+        )
+        val restoredCircle = ProjectCodec.fromJsonString(ProjectCodec.toJsonString(circular))
+        assertEquals(true, restoredCircle.canvas.isCircular)
+        assertEquals(circular.canvas, restoredCircle.canvas)
+
+        val missingFlag = """
+            {
+              "version": 2,
+              "id": "p",
+              "name": "Rect",
+              "canvas": {"width": 64, "height": 64, "fps": 12},
+              "scenes": []
+            }
+        """.trimIndent()
+        assertEquals(false, ProjectCodec.fromJsonString(missingFlag).canvas.isCircular)
     }
 
     @Test

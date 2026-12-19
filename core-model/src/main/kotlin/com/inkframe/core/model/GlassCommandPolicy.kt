@@ -98,6 +98,44 @@ object GlassCommandPolicy {
         appendLine("Layer: $layerName ($layerCount)")
         append("Brush: $brushName ${brushSizePx}px")
     }
+
+    /**
+     * Compact always-on studio readout for the Glass Horizon chrome.
+     * Kept free of Android types so JVM tests can lock the wording.
+     */
+    fun studioHud(
+        brushName: String,
+        layerName: String,
+        opacity: Float,
+        blendName: String,
+        hold: Int,
+        frameIndex: Int,
+        frameCount: Int,
+        circular: Boolean,
+        statusMessage: String? = null,
+    ): String {
+        val shape = if (circular) "CIRCLE" else "RECT"
+        val core = buildString {
+            append("TOOL ")
+            append(brushName.uppercase())
+            append("  ·  LAYER ")
+            append(layerName.uppercase())
+            append("  ·  ")
+            append(opacityLabel(opacity))
+            append("  ·  ")
+            append(blendName.uppercase())
+            append("  ·  HOLD ")
+            append(hold.coerceAtLeast(1))
+            append("  ·  ")
+            append(frameIndex + 1)
+            append('/')
+            append(frameCount.coerceAtLeast(1))
+            append("  ·  ")
+            append(shape)
+        }
+        val status = statusMessage?.trim().orEmpty()
+        return if (status.isEmpty()) core else "$core  ·  $status"
+    }
 }
 
 /**
