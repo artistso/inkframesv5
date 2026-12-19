@@ -67,6 +67,7 @@ internal fun ClosedBetaStage(
     frameWidth: Dp,
     frameHeight: Dp,
     showAllRings: Boolean,
+    resizing: Boolean,
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
     onMoveFrame: (from: Int, to: Int) -> Unit,
@@ -163,22 +164,22 @@ internal fun ClosedBetaStage(
             }
         }
 
-        ClosedBetaFrameBoard(
-            state = state,
-            palette = palette,
-            rippleController = rippleController,
-            width = frameWidth,
-            height = frameHeight,
-            showAllRings = showAllRings,
-            circular = isCircular,
-            onFrame = onFrame,
-            onAddFrame = onAddFrame,
-            onMoveFrame = onMoveFrame,
-            modifier = Modifier.align(Alignment.Center),
-        )
-
-        // Four corner scale handles, four side reshape handles, and top-bezel rotate handle
-        if (!state.zenMode) {
+        // Frame targets and resize handles share the bezel, so only one receives touches.
+        if (!state.zenMode && !resizing) {
+            ClosedBetaFrameBoard(
+                state = state,
+                palette = palette,
+                rippleController = rippleController,
+                width = frameWidth,
+                height = frameHeight,
+                showAllRings = showAllRings,
+                circular = isCircular,
+                onFrame = onFrame,
+                onAddFrame = onAddFrame,
+                onMoveFrame = onMoveFrame,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        } else if (!state.zenMode) {
             StageResizeAndRotateHandles(
                 palette = palette,
                 rippleController = rippleController,

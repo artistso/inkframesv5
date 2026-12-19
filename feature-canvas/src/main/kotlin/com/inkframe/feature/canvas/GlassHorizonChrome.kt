@@ -4,6 +4,10 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -67,8 +71,6 @@ internal enum class BetaNode(val label: String, val glyph: String) {
     REPORT("ACTIONS", "A"),
 }
 
-internal enum class Fan { RIGHT, LEFT, UP, UP_LEFT, UP_RIGHT, LEFT_UP, LEFT_DOWN, RIGHT_DOWN }
-
 internal data class BetaAction(
     val id: String = "",
     val label: String,
@@ -118,6 +120,8 @@ internal fun ClosedBetaTopCluster(
     state: StudioState,
     rippleController: PrismaticRippleController,
     showAllRings: Boolean,
+    resizing: Boolean,
+    onToggleResize: () -> Unit,
     timelineOpen: Boolean,
     timingOpen: Boolean,
     onFit: () -> Unit,
@@ -135,7 +139,11 @@ internal fun ClosedBetaTopCluster(
 ) {
     val rotDeg = state.rotationDegrees.roundToInt()
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             ClosedBetaPill(
                 text = if (state.isPlaying) "PAUSE" else "PLAY",
                 palette = palette,
@@ -144,6 +152,9 @@ internal fun ClosedBetaTopCluster(
                 onClick = onTogglePlayback,
             )
             ClosedBetaPill("FIT", palette, rippleController) { onFit() }
+            ClosedBetaPill(if (resizing) "DONE" else "RESIZE", palette, rippleController, selected = resizing) {
+                onToggleResize()
+            }
             ClosedBetaPill(
                 text = if (rotDeg == 0) "ROT 0°" else "${rotDeg}°",
                 palette = palette,
@@ -181,7 +192,11 @@ internal fun ClosedBetaTopCluster(
             )
         }
         if (timingOpen) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 ClosedBetaPill("HOLD −", palette, rippleController) { onAdjustHold(-1) }
                 ClosedBetaPill("HOLD ${state.currentHold}", palette, rippleController, selected = true) {}
                 ClosedBetaPill("HOLD +", palette, rippleController) { onAdjustHold(1) }
@@ -245,8 +260,7 @@ internal fun ClosedBetaPill(
 
 /**
  * Flattened concave frosted-glass primary puck with custom vector icon, always-clear label,
- * free drag-and-drop placement, prismatic fluid-mesh tap ripples, and true golden-ratio
- * seashell spiral unfurling with detachable/attachable child feature pucks.
+ * adjustable position and an inward-facing fan of detachable tools.
  */
 @Composable
 internal fun ClosedBetaNode(
@@ -256,7 +270,6 @@ internal fun ClosedBetaNode(
     open: Boolean,
     onToggle: () -> Unit,
     actions: List<BetaAction>,
-    fan: Fan,
     baseX: Dp,
     baseY: Dp,
     maxWidth: Dp,
@@ -270,14 +283,15 @@ internal fun ClosedBetaNode(
 ) {
     val density = LocalDensity.current
 
-    val openProgress by animateFloatAsState(
+    val progress by animateFloatAsState(
         targetValue = if (open) 1f else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
             stiffness = Spring.StiffnessMediumLow,
         ),
-        label = "puck-spiral-${node.name}",
+        label = "puck-fan-${node.name}",
     )
+    val openProgress = progress.coerceIn(0f, 1f)
 
     val puckSizeDp = 56.dp
     val minX = with(density) { (10.dp - baseX).toPx() }
@@ -290,18 +304,15 @@ internal fun ClosedBetaNode(
     val workspaceW = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
     val workspaceH = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
 
-    // Choose golden-ratio spiral start angle & curl direction so the seashell unfurls inward
-    // into open workspace regardless of where the artist drags the parent puck.
-    val (startAngleDeg, clockwise) = remember(fan, currentCenterX, currentCenterY, workspaceW, workspaceH) {
-        val leftSide = currentCenterX < workspaceW * 0.5f
-        val topHalf = currentCenterY < workspaceH * 0.52f
-        when {
-            leftSide && topHalf -> 10f to true
-            leftSide && !topHalf -> -15f to false
-            !leftSide && topHalf -> 170f to false
-            else -> 195f to true
-        }
-    }
+    // Express each child in the same coordinate space as the parent, even at the edges.
+    val parent = WorkspaceLayout.Point(currentCenterX / density.density, currentCenterY / density.density)
+    val safeX = with(density) { 38.dp.toPx() }
+    val safeTop = with(density) { 32.dp.toPx() }
+    val safeBottom = with(density) { 46.dp.toPx() }
+    fun confine(offset: Offset) = Offset(
+        (currentCenterX + offset.x).coerceIn(safeX, (workspaceW - safeX).coerceAtLeast(safeX)) - currentCenterX,
+        (currentCenterY + offset.y).coerceIn(safeTop, (workspaceH - safeBottom).coerceAtLeast(safeTop)) - currentCenterY,
+    )
 
     val attachedIndices = remember(actions, detachedOffsetsPx, node) {
         actions.indices.filter { idx -> !detachedOffsetsPx.containsKey(actions[idx].stableKey(node, idx)) }
@@ -309,37 +320,28 @@ internal fun ClosedBetaNode(
 
     Box(
         modifier = modifier
+            .zIndex(if (floating.active) 6f else if (open) 5f else 0f)
+            .size(puckSizeDp)
             .offset(x = baseX, y = baseY)
             .offset { IntOffset(floating.position.x.roundToInt(), floating.position.y.roundToInt()) },
         contentAlignment = Alignment.Center,
     ) {
-        // 1. Continuous luminous prismatic golden-ratio seashell spiral spine + branch filaments
         if (openProgress > 0.02f && attachedIndices.isNotEmpty()) {
-            val spiralTargets = attachedIndices.indices.map { slot ->
-                GoldenSpiralMath.spiralOffset(
-                    index = slot,
-                    count = attachedIndices.size,
-                    startAngleDeg = startAngleDeg,
-                    clockwise = clockwise,
-                )
+            val targets = remember(parent, maxWidth, maxHeight, attachedIndices.size) {
+                WorkspaceLayout.fan(maxWidth.value, maxHeight.value, parent, attachedIndices.size)
+                    .map { (x, y) -> (x - parent.x).dp to (y - parent.y).dp }
             }
             Canvas(Modifier.size(1.dp)) {
                 val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 8f), 0f)
                 val splinePath = Path()
-                val steps = 36
-                for (s in 0..steps) {
-                    val t = (s.toFloat() / steps.toFloat()) * openProgress
-                    val (sxDp, syDp) = GoldenSpiralMath.spiralSplinePoint(
-                        t = t,
-                        count = attachedIndices.size,
-                        startAngleDeg = startAngleDeg,
-                        clockwise = clockwise,
-                    )
-                    val pt = Offset(sxDp.dp.toPx(), syDp.dp.toPx())
-                    if (s == 0) splinePath.moveTo(pt.x, pt.y) else splinePath.lineTo(pt.x, pt.y)
+                targets.forEach { (x, y) ->
+                    val dx = x.toPx() * openProgress
+                    val dy = y.toPx() * openProgress
+                    splinePath.moveTo(0f, 0f)
+                    splinePath.quadraticBezierTo(dx * .5f - dy * .12f, dy * .5f + dx * .12f, dx, dy)
                 }
 
-                // Prismatic chromatic halo along the golden seashell curve
+                // Prismatic chromatic halo on each curved connector
                 drawPath(
                     path = splinePath,
                     brush = UiBrush.linearGradient(
@@ -357,8 +359,8 @@ internal fun ClosedBetaNode(
                     style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, pathEffect = dash),
                 )
 
-                // Fine tether ticks from the spiral spine to each attached feature puck
-                spiralTargets.forEach { (dxDp, dyDp) ->
+                // Fine tether ticks from the launcher to each attached feature puck
+                targets.forEach { (dxDp, dyDp) ->
                     val end = Offset(dxDp.toPx() * openProgress, dyDp.toPx() * openProgress)
                     drawCircle(
                         color = Color(0x994DF3FF).copy(alpha = 0.45f * openProgress),
@@ -368,11 +370,11 @@ internal fun ClosedBetaNode(
                 }
             }
 
-            // 2. Attached feature pucks unfurling along the golden-ratio seashell spiral
+            // 2. Attached feature pucks opening toward available space
             attachedIndices.forEachIndexed { slot, actionIndex ->
                 val action = actions[actionIndex]
                 val actionKey = action.stableKey(node, actionIndex)
-                val target = spiralTargets[slot]
+                val target = targets.getOrNull(slot) ?: return@forEachIndexed
                 val childScale = 0.36f + 0.64f * openProgress
                 val baseOffPx = with(density) { Offset(target.first.toPx(), target.second.toPx()) }
                 ClosedBetaKid(
@@ -382,7 +384,7 @@ internal fun ClosedBetaNode(
                     detached = false,
                     baseOffsetPx = Offset(baseOffPx.x * openProgress, baseOffPx.y * openProgress),
                     reattachThresholdPx = with(density) { 68.dp.toPx() },
-                    onDetach = { relOff -> onDetachAction(actionKey, relOff) },
+                    onDetach = { relOff -> onDetachAction(actionKey, confine(relOff)) },
                     onReattach = { onReattachAction(actionKey) },
                     modifier = Modifier
                         .scale(childScale)
@@ -391,7 +393,7 @@ internal fun ClosedBetaNode(
             }
         }
 
-        // 3. Detached feature pucks stay independently pinned on screen even when parent spiral closes!
+        // 3. Detached feature pucks stay independently pinned on screen when the menu closes.
         actions.forEachIndexed { actionIndex, action ->
             val actionKey = action.stableKey(node, actionIndex)
             val detachedOff = detachedOffsetsPx[actionKey]
@@ -401,9 +403,9 @@ internal fun ClosedBetaNode(
                     palette = palette,
                     rippleController = rippleController,
                     detached = true,
-                    baseOffsetPx = detachedOff,
+                    baseOffsetPx = confine(detachedOff),
                     reattachThresholdPx = with(density) { 68.dp.toPx() },
-                    onDetach = { relOff -> onDetachAction(actionKey, relOff) },
+                    onDetach = { relOff -> onDetachAction(actionKey, confine(relOff)) },
                     onReattach = { onReattachAction(actionKey) },
                 )
             }
@@ -452,7 +454,7 @@ internal fun ClosedBetaKid(
     onReattach: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // The spiral is animated. Its changing position must not restart a live gesture.
+    // The menu is animated. Its changing position must not restart a live gesture.
     val latestBase by rememberUpdatedState(baseOffsetPx)
     val detach by rememberUpdatedState(onDetach)
     val reattach by rememberUpdatedState(onReattach)
@@ -462,6 +464,7 @@ internal fun ClosedBetaKid(
 
     Box(
         modifier = modifier
+            .zIndex(if (dragging) 3f else if (detached) 1f else 0f)
             .offset { IntOffset(position.x.roundToInt(), position.y.roundToInt()) },
         contentAlignment = Alignment.Center,
     ) {
@@ -514,16 +517,18 @@ internal fun ClosedBetaKid(
             )
         }
 
-        // Clear label on every spiral feature puck
+        // Clear label on every child puck
         Text(
             text = action.label,
             color = Color.White.copy(alpha = 0.90f),
+            textAlign = TextAlign.Center,
             fontSize = 7.5.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.8.sp,
             style = TextStyle(shadow = Shadow(Color(0xEA000000), Offset(0f, 1f), blurRadius = 5f)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .requiredWidth(68.dp)
                 .offset(y = 12.dp),
             maxLines = 1,
         )
