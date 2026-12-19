@@ -6,6 +6,12 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Native Android — Tab S12 Ultra debug APK and stylus ownership
+- Pushes to main publish the debug APK as the Actions artifact `Inkframe-Tab-S12-Ultra-APK`.
+- An S Pen or eraser stroke stays active when a palm touches the glass. A cancelled stroke rolls back a blank cel that was reserved for that stroke.
+- Release builds package arm64-v8a only. Debug builds remain installable on an x86_64 emulator.
+- compileSdk and targetSdk stay at API 36 because Android Gradle Plugin 8.5.2 looks for `platforms;android-37`, while the SDK publishes API 37 as `platforms;android-37.0`.
+
 ### Native Android — frame-local compositor and archive quarantine
 - Live drawing, onion skin, and export all composite each frame from that frame's own layer stack. Visibility, opacity, and supported blend modes come from the stack; an unsupported blend fails closed.
 - Imported archives are checked for size, structure, ZIP damage, and SHA-256 checksums before they can replace the open project. A bad archive is quarantined and the current project stays put.

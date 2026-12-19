@@ -133,6 +133,34 @@ class StudioState : ViewModel() {
         }
     }
 
+    /**
+     * A cel reserved for one in-progress stroke.
+     *
+     * [rollback] removes a newly created blank cel when the gesture is cancelled before
+     * pixels are committed. Existing artwork is never removed.
+     */
+    data class StrokeTarget(
+        val surfaceId: Long,
+        val wasCreated: Boolean,
+        val rollback: () -> Unit,
+    )
+
+    fun prepareActiveCel(): StrokeTarget {
+        val sceneId = scene.id
+        val layerId = activeLayer.id
+        val frame = currentFrame
+        val existing = activeLayer.cels[frame]
+        if (existing != null) {
+            return StrokeTarget(existing.surfaceId, wasCreated = false, rollback = {})
+        }
+        val surfaceId = ensureActiveCel()
+        return StrokeTarget(
+            surfaceId = surfaceId,
+            wasCreated = true,
+            rollback = { discardPreparedCel(sceneId, layerId, frame, surfaceId) },
+        )
+    }
+
     fun ensureActiveCel(): Long {
         val layer = activeLayer
         val existing = layer.cels[currentFrame]
@@ -144,6 +172,35 @@ class StudioState : ViewModel() {
         updateLayer(layer.id) { it.copy(cels = it.cels + (currentFrame to Cel(surfaceId = sid))) }
         refreshRenderSnapshot()
         return sid
+    }
+
+    private fun discardPreparedCel(
+        sceneId: String,
+        layerId: String,
+        frame: Int,
+        surfaceId: Long,
+    ) {
+        var removed = false
+        val updatedScenes = project.scenes.map { candidateScene ->
+            if (candidateScene.id != sceneId) return@map candidateScene
+            candidateScene.copy(
+                layers = candidateScene.layers.map { candidateLayer ->
+                    val prepared = candidateLayer.cels[frame]
+                    if (candidateLayer.id != layerId || prepared?.surfaceId != surfaceId) {
+                        candidateLayer
+                    } else {
+                        removed = true
+                        candidateLayer.copy(cels = candidateLayer.cels - frame)
+                    }
+                },
+            )
+        }
+        if (!removed) return
+        project = project.copy(
+            scenes = updatedScenes,
+            modifiedAtEpochMs = maxOf(System.currentTimeMillis(), project.modifiedAtEpochMs + 1L),
+        )
+        refreshRenderSnapshot()
     }
 
     fun buildExportDrawList(frame: Int): List<PaintEngine.LayerDrawSpec> =

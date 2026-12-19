@@ -121,10 +121,13 @@ internal fun ClosedBetaStage(
                             sceneProvider = { state.drawSpecsSnapshot },
                             backgroundColorProvider = { state.backgroundColorSnapshot },
                             strokeConfig = {
+                                val target = state.prepareActiveCel()
                                 CanvasView.StrokeConfig(
-                                    targetSurfaceId = state.ensureActiveCel(),
+                                    targetSurfaceId = target.surfaceId,
                                     brush = state.brush,
                                     color = state.color,
+                                    targetWasCreated = target.wasCreated,
+                                    rollbackTarget = target.rollback,
                                 )
                             },
                             onEngineReady = state::bindEngine,

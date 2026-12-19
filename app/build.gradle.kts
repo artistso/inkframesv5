@@ -138,6 +138,10 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
+            // Galaxy Tab S12 Ultra is arm64-v8a. Debug stays multi-ABI so the x86_64 emulator can install it.
+            ndk {
+                abiFilters += "arm64-v8a"
+            }
         }
         debug {
             isMinifyEnabled = false
