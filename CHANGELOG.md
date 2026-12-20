@@ -6,6 +6,10 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### S Pen and eraser stroke completion
+- Keep the pen in control when a resting hand lifts first. Finish a fast stroke at the pen's release position and ignore remaining hand contacts until the next gesture.
+- Cancel interrupted pen strokes once and keep accidental palm taps from undoing artwork.
+
 ### History Studio
 - Keep up to 48 reversible document edits per open project: frame operations, exposure and playback timing, layer edits, cel creation/clear/duplicate/paste, and canvas shape. Restore original cel handles, layer selection and frame timing without rolling back current pixel values.
 - Keep document undo/redo distinct from brush/pixel undo/redo. Group compound operations and opacity slider gestures into one edit; real pixel changes and new document edits discard stale document redo. Project replacement clears history.

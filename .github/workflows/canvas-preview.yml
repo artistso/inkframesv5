@@ -2,7 +2,7 @@ name: InkFrame history studio preview
 on:
   workflow_dispatch:
   push:
-    branches: [feat/history-studio]
+    branches: [feat/history-studio, qa/inkframe-arena-pen-workspace-20261220]
 permissions:
   contents: read
 concurrency:
@@ -41,7 +41,7 @@ jobs:
           key="$RUNNER_TEMP/inkframe-workspace-qa.p12"
           python tools/generate_stable_qa_keystore.py --output "$key" --password "$INKFRAME_KEYSTORE_PASSWORD"
           echo "INKFRAME_KEYSTORE=$key" >> "$GITHUB_ENV"
-          echo "INKFRAME_VERSION_CODE=$((80000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          echo "INKFRAME_VERSION_CODE=$((80009))" >> "$GITHUB_ENV"
       - name: Label the isolated preview on the Android launcher
         run: |
           mkdir -p app/src/release/res/values
@@ -71,7 +71,7 @@ jobs:
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='com.inkframe.studio.workspace'" "$RUNNER_TEMP/badging.txt"
           code="$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/badging.txt")"
-          test "$code" -gt 80007
+          test "$code" -eq 80009
           grep -F "application-label:'InkFrame Workspace'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='com.inkframe.studio.SplashActivity'" "$RUNNER_TEMP/badging.txt"
           if grep -F "application-debuggable" "$RUNNER_TEMP/badging.txt"; then exit 1; fi
@@ -115,17 +115,17 @@ jobs:
           if missing:
               raise SystemExit(f'Missing regression tests: {missing}')
           PY
-          cp "$apk" InkFrame-History-Studio.apk
-          sha256sum InkFrame-History-Studio.apk
+          cp "$apk" InkFrame-Workspace-Pen-QA.apk
+          sha256sum InkFrame-Workspace-Pen-QA.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: InkFrame-history-studio-preview
-          path: InkFrame-History-Studio.apk
+          name: InkFrame-workspace-pen-qa
+          path: InkFrame-Workspace-Pen-QA.apk
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: test-reports
           path: '**/build/reports/tests/'
-          retention-days: 7
+          retention-days: 1
