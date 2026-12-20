@@ -429,12 +429,12 @@ class CanvasView(
 
     private enum class Mode { IDLE, DRAW, NAVIGATE }
     private var mode = Mode.IDLE
-    private var physicalEraserStroke = false
+    private val contact = StrokeContact()
+    private var lastDrawSample: InputSample? = null
     private var activeStrokeCfg: StrokeConfig? = null
-    private var drawPointerId = -1
-    private var drawToolType = MotionEvent.TOOL_TYPE_UNKNOWN
-    private var strokeSettled = false
-    private val multiFingerTap = MultiFingerTapDetector()
+    private val multiFingerTap = MultiFingerTapDetector(
+        maxDriftPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+    )
 
     private var navIdA = -1
     private var navIdB = -1
@@ -474,11 +474,84 @@ class CanvasView(
                 tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx)
                 orient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
             }
-            val pressure = if (p <= 0f) 0.5f else p
-            return InputSample(toCanvas(x, y), pressure, event.eventTime, tilt, orient)
+            // Zero is a valid light contact pressure for a pen. Only non-pen devices
+            // with no pressure information need the conventional half-pressure fallback.
+            val tool = event.getToolType(idx)
+            val isPen = isStylusTool(tool)
+            val pressure = if (!isPen && p <= 0f) 0.5f else p
+            val time = if (hist < 0) event.eventTime else event.getHistoricalEventTime(hist)
+            return InputSample(toCanvas(x, y), pressure, time, tilt, orient)
         }
 
-        when (event.actionMasked) {
+        fun extend(index: Int, history: Int = -1, lift: Boolean = false) {
+            val vx = if (history < 0) event.getX(index) else event.getHistoricalX(index, history)
+            val vy = if (history < 0) event.getY(index) else event.getHistoricalY(index, history)
+            if (!canvasPointAllowed(vx, vy)) return
+            val point = sample(index, history)
+            val previous = lastDrawSample
+            // A lift may be the only event carrying the end of a fast line.
+            if (lift && previous?.pos == point.pos) return
+            val next = if (lift && previous != null && event.getPressure(index) <= 0f) {
+                point.copy(pressure = previous.pressure)
+            } else point
+            lastDrawSample = next
+            renderer.post(CanvasRenderer.EngineEvent.Extend(next))
+        }
+
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            // A new stream can follow an interrupted one with no delivered CANCEL.
+            if (mode == Mode.DRAW) cancelActiveStroke()
+            contact.reset()
+            multiFingerTap.reset()
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN) telemetry.recordTouchPointerDown()
+        if (action == MotionEvent.ACTION_UP) telemetry.recordTouchUp()
+        if (action == MotionEvent.ACTION_CANCEL) telemetry.recordTouchCancel()
+        val owner = if (contact.pointerId < 0) -1 else event.findPointerIndex(contact.pointerId)
+        when (val decision = contact.route(action, owner, event.actionIndex, event.flags)) {
+            StrokeContact.Action.IGNORE -> return true
+            StrokeContact.Action.CANCEL -> {
+                cancelActiveStroke()
+                multiFingerTap.reset()
+                requestRender()
+                return true
+            }
+            StrokeContact.Action.SAMPLE, StrokeContact.Action.COMMIT -> {
+                val lift = decision == StrokeContact.Action.COMMIT
+                val x = event.getX(owner)
+                val y = event.getY(owner)
+                val pos = toCanvas(x, y)
+                if (!lift) telemetry.recordTouchMove(x, y, pos.x, pos.y)
+                for (i in 0 until event.historySize) extend(owner, i)
+                extend(owner, lift = lift)
+                if (lift) {
+                    commitActiveStroke()
+                    multiFingerTap.reset()
+                } else {
+                    multiFingerTap.onPointerMove(contact.pointerId, x, y)
+                }
+                requestRender()
+                return true
+            }
+            StrokeContact.Action.YIELD_TO_TOUCH -> cancelActiveStroke()
+            StrokeContact.Action.TOUCH -> Unit
+        }
+
+        // Include lift-only motion and batched movement when disambiguating a tap.
+        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_UP ||
+            action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_DOWN
+        ) {
+            for (i in 0 until event.pointerCount) {
+                val id = event.getPointerId(i)
+                for (h in 0 until event.historySize) {
+                    multiFingerTap.onPointerMove(id, event.getHistoricalX(i, h), event.getHistoricalY(i, h))
+                }
+                multiFingerTap.onPointerMove(id, event.getX(i), event.getY(i))
+            }
+        }
+
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 val vx = event.getX(0)
@@ -496,13 +569,11 @@ class CanvasView(
                 when {
                     eyedropperActive -> {
                         mode = Mode.IDLE
-                        physicalEraserStroke = false
                         activeStrokeCfg = null
                         if (canvasPointAllowed(vx, vy)) sampleColorAtView(vx, vy)
                     }
                     fillActive -> {
                         mode = Mode.IDLE
-                        physicalEraserStroke = false
                         activeStrokeCfg = null
                         if (canvasPointAllowed(vx, vy)) {
                             val cfg = strokeConfig()
@@ -511,20 +582,17 @@ class CanvasView(
                     }
                     circularMask && !canvasPointAllowed(vx, vy) -> {
                         mode = Mode.IDLE
-                        physicalEraserStroke = false
                         activeStrokeCfg = null
                     }
                     else -> {
                         val cfg = strokeConfig()
                         activeStrokeCfg = cfg
                         mode = Mode.DRAW
-                        drawPointerId = event.getPointerId(0)
-                        drawToolType = toolType
-                        physicalEraserStroke = isPhysicalEraserTool(toolType)
+                        contact.begin(event.getPointerId(0), toolType)
                         val contactBrush = brushForStylusTool(cfg.brush, toolType)
                         renderer.post(
                             CanvasRenderer.EngineEvent.Begin(
-                                cfg.targetSurfaceId, contactBrush, cfg.color, sample(0),
+                                cfg.targetSurfaceId, contactBrush, cfg.color, sample(0).also { lastDrawSample = it },
                             ),
                         )
                         requestRender()
@@ -533,7 +601,6 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                telemetry.recordTouchPointerDown()
                 val idx = event.actionIndex
                 multiFingerTap.onPointerDown(
                     event.getPointerId(idx),
@@ -542,60 +609,17 @@ class CanvasView(
                     event.pointerCount,
                     event.eventTime,
                 )
-                if (mode == Mode.DRAW) {
-                    when (additionalPointerAction(drawToolType)) {
-                        AdditionalPointerAction.KEEP_STYLUS_STROKE -> {
-                            // The pen keeps ownership. An extra contact is a palm, not a pan.
-                        }
-                        AdditionalPointerAction.CANCEL_TOUCH_STROKE_AND_NAVIGATE -> {
-                            cancelActiveStroke()
-                            if (event.pointerCount >= 2) beginNavigation(event)
-                        }
-                    }
-                } else if (event.pointerCount >= 2) {
-                    beginNavigation(event)
-                }
+                if (event.pointerCount >= 2) beginNavigation(event)
                 requestRender()
             }
 
             MotionEvent.ACTION_MOVE -> {
-                for (i in 0 until event.pointerCount) {
-                    multiFingerTap.onPointerMove(event.getPointerId(i), event.getX(i), event.getY(i))
-                }
-                when (mode) {
-                    Mode.DRAW -> {
-                        val pointerIndex = event.findPointerIndex(drawPointerId)
-                        if (pointerIndex < 0) {
-                            cancelActiveStroke()
-                        } else {
-                            val vx = event.getX(pointerIndex); val vy = event.getY(pointerIndex)
-                            val cPos = toCanvas(vx, vy)
-                            telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
-                            for (h in 0 until event.historySize) {
-                                val hx = event.getHistoricalX(pointerIndex, h)
-                                val hy = event.getHistoricalY(pointerIndex, h)
-                                if (canvasPointAllowed(hx, hy)) {
-                                    renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex, h)))
-                                }
-                            }
-                            if (canvasPointAllowed(vx, vy)) {
-                                renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex)))
-                            }
-                        }
-                        requestRender()
-                    }
-                    Mode.NAVIGATE -> {
-                        updateNavigation(event)
-                        requestRender()
-                    }
-                    Mode.IDLE -> Unit
-                }
+                if (mode == Mode.NAVIGATE) updateNavigation(event)
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (mode == Mode.DRAW && event.getPointerId(event.actionIndex) == drawPointerId) {
-                    commitActiveStroke()
-                } else if (event.pointerCount - 1 >= 2) {
+                if (mode == Mode.NAVIGATE) updateNavigation(event)
+                if (event.pointerCount - 1 >= 2) {
                     val upIdx = event.actionIndex
                     val remaining = (0 until event.pointerCount).filter { it != upIdx }
                     navIdA = event.getPointerId(remaining[0])
@@ -609,31 +633,18 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_UP -> {
-                telemetry.recordTouchUp()
-                if (mode == Mode.DRAW) {
-                    commitActiveStroke()
-                } else if (!strokeSettled) {
-                    when (multiFingerTap.onAllPointersUp(event.eventTime)) {
-                        MultiFingerTapDetector.TapAction.UNDO -> undo()
-                        MultiFingerTapDetector.TapAction.REDO -> redo()
-                        MultiFingerTapDetector.TapAction.NONE -> Unit
-                    }
+                when (multiFingerTap.onAllPointersUp(event.eventTime)) {
+                    MultiFingerTapDetector.TapAction.UNDO -> undo()
+                    MultiFingerTapDetector.TapAction.REDO -> redo()
+                    MultiFingerTapDetector.TapAction.NONE -> Unit
                 }
-                strokeSettled = false
-                multiFingerTap.reset()
-                clearDrawTracking()
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1
                 requestRender()
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                telemetry.recordTouchCancel()
-                if (mode == Mode.DRAW) {
-                    cancelActiveStroke()
-                }
                 multiFingerTap.reset()
-                clearDrawTracking()
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1
                 requestRender()
@@ -645,10 +656,8 @@ class CanvasView(
     }
 
     private fun clearDrawTracking() {
-        physicalEraserStroke = false
+        lastDrawSample = null
         activeStrokeCfg = null
-        drawPointerId = -1
-        drawToolType = MotionEvent.TOOL_TYPE_UNKNOWN
     }
 
     private fun cancelActiveStroke() {
@@ -683,7 +692,6 @@ class CanvasView(
                 }
             },
         )
-        strokeSettled = true
         mode = Mode.IDLE
         clearDrawTracking()
     }
@@ -700,6 +708,7 @@ class CanvasView(
      * Simultaneous two-finger pan, pinch-zoom, and free 360-degree rotation.
      */
     private fun updateNavigation(event: MotionEvent) {
+        if (!multiFingerTap.canContinuePan) return
         val ia = event.findPointerIndex(navIdA)
         val ib = event.findPointerIndex(navIdB)
         if (ia < 0 || ib < 0) return
@@ -719,6 +728,7 @@ class CanvasView(
 
         prevAx = curA.x; prevAy = curA.y
         prevBx = curB.x; prevBy = curB.y
+        requestRender()
     }
 
     // --- Dedicated EGL14 OpenGL ES 3.0 render thread ------------------------

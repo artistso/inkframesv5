@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### S Pen and eraser stroke completion
+- Keep the pen in control when a resting hand lifts first. Finish a fast stroke at the pen's release position and ignore remaining hand contacts until the next gesture.
+- Cancel interrupted pen strokes once and keep accidental palm taps from undoing artwork.
+- Use the device touch threshold for pan and zoom. A pinch that closes to a point keeps a valid canvas view.
+
 ### Native Android — Glass Horizon studio polish
 - The closed-beta workspace uses measured Tab S12 Ultra landscape geometry: 20sp `INKFRAME` title, 48dp command pills, 58dp primary nodes, and a status HUD for the active tool, layer, opacity, blend mode, hold, and canvas shape.
 - Command nodes follow the closed-beta left/right/bottom layout so they stay off the OpenGL stage. The scrub rail sits below the frame by default.

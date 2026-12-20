@@ -148,4 +148,14 @@ class ViewportTransformTest {
         val same = Vec2(5f, 5f)
         assertEquals(t, t.applyGesture(same, same, Vec2(9f, 9f), Vec2(9f, 9f)))
     }
+
+    @Test
+    fun pinchToTheSamePointDoesNotCorruptViewport() {
+        val t = ViewportTransform(1f, 1f, 100f, 0f)
+        val p = Vec2(50f, 50f)
+        val after = t.applyGesture(Vec2(20f, 50f), Vec2(80f, 50f), p, p)
+            .withScaleClamped(0.08f, 24f, p.x, p.y)
+        assertEquals(t, after)
+        assertVec(p, after.viewToCanvas(after.canvasToView(p)))
+    }
 }
