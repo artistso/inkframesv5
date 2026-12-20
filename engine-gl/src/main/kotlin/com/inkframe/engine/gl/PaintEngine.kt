@@ -1,7 +1,6 @@
 package com.inkframe.engine.gl
 
 import android.content.Context
-import com.inkframe.core.common.CircularCanvasMask
 import com.inkframe.core.common.DirtyRegion
 import com.inkframe.core.common.FloodFill
 import com.inkframe.core.common.IntRect
@@ -28,21 +27,27 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class PaintEngine(
     private val context: Context,
-    val canvasWidth: Int,
-    val canvasHeight: Int,
+    canvasWidth: Int,
+    canvasHeight: Int,
     val telemetry: DrawingTelemetry = DrawingTelemetry(),
 ) {
+    var canvasWidth: Int = canvasWidth.coerceAtLeast(1)
+        private set
+    var canvasHeight: Int = canvasHeight.coerceAtLeast(1)
+        private set
+
     private val surfaces = ConcurrentHashMap<Long, GlSurface>()
 
-    /** When true, export readback clips to the inscribed ellipse. Live present uses the GPU mask. */
-    @Volatile var isCircular: Boolean = false
-
     private val brushRenderer by lazy { BrushRenderer(context) }
-    private val compositor by lazy { Compositor(context, canvasWidth, canvasHeight) }
+    private val compositor by lazy { Compositor(context, this.canvasWidth, this.canvasHeight) }
 
     // Reusable scratch + preview surfaces, allocated on first stroke.
     private var strokeScratch: GlSurface? = null
     private var strokePreview: GlSurface? = null
+
+    init {
+        telemetry.recordEngineCanvas(this.canvasWidth, this.canvasHeight)
+    }
 
     // Active stroke state.
     private var activeStroke: StrokeProcessor? = null
@@ -88,16 +93,109 @@ class PaintEngine(
         brushRenderer.blit(dst, src)
     }
 
-    private fun scratch(): GlSurface =
-        strokeScratch ?: GlSurface(canvasWidth, canvasHeight).also { strokeScratch = it }
+    /**
+     * Undoable 2D cel transformation (translate, scale, 360-degree rotate, horizontal/vertical flip)
+     * applied around the canvas center. Registers a [StrokeCommand] on [undoStack]. GL thread only.
+     */
+    fun transformSurface(
+        surfaceId: Long,
+        dxPx: Float = 0f,
+        dyPx: Float = 0f,
+        scaleX: Float = 1f,
+        scaleY: Float = scaleX,
+        rotationRad: Float = 0f,
+        flipH: Boolean = false,
+        flipV: Boolean = false,
+    ): Boolean {
+        val cel = surfaces[surfaceId] ?: return false
+        val fullGlRect = IntRect(0, 0, canvasWidth, canvasHeight)
+        val before = cel.readPixels(0, 0, canvasWidth, canvasHeight)
+        val transformed = CelPixelTransform.transformBottomUpRgba(
+            srcBottomUp = before,
+            width = canvasWidth,
+            height = canvasHeight,
+            dxPx = dxPx,
+            dyPx = dyPx,
+            scaleX = scaleX,
+            scaleY = scaleY,
+            rotationRad = rotationRad,
+            flipH = flipH,
+            flipV = flipV,
+        )
+        cel.writePixels(0, 0, canvasWidth, canvasHeight, transformed)
+        val after = cel.readPixels(0, 0, canvasWidth, canvasHeight)
+        undoStack.pushAlreadyApplied(
+            StrokeCommand(
+                StrokeSnapshot(surfaceId, fullGlRect, before, after),
+                restore = ::restorePixels,
+                label = "Transform",
+            ),
+        )
+        telemetry.recordTransformCommit(
+            canUndoNow = undoStack.canUndo,
+            canRedoNow = undoStack.canRedo,
+            undoSize = undoStack.undoCount,
+            redoSize = undoStack.redoCount,
+        )
+        onHistoryChanged?.invoke()
+        return true
+    }
 
-    private fun preview(): GlSurface =
-        strokePreview ?: GlSurface(canvasWidth, canvasHeight).also { strokePreview = it }
+    /**
+     * Composites [upperSurfaceId] onto [lowerSurfaceId] with [upperOpacity] and [blendOrdinal],
+     * writing the merged pixels into [lowerSurfaceId] and recording an undo snapshot. GL thread only.
+     */
+    fun mergeSurfaceOnto(
+        lowerSurfaceId: Long,
+        upperSurfaceId: Long,
+        lowerOpacity: Float = 1f,
+        lowerBlendOrdinal: Int = 0,
+        upperOpacity: Float = 1f,
+        upperBlendOrdinal: Int = 0,
+    ) {
+        val lower = getOrCreateSurface(lowerSurfaceId)
+        val upper = surfaces[upperSurfaceId] ?: return
+        val fullGlRect = IntRect(0, 0, canvasWidth, canvasHeight)
+        val before = lower.readPixels(0, 0, canvasWidth, canvasHeight)
+        val merged = compositor.flatten(
+            listOf(
+                Compositor.LayerDraw(lower, lowerOpacity, lowerBlendOrdinal),
+                Compositor.LayerDraw(upper, upperOpacity, upperBlendOrdinal),
+            ),
+        )
+        val after = merged.readPixels(0, 0, canvasWidth, canvasHeight)
+        lower.writePixels(0, 0, canvasWidth, canvasHeight, after)
+        undoStack.pushAlreadyApplied(
+            StrokeCommand(
+                StrokeSnapshot(lowerSurfaceId, fullGlRect, before, after),
+                restore = ::restorePixels,
+                label = "Merge Layer",
+            ),
+        )
+        onHistoryChanged?.invoke()
+    }
+
+    private fun scratch(): GlSurface {
+        val existing = strokeScratch
+        if (existing != null && existing.width == canvasWidth && existing.height == canvasHeight) {
+            return existing
+        }
+        existing?.release()
+        return GlSurface(canvasWidth, canvasHeight).also { strokeScratch = it }
+    }
+
+    private fun preview(): GlSurface {
+        val existing = strokePreview
+        if (existing != null && existing.width == canvasWidth && existing.height == canvasHeight) {
+            return existing
+        }
+        existing?.release()
+        return GlSurface(canvasWidth, canvasHeight).also { strokePreview = it }
+    }
 
     // ---- Stroke lifecycle ---------------------------------------------------
 
     fun beginStroke(surfaceId: Long, brush: Brush, color: RgbaColor, first: InputSample) {
-        if (activeStroke != null) cancelStroke()
         val cel = getOrCreateSurface(surfaceId)
         activeStroke = StrokeProcessor(brush)
         strokeCel = cel
@@ -118,6 +216,22 @@ class PaintEngine(
         val proc = activeStroke ?: return
         strokePointCount += 1
         addDabs(proc.add(sample))
+    }
+
+    /**
+     * Coalesces a batch of historical + current S Pen/touch samples into a single GPU
+     * VBO upload and draw call, eliminating per-sample FBO tile-flush overhead at 240–480 Hz.
+     */
+    fun extendStrokeBatch(samples: List<InputSample>) {
+        val proc = activeStroke ?: return
+        if (samples.isEmpty()) return
+        val batchDabs = ArrayList<Dab>(samples.size * 4)
+        for (s in samples) {
+            strokePointCount += 1
+            val produced = proc.add(s)
+            if (produced.isNotEmpty()) batchDabs.addAll(produced)
+        }
+        if (batchDabs.isNotEmpty()) addDabs(batchDabs)
     }
 
     fun endStroke(): Boolean {
@@ -192,15 +306,11 @@ class PaintEngine(
         return didCommit
     }
 
-    /**
-     * Discards an in-progress wet stroke without committing pixels.
-     * When [releaseTargetSurface] is true, a newly reserved blank surface is released too.
-     */
-    fun cancelStroke(releaseTargetSurface: Boolean = false) {
+    /** Discards an in-progress wet stroke without committing pixels (e.g. when a 2nd finger lands for pinch-zoom or 2-finger undo). */
+    fun cancelStroke() {
         if (activeStroke != null) {
             telemetry.recordStrokeCancel(strokePointCount, strokeDabs.size)
         }
-        val cancelledSurfaceId = strokeCelId
         activeStroke = null
         strokeCel = null
         strokeCelId = -1L
@@ -209,7 +319,6 @@ class PaintEngine(
         strokeDabs.clear()
         dirty.reset()
         strokeScratch?.clear(0f, 0f, 0f, 0f)
-        if (releaseTargetSurface && cancelledSurfaceId >= 0L) releaseSurface(cancelledSurfaceId)
     }
 
     /**
@@ -242,6 +351,7 @@ class PaintEngine(
         undoStack.pushAlreadyApplied(
             StrokeCommand(StrokeSnapshot(surfaceId, glRect, before, after), restore = ::restorePixels, label = "Fill"),
         )
+        telemetry.recordUndoState(undoStack.canUndo, undoStack.canRedo, undoStack.undoCount, undoStack.redoCount)
         onHistoryChanged?.invoke()
         return true
     }
@@ -259,7 +369,8 @@ class PaintEngine(
     }
 
     /** Restores a snapshot block to a cel surface (used by undo/redo). GL thread only. */
-    private fun restorePixels(surfaceId: Long, rect: IntRect, pixels: ByteBuffer) {        val surf = surfaces[surfaceId] ?: return
+    private fun restorePixels(surfaceId: Long, rect: IntRect, pixels: ByteBuffer) {
+        val surf = surfaces[surfaceId] ?: return
         surf.writePixels(rect.x, rect.y, rect.w, rect.h, pixels)
         onHistoryChanged?.invoke()
     }
@@ -314,17 +425,35 @@ class PaintEngine(
         ensureSurface = { id -> getOrCreateSurface(id) },
     )
 
-    /** Discards all GPU surfaces and clears history — call before loading a project. */
-    fun resetForLoad() {
-        // Cancel any in-progress stroke.
+    /**
+     * Discards all GPU surfaces, resizes engine & compositor targets if [newWidth]/[newHeight]
+     * changed, and clears undo history — call before loading or replacing a project.
+     */
+    fun resetForLoad(newWidth: Int = canvasWidth, newHeight: Int = canvasHeight) {
         activeStroke = null
         strokeCel = null
         strokeCelId = -1L
         strokeBrush = null
+        strokePointCount = 0
         strokeDabs.clear()
+        dirty.reset()
         surfaces.values.forEach { it.release() }
         surfaces.clear()
+        val w = newWidth.coerceAtLeast(1)
+        val h = newHeight.coerceAtLeast(1)
+        if (w != canvasWidth || h != canvasHeight) {
+            canvasWidth = w
+            canvasHeight = h
+            strokeScratch?.release(); strokeScratch = null
+            strokePreview?.release(); strokePreview = null
+            compositor.resize(w, h)
+        } else {
+            strokeScratch?.clear(0f, 0f, 0f, 0f)
+            strokePreview?.clear(0f, 0f, 0f, 0f)
+        }
+        telemetry.recordEngineCanvas(canvasWidth, canvasHeight)
         undoStack.clear()
+        telemetry.recordUndoState(false, false, 0, 0)
         canUndoRedoChanged()
     }
 
@@ -414,9 +543,6 @@ class PaintEngine(
         val buffer = flat.readPixels(0, 0, canvasWidth, canvasHeight)
         val out = IntArray(canvasWidth * canvasHeight)
         PixelConvert.rgbaBottomUpToArgbTopDown(buffer, canvasWidth, canvasHeight, out)
-        if (isCircular) {
-            CircularCanvasMask.clipArgb(out, canvasWidth, canvasHeight)
-        }
         return out
     }
 

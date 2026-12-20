@@ -69,7 +69,11 @@ object ProjectPackage {
      * NOT closed (caller owns it). Returns the decoded [Project]; cel pixels are pushed
      * into [io] as they are read.
      */
-    fun read(io: CelImageIO, input: InputStream): Project {
+    fun read(
+        io: CelImageIO,
+        input: InputStream,
+        onDocumentLoaded: ((Project) -> Unit)? = null,
+    ): Project {
         var document: Project? = null
         val pendingCels = LinkedHashMap<Long, ByteArray>()
 
@@ -90,6 +94,7 @@ object ProjectPackage {
         }
 
         val project = document ?: error("Package is missing $DOCUMENT_ENTRY")
+        onDocumentLoaded?.invoke(project)
         // Push pixels for cels the document actually references (ignore orphans).
         val referenced = referencedSurfaceIds(project)
         for ((id, bytes) in pendingCels) {

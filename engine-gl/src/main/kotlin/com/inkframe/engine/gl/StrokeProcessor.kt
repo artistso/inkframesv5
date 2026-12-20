@@ -72,7 +72,10 @@ class StrokeProcessor(private val brush: Brush) {
             lastDabPoint = dab.center
             return listOf(dab)
         }
-        if (raw.size < 4) return emptyList()
+        if (raw.size == 2) return emptyList()
+        if (raw.size == 3) {
+            return resampleSegment(raw[0], raw[0], raw[1], raw[2], forceEnd = false)
+        }
 
         val n = raw.size
         return resampleSegment(raw[n - 4], raw[n - 3], raw[n - 2], raw[n - 1], forceEnd = false)
@@ -84,9 +87,10 @@ class StrokeProcessor(private val brush: Brush) {
         if (raw.size == 1) return emptyList() // The initial tap dab was emitted by add().
 
         val n = raw.size
-        val a = raw[max(0, n - 2)]
-        val b = raw[n - 1]
-        return resampleSegment(a, a, b, b, forceEnd = true)
+        if (n == 2) {
+            return resampleSegment(raw[0], raw[0], raw[1], raw[1], forceEnd = true)
+        }
+        return resampleSegment(raw[n - 3], raw[n - 2], raw[n - 1], raw[n - 1], forceEnd = true)
     }
 
     private fun resampleSegment(

@@ -51,18 +51,49 @@ internal object GoldenSpiralMath {
         startAngleDeg: Float,
         clockwise: Boolean = true,
         baseRadiusDp: Float = 72f,
+        spiralScale: Float = 1f,
+        spiralRotationDeg: Float = 0f,
     ): Pair<Dp, Dp> {
         val n = count.coerceAtLeast(1)
         val idx = index.coerceIn(0, n - 1)
         val dir = if (clockwise) 1.0 else -1.0
-        // Angular step tightens gently as radius grows along the golden spiral so adjacent
-        // pucks maintain even visual breathing room.
         val theta = idx * 0.64 * dir
-        val startRad = Math.toRadians(startAngleDeg.toDouble())
+        val startRad = Math.toRadians((startAngleDeg + spiralRotationDeg).toDouble())
         val angle = startRad + theta
-        // Golden growth factor damped slightly to stay ergonomic on tablet screens (72dp..196dp).
         val growth = PHI.pow((idx * 0.24).coerceAtMost(1.85))
-        val radius = (baseRadiusDp * growth).toFloat().coerceIn(68f, 206f)
+        val radius = ((baseRadiusDp * growth).toFloat().coerceIn(68f, 206f) * spiralScale.coerceIn(0.65f, 1.55f))
+        return (cos(angle) * radius).toFloat().dp to (sin(angle) * radius).toFloat().dp
+    }
+
+    /**
+     * Evaluates the animated `(dxDp, dyDp)` position of the [index]-th child at unfurl
+     * [progress] (`0..1`) so each feature puck winds outward *along* the golden-ratio
+     * seashell spiral curve (revolving in angle as radius grows) rather than sliding in a
+     * straight radial line. At `progress == 1f`, matches [spiralOffset] exactly.
+     */
+    fun spiralUnfurlOffset(
+        index: Int,
+        count: Int,
+        progress: Float,
+        startAngleDeg: Float,
+        clockwise: Boolean = true,
+        baseRadiusDp: Float = 72f,
+        spiralScale: Float = 1f,
+        spiralRotationDeg: Float = 0f,
+    ): Pair<Dp, Dp> {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= 0.001f) return 0.dp to 0.dp
+        val n = count.coerceAtLeast(1)
+        val idx = index.coerceIn(0, n - 1)
+        val dir = if (clockwise) 1.0 else -1.0
+        val virtualIdx = idx * p.toDouble()
+        // Add an initial curl sweep during unfurl so even slot 0 winds gracefully into place.
+        val entryCurl = (1.0 - p) * (-0.55 * dir)
+        val startRad = Math.toRadians((startAngleDeg + spiralRotationDeg).toDouble())
+        val angle = startRad + virtualIdx * 0.64 * dir + entryCurl
+        val growth = PHI.pow((virtualIdx * 0.24).coerceAtMost(1.85))
+        val fullRadius = (baseRadiusDp * growth).coerceIn(68.0, 206.0) * spiralScale.coerceIn(0.65f, 1.55f)
+        val radius = fullRadius * p.toDouble().pow(0.68)
         return (cos(angle) * radius).toFloat().dp to (sin(angle) * radius).toFloat().dp
     }
 
@@ -76,15 +107,17 @@ internal object GoldenSpiralMath {
         startAngleDeg: Float,
         clockwise: Boolean = true,
         baseRadiusDp: Float = 72f,
+        spiralScale: Float = 1f,
+        spiralRotationDeg: Float = 0f,
     ): Pair<Float, Float> {
         val n = count.coerceAtLeast(1)
         val clampedT = t.coerceIn(0f, 1f)
         val virtualIndex = clampedT * (n - 1).coerceAtLeast(1)
         val dir = if (clockwise) 1.0 else -1.0
-        val startRad = Math.toRadians(startAngleDeg.toDouble())
+        val startRad = Math.toRadians((startAngleDeg + spiralRotationDeg).toDouble())
         val angle = startRad + virtualIndex * 0.64 * dir
         val growth = PHI.pow((virtualIndex * 0.24).coerceAtMost(1.85))
-        val targetRadius = (baseRadiusDp * growth).coerceIn(68.0, 206.0)
+        val targetRadius = (baseRadiusDp * growth).coerceIn(68.0, 206.0) * spiralScale.coerceIn(0.65f, 1.55f)
         // Ease smoothly out from parent center (0) into the first shell turn.
         val radius = targetRadius * clampedT.toDouble().pow(0.55)
         return (cos(angle) * radius).toFloat() to (sin(angle) * radius).toFloat()

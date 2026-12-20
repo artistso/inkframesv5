@@ -1,5 +1,4 @@
-InkFrame Studio 0.5.10 — Drawing Engine, Golden Spirals & Prismatic Glass:
-• Overhauled touch & OpenGL quad brush pipeline with one-tap live REPORT telemetry (strokes, points, GPU pixels, undo depth, GL status)
-• Two-finger pan/zoom/360° rotation, stage rotate/scale handles, and frame drag-to-reorder
-• Flattened concave frosted-glass pucks with labels and detachable golden-ratio seashell spirals
-• Zero-delay prismatic fluid-mesh tap ripples, floating draggable timeline, and clear bottom workspace
+InkFrame Studio 0.5.11 — Clutter-Free Horizon, Low-Latency Drawing & Full Studio Suite:
+• Zero-delay pointer locking, coalesced 240Hz S Pen dab batching, dynamic canvas resize & 1-tap REPORT timing/canvas proof
+• Removed workspace title banner, top 14-pill bar, frame-blocking boxes & 2-letter puck abbreviations; added custom vector glyphs
+• Spiral-following golden-ratio unfurl + spiral scale/rotate, Cel Transform gizmo, ColorDrop, HSV Color Studio & drag-drop Layer Studio

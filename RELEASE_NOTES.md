@@ -1,23 +1,28 @@
-# InkFrame Studio 0.5.10 Release Notes
+# InkFrame Studio 0.5.11 Release Notes
 
-**InkFrame Studio · The Glass Horizon** — Major tablet milestone build combining the overhauled drawing pipeline + one-tap live `REPORT` verification with scale/rotation everywhere, drag-and-drop throughout, flattened concave frosted-glass pucks, golden-ratio seashell spirals, prismatic fluid-mesh tap ripples, and a clear bottom workspace with zero interrupting pop-ups.
+**InkFrame Studio · The Glass Horizon** — Comprehensive studio build eliminating workspace obstructions and generic nameplating while hardening low-latency S Pen/touch drawing, dynamic document resizing, interactive Cel Pixel Transforms, ColorDrop, HSV Color Studio, drag-and-drop Layer Studio, custom vector glyphs, and spiral-following golden-ratio seashell animations.
 
-## What's New & Fixed in 0.5.10
+## What's New & Fixed in 0.5.11
 
-- **Overhauled Drawing Pipeline & One-Tap `REPORT` Proof**:
-  - Dedicated sibling Compose touch-capture layer scoped strictly to the paper frame (eliminates `AndroidViewHolder` `ACTION_CANCEL` contention while keeping full S Pen pressure, tilt, orientation, hardware eraser, and historical sample fidelity).
-  - Replaced `GL_POINTS` dab rendering with portable 2-triangle quad geometry (`GL_TRIANGLES`) for reliable rendering at any brush size (`1..512 px`) across Adreno, Mali, and Xclipse GPUs.
-  - Thread-safe `@Volatile` render snapshots from `StudioState` so the GL render thread never reads Compose snapshot state off-thread.
-  - One-tap `REPORT` pill in the top bar opens the live telemetry readout (committed stroke count, last stroke points/dabs/dirty rect/verified non-zero GPU pixel count, undo/redo depth, touch event counts, view→canvas point mapping, GL renderer/version, and GL/engine error status) with one-tap Copy.
-- **Scale & Rotation in Every Form**: Simultaneous two-finger pan, pinch-zoom, and free 360° canvas rotation; top-bezel `↻ ROTATE` drag handle + `ROT 0°` snap pill; 4 corner proportional scale handles + 4 side reshape handles.
-- **Flattened Concave Frosted-Glass Pucks & Labels**: See-through concave frosted-glass discs (no convex spheres) with crisp persistent labels on every primary puck and spiral feature puck.
-- **Golden-Ratio Seashell Spirals & Attachable/Detachable Features**: Feature pucks unfurl along a true golden-ratio logarithmic seashell spiral with luminous prismatic splines; drag any feature puck off its spiral to pin it anywhere, or drag it back to its parent puck to re-attach.
-- **Drag-and-Drop Throughout**: Freely draggable primary pucks, detachable spiral features, freely draggable floating timeline strip, and perimeter frame-slot drag-to-reorder.
-- **Prismatic Fluid-Mesh Tap Effects**: Zero-delay chromatic dispersion fluid-mesh wave ripples radiating from every control tap.
-- **Open Bottom Workspace & Zero Interrupting Pop-Ups**: Removed bottom-pinned timeline/pucks, right-edge pinned controls, and auto-pop-up status banners.
+- **Hardened Low-Latency Drawing, Dynamic Document Resize & 1-Tap `REPORT` Telemetry**:
+  - Wired Compose `RequestDisallowInterceptTouchEvent` into `pointerInteropFilter` so touch/S Pen strokes lock immediately on `PointerEventPass.Initial` with zero movement suppression and zero gesture-steal cancellations; removed `MainActivity` clickable/focusable overrides on `CanvasView`.
+  - Eliminated 3-sample Catmull-Rom startup lag in `StrokeProcessor` so segment `0→1` stamps without initial delay and 2-point flicks flush cleanly.
+  - Coalesced historical + queued S Pen/touch samples into single per-frame GPU VBO uploads (`ExtendBatch`) and removed mid-sample `glGetError()` pipeline stalls.
+  - Dynamic document resizing & backup purge (`ProjectPackage.read` pre-decode hook + `PaintEngine.resetForLoad(w, h)` + `Compositor.resize` + `SurfaceBackupStore.clear()`) so opening archives of any resolution never crops cels or restores stale snapshots on EGL context recreation.
+  - Auto-reveals accidentally hidden active layers on stroke start so ink is never invisible, protects locked layers cleanly, and adds `engineCanvas`, GPU `frameUs`, and `transforms` counters to the corner one-tap `REPORT` readout.
+- **Eliminated Workspace UI Obstructions & Generic Nameplating**:
+  - Removed the permanent top-center title billboard, the 14-pill rectangular top toolbar, the hanging bottom frame-capacity badge, the 8 permanent frame-slot-blocking resize boxes, and the `"Untitled"` 1280×720 startup placeholder.
+  - Replaced all 2-letter placeholder puck initials with 46 custom thin-line vector glyphs while keeping crisp uppercase labels below every concave see-through frosted puck.
+  - Auto-retracts open transient spirals as soon as pen or finger touches the canvas.
+- **Scale & Rotation in Every Form + Drag-and-Drop Studio Suite**:
+  - **Interactive Artwork / Cel Transform Gizmo** (`ACTIONS → TRANSFORM`): 1-finger move, 2-finger pinch-scale & 360° twist-rotate, Flip Horizontal, Flip Vertical, and +90° step — bilinearly resampled and 100% undoable via 2-finger tap.
+  - **Spiral-Following Golden-Ratio Seashell Animations + Spiral Scale/Rotate**: Child pucks wind outward along the logarithmic nautilus curve and open spirals can themselves be scaled and rotated via their apex jewel.
+  - **HSV Color Studio & ColorDrop**: Interactive Hue wheel + Saturation/Value pad + Alpha slider + recent swatches; drag any color swatch onto the canvas for instant ColorDrop flood-fill with a chromatic fluid-mesh splash.
+  - **Drag-and-Drop Layer Studio**: Reorder layers by dragging, toggle visibility/lock, scrub opacity, switch blend modes, duplicate layers (cloning GPU cels), and merge layers down (undoable).
+  - **Floating Glass Timeline**: Spawns clear of the canvas (never pinned to screen bottom) with draggable Loop-In / Loop-Out brackets and inline frame-hold controls, plus perimeter frame drag-to-reorder and drop-on-`+` to duplicate.
 
 ## Package Artifacts
 
-- `InkFrame-v0.5.10-signed.aab` — Google Play Store App Bundle (`com.inkframe.studio`, `minSdk 26`, `targetSdk 36`)
-- `InkFrame-v0.5.10-signed.apk` — Direct-install signed Android APK
+- `InkFrame-v0.5.11-signed.aab` — Google Play Store App Bundle (`com.inkframe.studio`, `minSdk 26`, `targetSdk 36`)
+- `InkFrame-v0.5.11-signed.apk` — Direct-install signed Android APK
 - `SHA256SUMS.txt` — SHA-256 verification checksums

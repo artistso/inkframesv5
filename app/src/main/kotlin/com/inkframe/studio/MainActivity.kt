@@ -122,10 +122,7 @@ class MainActivity : ComponentActivity() {
 
     private fun currentNativeCanvas(): CanvasView? {
         nativeCanvas?.takeIf { it.isAttachedToWindow }?.let { return it }
-        nativeCanvas = findViewById<ViewGroup>(android.R.id.content).findCanvasView()?.also { canvas ->
-            canvas.isClickable = true
-            canvas.isFocusable = true
-        }
+        nativeCanvas = findViewById<ViewGroup>(android.R.id.content).findCanvasView()
         return nativeCanvas
     }
 

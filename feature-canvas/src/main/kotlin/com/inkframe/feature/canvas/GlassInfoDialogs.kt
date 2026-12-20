@@ -75,28 +75,28 @@ internal fun GlassQuickHelpDialog(
 ) {
     GlassModalShell(
         title = "QUICK HELP",
-        subtitle = "GESTURES, STYLUS & ANIMATION WORKFLOW",
+        subtitle = "STYLUS, SPIRALS, TRANSFORMS & ANIMATION",
         palette = palette,
         onDismiss = onDismiss,
     ) {
         InfoBlock(
             heading = "DRAWING & S PEN",
-            body = "Draw with finger or S Pen. Pressure controls size/flow and tilt/orientation modulates calligraphic brushes. Flip or press hardware eraser to erase without switching tools. Open Brush Lab from the top pill or right rail.",
+            body = "Draw with finger or S Pen. Pressure controls width/flow and tilt broadens strokes. Hardware eraser erases immediately. Long-press any brush puck or tap BRUSH LAB in TOOLS to customize and save presets.",
             palette = palette,
         )
         InfoBlock(
-            heading = "MULTI-FINGER GESTURES",
-            body = "Pinch and drag with two fingers to pan and zoom. Quick two-finger tap undoes the last stroke; quick three-finger tap redoes.",
+            heading = "SPIRALS, DRAG-DROP & COLORDROP",
+            body = "Tap any concave glass puck to unfurl its golden-ratio seashell spiral. Drag any feature puck off its spiral to pin it anywhere on screen, or drag it back near its parent to re-attach. Drag any color swatch onto the canvas for instant ColorDrop flood-fill.",
             palette = palette,
         )
         InfoBlock(
-            heading = "FRAMES & TIMING",
-            body = "Tap any slot on the perimeter frame board or drag across the bottom scrub rail. Use TIMING to adjust per-frame holds (1–8) or apply Twos, Reverse, and Ping-Pong operations.",
+            heading = "SCALE, ROTATION & TRANSFORMS",
+            body = "Two-finger pinch, pan, and twist scales and rotates the canvas 360°. Two-finger tap undoes; three-finger tap redoes. Use ACTIONS → TRANSFORM to move, scale, rotate, and flip artwork on the active cel.",
             palette = palette,
         )
         InfoBlock(
-            heading = "PROJECTS & EXPORT",
-            body = "Crash-safe recovery autosaves locally. Use Project Gallery to switch between saved projects, or export portable .inkframe archives, GIF, MP4, and PNG sequences.",
+            heading = "FRAMES, LAYERS & TIMELINE",
+            body = "Tap or drag perimeter frame slots to seek, reorder, or drop onto '+' to duplicate. Open FRAMES → TIMELINE for a freely floating rail with loop brackets and hold controls, or LAYERS → STACK to reorder, lock, blend, and merge layers.",
             palette = palette,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

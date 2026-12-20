@@ -21,8 +21,8 @@ import javax.microedition.khronos.opengles.GL10
  */
 class CanvasRenderer(
     private val context: Context,
-    private val canvasWidth: Int,
-    private val canvasHeight: Int,
+    canvasWidth: Int,
+    canvasHeight: Int,
     private val sceneProvider: () -> List<PaintEngine.LayerDrawSpec>,
     private val backgroundColorProvider: () -> RgbaColor,
     private val onEngineReady: (PaintEngine) -> Unit,
@@ -33,6 +33,8 @@ class CanvasRenderer(
     val telemetry: DrawingTelemetry = DrawingTelemetry(),
 ) : GLSurfaceView.Renderer {
 
+    @Volatile private var canvasWidth: Int = canvasWidth.coerceAtLeast(1)
+    @Volatile private var canvasHeight: Int = canvasHeight.coerceAtLeast(1)
     private var engine: PaintEngine? = null
     private val events = ConcurrentLinkedQueue<EngineEvent>()
     @Volatile private var screenW = 1
@@ -49,6 +51,7 @@ class CanvasRenderer(
     sealed interface EngineEvent {
         data class Begin(val surfaceId: Long, val brush: Brush, val color: RgbaColor, val sample: InputSample) : EngineEvent
         data class Extend(val sample: InputSample) : EngineEvent
+        data class ExtendBatch(val samples: List<InputSample>) : EngineEvent
         data class End(val onComplete: ((Boolean) -> Unit)? = null) : EngineEvent
         data object Undo : EngineEvent
         data object Redo : EngineEvent
@@ -56,6 +59,11 @@ class CanvasRenderer(
     }
 
     fun post(event: EngineEvent) { events.add(event) }
+
+    fun updateCanvasSize(width: Int, height: Int) {
+        canvasWidth = width.coerceAtLeast(1)
+        canvasHeight = height.coerceAtLeast(1)
+    }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -97,6 +105,7 @@ class CanvasRenderer(
 
     override fun onDrawFrame(gl: GL10?) {
         val e = engine ?: return
+        val startNs = System.nanoTime()
         drainEvents(e)
         val specs = sceneProvider()
         val background = backgroundColorProvider()
@@ -116,31 +125,50 @@ class CanvasRenderer(
             viewport.inverseCoeffs(),
             isCircular,
         )
-        telemetry.recordFrame(specs.size)
+        val durationUs = ((System.nanoTime() - startNs) / 1_000L).coerceAtLeast(1L)
+        telemetry.recordFrame(specs.size, durationUs)
         pollGlError("onDrawFrame")
     }
 
     private fun drainEvents(e: PaintEngine) {
-        while (true) {
-            val ev = events.poll() ?: break
-            when (ev) {
-                is EngineEvent.Begin -> {
-                    e.beginStroke(ev.surfaceId, ev.brush, ev.color, ev.sample)
-                    pollGlError("beginStroke")
-                }
-                is EngineEvent.Extend -> {
-                    e.extendStroke(ev.sample)
-                    pollGlError("extendStroke")
-                }
-                is EngineEvent.End -> {
-                    ev.onComplete?.invoke(e.endStroke())
-                    pollGlError("endStroke")
-                }
-                EngineEvent.Undo -> e.undo()
-                EngineEvent.Redo -> e.redo()
-                is EngineEvent.Run -> ev.block(e)
+        val coalescedSamples = ArrayList<InputSample>()
+        fun flushCoalescedSamples() {
+            if (coalescedSamples.isNotEmpty()) {
+                e.extendStrokeBatch(coalescedSamples)
+                coalescedSamples.clear()
             }
         }
+        var didMutateGl = false
+        while (true) {
+            val ev = events.poll() ?: break
+            didMutateGl = true
+            when (ev) {
+                is EngineEvent.Extend -> coalescedSamples.add(ev.sample)
+                is EngineEvent.ExtendBatch -> coalescedSamples.addAll(ev.samples)
+                is EngineEvent.Begin -> {
+                    flushCoalescedSamples()
+                    e.beginStroke(ev.surfaceId, ev.brush, ev.color, ev.sample)
+                }
+                is EngineEvent.End -> {
+                    flushCoalescedSamples()
+                    ev.onComplete?.invoke(e.endStroke())
+                }
+                EngineEvent.Undo -> {
+                    flushCoalescedSamples()
+                    e.undo()
+                }
+                EngineEvent.Redo -> {
+                    flushCoalescedSamples()
+                    e.redo()
+                }
+                is EngineEvent.Run -> {
+                    flushCoalescedSamples()
+                    ev.block(e)
+                }
+            }
+        }
+        flushCoalescedSamples()
+        if (didMutateGl) pollGlError("drainEvents")
     }
 
     private fun pollGlError(op: String) {

@@ -12,7 +12,6 @@ import android.opengl.EGLSurface
 import android.util.AtomicFile
 import android.view.MotionEvent
 import android.view.TextureView
-import com.inkframe.core.common.CircularCanvasMask
 import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.ViewportTransform
 import com.inkframe.core.model.Brush
@@ -63,10 +62,7 @@ class CanvasView(
         val targetSurfaceId: Long,
         val brush: Brush,
         val color: RgbaColor,
-        /** True only when this gesture reserved a new, still-blank document cel. */
-        val targetWasCreated: Boolean = false,
-        /** Removes that reserved cel if the gesture ends before pixels are committed. */
-        val rollbackTarget: () -> Unit = {},
+        val isLayerLocked: Boolean = false,
     )
 
     private val telemetry = DrawingTelemetry()
@@ -95,6 +91,9 @@ class CanvasView(
     }
 
     var onContextRestored: (() -> Unit)? = null
+    var onRequestDisallowIntercept: ((Boolean) -> Unit)? = null
+    var onCanvasTouchBegan: (() -> Unit)? = null
+    var onLockedLayerTouch: (() -> Unit)? = null
     @Volatile var eyedropperActive: Boolean = false
     @Volatile var fillActive: Boolean = false
     var onFilled: ((Boolean) -> Unit)? = null
@@ -161,21 +160,11 @@ class CanvasView(
         }
     }
 
-    @Volatile private var circularMask = false
-
     fun setCircularMask(circular: Boolean) {
-        circularMask = circular
         if (renderer.isCircular != circular) {
             renderer.isCircular = circular
-            runOnEngine { engine -> engine.isCircular = circular }
             requestRender()
         }
-    }
-
-    private fun canvasPointAllowed(vx: Float, vy: Float): Boolean {
-        if (!circularMask) return true
-        val canvas = toCanvas(vx, vy)
-        return CircularCanvasMask.contains(canvas.x, canvas.y, canvasW, canvasH)
     }
 
     fun runOnEngine(block: (PaintEngine) -> Unit) {
@@ -195,6 +184,70 @@ class CanvasView(
         requestRender()
     }
 
+    /**
+     * Applies an undoable 2D pixel transform (translate, scale, rotate, flipH, flipV)
+     * to [surfaceId] in canvas pixel coordinates around the canvas center.
+     */
+    fun applyCelTransform(
+        surfaceId: Long,
+        dxCanvasPx: Float = 0f,
+        dyCanvasPx: Float = 0f,
+        scaleX: Float = 1f,
+        scaleY: Float = scaleX,
+        rotationRad: Float = 0f,
+        flipH: Boolean = false,
+        flipV: Boolean = false,
+    ) {
+        renderer.post(
+            CanvasRenderer.EngineEvent.Run { engine ->
+                val changed = engine.transformSurface(
+                    surfaceId = surfaceId,
+                    dxPx = dxCanvasPx,
+                    dyPx = dyCanvasPx,
+                    scaleX = scaleX,
+                    scaleY = scaleY,
+                    rotationRad = rotationRad,
+                    flipH = flipH,
+                    flipV = flipV,
+                )
+                if (changed) post { onArtworkChanged?.invoke() }
+            },
+        )
+        requestRender()
+    }
+
+    /**
+     * Drag-and-drop ColorDrop: tests whether [rootX],[rootY] (in Compose root coordinates)
+     * lands inside this canvas view and within the document paper bounds; if so, flood-fills
+     * the active cel at that drop position with [dropColor].
+     */
+    fun colorDropAtRootPoint(rootX: Float, rootY: Float, dropColor: RgbaColor): Boolean {
+        val loc = IntArray(2)
+        getLocationInWindow(loc)
+        val rootLoc = IntArray(2)
+        rootView.getLocationInWindow(rootLoc)
+        val localX = rootX - (loc[0] - rootLoc[0])
+        val localY = rootY - (loc[1] - rootLoc[1])
+        if (localX < 0f || localY < 0f || localX > viewW || localY > viewH) return false
+        val canvasPt = toCanvas(localX, localY)
+        val px = canvasPt.x.toInt()
+        val py = canvasPt.y.toInt()
+        if (px < 0 || py < 0 || px >= canvasW.toInt() || py >= canvasH.toInt()) return false
+        val cfg = strokeConfig()
+        if (cfg.isLayerLocked) {
+            onLockedLayerTouch?.invoke()
+            return false
+        }
+        renderer.post(
+            CanvasRenderer.EngineEvent.Run { engine ->
+                val changed = engine.floodFill(cfg.targetSurfaceId, px, py, dropColor)
+                if (changed) post { onArtworkChanged?.invoke() }
+            },
+        )
+        requestRender()
+        return true
+    }
+
     private fun floodFillAtView(vx: Float, vy: Float, cfg: StrokeConfig) {
         val canvas = toCanvas(vx, vy)
         val px = canvas.x.toInt()
@@ -202,9 +255,7 @@ class CanvasView(
         renderer.post(
             CanvasRenderer.EngineEvent.Run { engine ->
                 val changed = engine.floodFill(cfg.targetSurfaceId, px, py, cfg.color)
-                if (!changed && cfg.targetWasCreated) engine.releaseSurface(cfg.targetSurfaceId)
                 post {
-                    if (!changed && cfg.targetWasCreated) cfg.rollbackTarget()
                     onFilled?.invoke(changed)
                     if (changed) onArtworkChanged?.invoke()
                 }
@@ -225,6 +276,30 @@ class CanvasView(
             },
         )
         requestRender()
+    }
+
+    /**
+     * Rebinds the GL engine, renderer, backup store, and viewport dimensions to a newly
+     * loaded or created document before cel PNGs are decoded onto GPU surfaces.
+     * Clears [backupStore] so a subsequent EGL context loss cannot restore stale pixels
+     * from a previous project. Must run on the GL thread.
+     */
+    private fun rebindEngineToDocument(engine: PaintEngine, widthPx: Int, heightPx: Int) {
+        val w = widthPx.coerceAtLeast(1)
+        val h = heightPx.coerceAtLeast(1)
+        engine.resetForLoad(w, h)
+        backupStore.clear()
+        renderer.updateCanvasSize(w, h)
+        canvasW = w.toFloat()
+        canvasH = h.toFloat()
+        post { fitToScreen() }
+    }
+
+    fun resetForBlankProject(widthPx: Int, heightPx: Int) {
+        backupStore.clear()
+        runOnEngine { engine ->
+            rebindEngineToDocument(engine, widthPx, heightPx)
+        }
     }
 
     fun saveProject(project: Project, file: File, onResult: (Result<Unit>) -> Unit) {
@@ -263,9 +338,18 @@ class CanvasView(
     fun loadProject(file: File, onResult: (Result<Project>) -> Unit) {
         runOnEngine { engine ->
             val result = runCatching {
-                engine.resetForLoad()
+                val delegatingIo = object : ProjectPackage.CelImageIO {
+                    override fun encode(surfaceId: Long): ByteArray? = engine.celImageIO().encode(surfaceId)
+                    override fun decode(surfaceId: Long, bytes: ByteArray) = engine.celImageIO().decode(surfaceId, bytes)
+                }
                 BufferedInputStream(FileInputStream(file)).use { input ->
-                    ProjectPackage.read(engine.celImageIO(), input)
+                    ProjectPackage.read(
+                        io = delegatingIo,
+                        input = input,
+                        onDocumentLoaded = { doc ->
+                            rebindEngineToDocument(engine, doc.canvas.widthPx, doc.canvas.heightPx)
+                        },
+                    )
                 }
             }
             onResult(result)
@@ -316,8 +400,19 @@ class CanvasView(
     fun loadProjectFrom(input: InputStream, onResult: (Result<Project>) -> Unit) {
         runOnEngine { engine ->
             val result = runCatching {
-                engine.resetForLoad()
-                BufferedInputStream(input).use { ProjectPackage.read(engine.celImageIO(), it) }
+                val delegatingIo = object : ProjectPackage.CelImageIO {
+                    override fun encode(surfaceId: Long): ByteArray? = engine.celImageIO().encode(surfaceId)
+                    override fun decode(surfaceId: Long, bytes: ByteArray) = engine.celImageIO().decode(surfaceId, bytes)
+                }
+                BufferedInputStream(input).use { buffered ->
+                    ProjectPackage.read(
+                        io = delegatingIo,
+                        input = buffered,
+                        onDocumentLoaded = { doc ->
+                            rebindEngineToDocument(engine, doc.canvas.widthPx, doc.canvas.heightPx)
+                        },
+                    )
+                }
             }
             onResult(result)
             requestRender()
@@ -358,14 +453,20 @@ class CanvasView(
         }
     }
 
-    // --- Viewport (pan / pinch-zoom) ----------------------------------------
+    // --- Viewport (pan / pinch-zoom / 360° rotation) ------------------------
 
     private var viewW = 1f
     private var viewH = 1f
-    private val canvasW = canvasWidth.toFloat()
-    private val canvasH = canvasHeight.toFloat()
+    @Volatile private var canvasW = canvasWidth.toFloat().coerceAtLeast(1f)
+    @Volatile private var canvasH = canvasHeight.toFloat().coerceAtLeast(1f)
     private var viewportInitialized = false
     private var userModifiedViewport = false
+
+    var currentViewport: ViewportTransform
+        get() = viewport
+        private set(value) {
+            viewport = value
+        }
 
     private var viewport: ViewportTransform = ViewportTransform.IDENTITY
         set(value) {
@@ -431,15 +532,18 @@ class CanvasView(
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
     private var activeStrokeCfg: StrokeConfig? = null
-    private var drawPointerId = -1
-    private var drawToolType = MotionEvent.TOOL_TYPE_UNKNOWN
-    private var strokeSettled = false
     private val multiFingerTap = MultiFingerTapDetector()
 
     private var navIdA = -1
     private var navIdB = -1
     private var prevAx = 0f; private var prevAy = 0f
     private var prevBx = 0f; private var prevBy = 0f
+
+    fun viewDeltaToCanvasDelta(dvx: Float, dvy: Float): Vec2 {
+        val c0 = toCanvas(0f, 0f)
+        val c1 = toCanvas(dvx, dvy)
+        return Vec2(c1.x - c0.x, c1.y - c0.y)
+    }
 
     private fun toCanvas(vx: Float, vy: Float): Vec2 = viewport.viewToCanvas(Vec2(vx, vy))
 
@@ -461,26 +565,30 @@ class CanvasView(
      */
     fun handleCanvasMotionEvent(event: MotionEvent): Boolean {
         fun sample(idx: Int, hist: Int = -1): InputSample {
-            val x: Float; val y: Float; val p: Float; val tilt: Float; val orient: Float
+            val x: Float; val y: Float; val p: Float; val tilt: Float; val orient: Float; val tMs: Long
             if (hist >= 0) {
                 x = event.getHistoricalX(idx, hist)
                 y = event.getHistoricalY(idx, hist)
                 p = event.getHistoricalPressure(idx, hist).coerceIn(0f, 1f)
                 tilt = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, idx, hist)
                 orient = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, idx, hist)
+                tMs = event.getHistoricalEventTime(hist)
             } else {
                 x = event.getX(idx); y = event.getY(idx)
                 p = event.getPressure(idx).coerceIn(0f, 1f)
                 tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx)
                 orient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
+                tMs = event.eventTime
             }
             val pressure = if (p <= 0f) 0.5f else p
-            return InputSample(toCanvas(x, y), pressure, event.eventTime, tilt, orient)
+            return InputSample(toCanvas(x, y), pressure, tMs, tilt, orient)
         }
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
+                onRequestDisallowIntercept?.invoke(true)
+                onCanvasTouchBegan?.invoke()
                 val vx = event.getX(0)
                 val vy = event.getY(0)
                 val cPos = toCanvas(vx, vy)
@@ -498,36 +606,38 @@ class CanvasView(
                         mode = Mode.IDLE
                         physicalEraserStroke = false
                         activeStrokeCfg = null
-                        if (canvasPointAllowed(vx, vy)) sampleColorAtView(vx, vy)
+                        sampleColorAtView(vx, vy)
                     }
                     fillActive -> {
                         mode = Mode.IDLE
                         physicalEraserStroke = false
+                        val cfg = strokeConfig()
                         activeStrokeCfg = null
-                        if (canvasPointAllowed(vx, vy)) {
-                            val cfg = strokeConfig()
+                        if (cfg.isLayerLocked) {
+                            onLockedLayerTouch?.invoke()
+                        } else {
                             floodFillAtView(vx, vy, cfg)
                         }
                     }
-                    circularMask && !canvasPointAllowed(vx, vy) -> {
-                        mode = Mode.IDLE
-                        physicalEraserStroke = false
-                        activeStrokeCfg = null
-                    }
                     else -> {
                         val cfg = strokeConfig()
-                        activeStrokeCfg = cfg
-                        mode = Mode.DRAW
-                        drawPointerId = event.getPointerId(0)
-                        drawToolType = toolType
-                        physicalEraserStroke = isPhysicalEraserTool(toolType)
-                        val contactBrush = brushForStylusTool(cfg.brush, toolType)
-                        renderer.post(
-                            CanvasRenderer.EngineEvent.Begin(
-                                cfg.targetSurfaceId, contactBrush, cfg.color, sample(0),
-                            ),
-                        )
-                        requestRender()
+                        if (cfg.isLayerLocked) {
+                            mode = Mode.IDLE
+                            physicalEraserStroke = false
+                            activeStrokeCfg = null
+                            onLockedLayerTouch?.invoke()
+                        } else {
+                            activeStrokeCfg = cfg
+                            mode = Mode.DRAW
+                            physicalEraserStroke = isPhysicalEraserTool(toolType)
+                            val contactBrush = brushForStylusTool(cfg.brush, toolType)
+                            renderer.post(
+                                CanvasRenderer.EngineEvent.Begin(
+                                    cfg.targetSurfaceId, contactBrush, cfg.color, sample(0),
+                                ),
+                            )
+                            requestRender()
+                        }
                     }
                 }
             }
@@ -543,18 +653,12 @@ class CanvasView(
                     event.eventTime,
                 )
                 if (mode == Mode.DRAW) {
-                    when (additionalPointerAction(drawToolType)) {
-                        AdditionalPointerAction.KEEP_STYLUS_STROKE -> {
-                            // The pen keeps ownership. An extra contact is a palm, not a pan.
-                        }
-                        AdditionalPointerAction.CANCEL_TOUCH_STROKE_AND_NAVIGATE -> {
-                            cancelActiveStroke()
-                            if (event.pointerCount >= 2) beginNavigation(event)
-                        }
-                    }
-                } else if (event.pointerCount >= 2) {
-                    beginNavigation(event)
+                    // Abandon wet single-finger tap/stroke cleanly when a second finger arrives for nav/tap.
+                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
+                    physicalEraserStroke = false
+                    activeStrokeCfg = null
                 }
+                if (event.pointerCount >= 2) beginNavigation(event)
                 requestRender()
             }
 
@@ -564,23 +668,19 @@ class CanvasView(
                 }
                 when (mode) {
                     Mode.DRAW -> {
-                        val pointerIndex = event.findPointerIndex(drawPointerId)
-                        if (pointerIndex < 0) {
-                            cancelActiveStroke()
+                        val vx = event.getX(0); val vy = event.getY(0)
+                        val cPos = toCanvas(vx, vy)
+                        telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
+                        val histCount = event.historySize
+                        if (histCount == 0) {
+                            renderer.post(CanvasRenderer.EngineEvent.Extend(sample(0)))
                         } else {
-                            val vx = event.getX(pointerIndex); val vy = event.getY(pointerIndex)
-                            val cPos = toCanvas(vx, vy)
-                            telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
-                            for (h in 0 until event.historySize) {
-                                val hx = event.getHistoricalX(pointerIndex, h)
-                                val hy = event.getHistoricalY(pointerIndex, h)
-                                if (canvasPointAllowed(hx, hy)) {
-                                    renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex, h)))
-                                }
+                            val batch = ArrayList<InputSample>(histCount + 1)
+                            for (h in 0 until histCount) {
+                                batch.add(sample(0, h))
                             }
-                            if (canvasPointAllowed(vx, vy)) {
-                                renderer.post(CanvasRenderer.EngineEvent.Extend(sample(pointerIndex)))
-                            }
+                            batch.add(sample(0))
+                            renderer.post(CanvasRenderer.EngineEvent.ExtendBatch(batch))
                         }
                         requestRender()
                     }
@@ -593,9 +693,7 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                if (mode == Mode.DRAW && event.getPointerId(event.actionIndex) == drawPointerId) {
-                    commitActiveStroke()
-                } else if (event.pointerCount - 1 >= 2) {
+                if (event.pointerCount - 1 >= 2) {
                     val upIdx = event.actionIndex
                     val remaining = (0 until event.pointerCount).filter { it != upIdx }
                     navIdA = event.getPointerId(remaining[0])
@@ -610,18 +708,23 @@ class CanvasView(
 
             MotionEvent.ACTION_UP -> {
                 telemetry.recordTouchUp()
+                onRequestDisallowIntercept?.invoke(false)
                 if (mode == Mode.DRAW) {
-                    commitActiveStroke()
-                } else if (!strokeSettled) {
+                    renderer.post(
+                        CanvasRenderer.EngineEvent.End { committed ->
+                            if (committed) post { onArtworkChanged?.invoke() }
+                        },
+                    )
+                } else {
                     when (multiFingerTap.onAllPointersUp(event.eventTime)) {
                         MultiFingerTapDetector.TapAction.UNDO -> undo()
                         MultiFingerTapDetector.TapAction.REDO -> redo()
                         MultiFingerTapDetector.TapAction.NONE -> Unit
                     }
                 }
-                strokeSettled = false
                 multiFingerTap.reset()
-                clearDrawTracking()
+                physicalEraserStroke = false
+                activeStrokeCfg = null
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1
                 requestRender()
@@ -629,11 +732,13 @@ class CanvasView(
 
             MotionEvent.ACTION_CANCEL -> {
                 telemetry.recordTouchCancel()
+                onRequestDisallowIntercept?.invoke(false)
                 if (mode == Mode.DRAW) {
-                    cancelActiveStroke()
+                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
                 }
                 multiFingerTap.reset()
-                clearDrawTracking()
+                physicalEraserStroke = false
+                activeStrokeCfg = null
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1
                 requestRender()
@@ -642,50 +747,6 @@ class CanvasView(
             else -> return false
         }
         return true
-    }
-
-    private fun clearDrawTracking() {
-        physicalEraserStroke = false
-        activeStrokeCfg = null
-        drawPointerId = -1
-        drawToolType = MotionEvent.TOOL_TYPE_UNKNOWN
-    }
-
-    private fun cancelActiveStroke() {
-        val cfg = activeStrokeCfg
-        renderer.post(
-            CanvasRenderer.EngineEvent.Run { engine ->
-                engine.cancelStroke(releaseTargetSurface = cfg?.targetWasCreated == true)
-            },
-        )
-        if (cfg?.targetWasCreated == true) cfg.rollbackTarget()
-        clearDrawTracking()
-        mode = Mode.IDLE
-    }
-
-    private fun commitActiveStroke() {
-        val cfg = activeStrokeCfg
-        renderer.post(
-            CanvasRenderer.EngineEvent.End { committed ->
-                if (!committed && cfg?.targetWasCreated == true) {
-                    renderer.post(
-                        CanvasRenderer.EngineEvent.Run { engine ->
-                            engine.releaseSurface(cfg.targetSurfaceId)
-                        },
-                    )
-                }
-                post {
-                    if (committed) {
-                        onArtworkChanged?.invoke()
-                    } else if (cfg?.targetWasCreated == true) {
-                        cfg.rollbackTarget()
-                    }
-                }
-            },
-        )
-        strokeSettled = true
-        mode = Mode.IDLE
-        clearDrawTracking()
     }
 
     private fun beginNavigation(event: MotionEvent) {

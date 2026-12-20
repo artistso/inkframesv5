@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -42,40 +41,45 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.inkframe.core.model.RgbaColor
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-internal enum class BetaNode(val label: String, val glyph: String) {
-    TOOLS("TOOLS", "T"),
-    LINE("LINE", "L"),
-    COLOR("COLOR", "C"),
-    FX("FX", "F"),
-    THEMES("THEMES", "H"),
-    STUDIO("STUDIO", "S"),
-    GALLERY("GALLERY", "G"),
-    FRAMES("FRAMES", "R"),
-    LAYERS("LAYERS", "Y"),
-    SELECT("SELECT", "E"),
-    REPORT("ACTIONS", "A"),
+/**
+ * The eight canonical Glass Horizon primary optical nodes.
+ * No permanent title banners or top button toolbars obstruct the horizon.
+ */
+internal enum class BetaNode(val label: String) {
+    TOOLS("TOOLS"),
+    LINE("LINE"),
+    FRAMES("FRAMES"),
+    LAYERS("LAYERS"),
+    COLOR("COLOR"),
+    ACTIONS("ACTIONS"),
+    GALLERY("GALLERY"),
+    STUDIO("STUDIO"),
 }
-
-internal enum class Fan { RIGHT, LEFT, UP, UP_LEFT, UP_RIGHT, LEFT_UP, LEFT_DOWN, RIGHT_DOWN }
 
 internal data class BetaAction(
     val id: String = "",
     val label: String,
-    val glyph: String = label.take(2),
+    val icon: ActionIconKind? = null,
+    val badgeText: String? = null,
     val selected: Boolean = false,
     val color: Color? = null,
+    val dropColor: RgbaColor? = null,
+    val onScrubDelta: ((Float) -> Unit)? = null,
     val onLongClick: (() -> Unit)? = null,
     val onClick: () -> Unit,
 ) {
@@ -85,181 +89,30 @@ internal data class BetaAction(
 
 internal fun BetaNode?.toggle(node: BetaNode): BetaNode? = if (this == node) null else node
 
+/**
+ * Compact, translucent, non-obstructive corner micro-pill (used strictly at screen corners for
+ * the 1-tap REPORT verification readout and active transient mode chips like FILL / PICK / ROT).
+ */
 @Composable
-internal fun ClosedBetaTitle(palette: BetaPalette, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.padding(top = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text = "INKFRAME",
-            style = TextStyle(
-                brush = UiBrush.verticalGradient(listOf(Color.White, palette.rose, palette.accent)),
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 20.sp,
-                letterSpacing = 4.4.sp,
-                shadow = Shadow(Color(0xF02A001A), Offset(0f, 2f), blurRadius = 12f),
-            ),
-        )
-        Text(
-            text = "THE GLASS HORIZON",
-            color = palette.dim,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 2.8.sp,
-            style = TextStyle(shadow = Shadow(Color(0xF02A001A), Offset(0f, 1.5f), blurRadius = 8f)),
-        )
-    }
-}
-
-@Composable
-internal fun ClosedBetaTopCluster(
-    palette: BetaPalette,
-    state: StudioState,
-    rippleController: PrismaticRippleController,
-    showAllRings: Boolean,
-    timelineOpen: Boolean,
-    timingOpen: Boolean,
-    onFit: () -> Unit,
-    onResetRotation: () -> Unit,
-    onTogglePlayback: () -> Unit,
-    onToggleAllRings: () -> Unit,
-    onToggleTimeline: () -> Unit,
-    onToggleTiming: () -> Unit,
-    onOpenReport: () -> Unit,
-    onAdjustHold: (Int) -> Unit,
-    onApplyTwos: () -> Unit,
-    onReverse: () -> Unit,
-    onPingPong: () -> Unit,
-    compact: Boolean = false,
-    modifier: Modifier = Modifier,
-) {
-    val rotDeg = state.rotationDegrees.roundToInt()
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ClosedBetaPill("ENGINE · V2", palette, rippleController, selected = true) {}
-            ClosedBetaPill("BRUSH LAB", palette, rippleController) { state.showBrushSettings = true }
-            ClosedBetaPill(
-                text = if (state.isPlaying) "PAUSE" else "PLAY",
-                palette = palette,
-                rippleController = rippleController,
-                selected = state.isPlaying,
-                onClick = onTogglePlayback,
-            )
-            ClosedBetaPill("CENTER", palette, rippleController) { onFit() }
-            if (!compact) {
-                ClosedBetaPill(
-                    text = if (rotDeg == 0) "ROT 0°" else "${rotDeg}°",
-                    palette = palette,
-                    rippleController = rippleController,
-                    selected = rotDeg != 0,
-                    onClick = onResetRotation,
-                )
-            }
-            ClosedBetaPill(
-                text = if (showAllRings) "ALL RINGS" else "1 RING",
-                palette = palette,
-                rippleController = rippleController,
-                selected = showAllRings,
-                onClick = onToggleAllRings,
-            )
-            ClosedBetaPill(
-                text = "SCRUB",
-                palette = palette,
-                rippleController = rippleController,
-                selected = timelineOpen,
-                onClick = onToggleTimeline,
-            )
-            ClosedBetaPill(
-                text = "TIMING",
-                palette = palette,
-                rippleController = rippleController,
-                selected = timingOpen,
-                onClick = onToggleTiming,
-            )
-            if (!compact) {
-                ClosedBetaPill(
-                    text = "REPORT",
-                    palette = palette,
-                    rippleController = rippleController,
-                    onClick = onOpenReport,
-                )
-            }
-        }
-        if (compact) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ClosedBetaPill(
-                    text = if (rotDeg == 0) "ROT 0°" else "${rotDeg}°",
-                    palette = palette,
-                    rippleController = rippleController,
-                    selected = rotDeg != 0,
-                    onClick = onResetRotation,
-                )
-                ClosedBetaPill("REPORT", palette, rippleController, onClick = onOpenReport)
-            }
-        }
-        if (timingOpen) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ClosedBetaPill("HOLD −", palette, rippleController) { onAdjustHold(-1) }
-                ClosedBetaPill("HOLD ${state.currentHold}", palette, rippleController, selected = true) {}
-                ClosedBetaPill("HOLD +", palette, rippleController) { onAdjustHold(1) }
-                ClosedBetaPill("TWOS", palette, rippleController, onClick = onApplyTwos)
-                ClosedBetaPill("REVERSE", palette, rippleController, onClick = onReverse)
-                ClosedBetaPill("PING-PONG", palette, rippleController, onClick = onPingPong)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ClosedBetaStatusHud(
-    palette: BetaPalette,
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(16.dp)
-    Box(
-        modifier = modifier
-            .height(28.dp)
-            .clip(shape)
-            .background(UiBrush.horizontalGradient(listOf(Color(0x6614000E), palette.glassStrong, Color(0x6614000E))))
-            .border(1.dp, palette.stroke, shape)
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = Color.White,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.8.sp,
-            maxLines = 1,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
-internal fun ClosedBetaPill(
+internal fun GlassCornerMicroPill(
     text: String,
     palette: BetaPalette,
     rippleController: PrismaticRippleController,
+    icon: ActionIconKind? = null,
     selected: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(16.dp)
-    Box(
+    val shape = RoundedCornerShape(15.dp)
+    Row(
         modifier = modifier
-            .height(GlassHorizonLayout.PILL_HEIGHT_DP.dp)
-            .widthIn(min = 72.dp)
+            .height(28.dp)
             .clip(shape)
             .background(
                 if (selected) {
-                    UiBrush.linearGradient(listOf(palette.accent.copy(alpha = 0.72f), palette.accentDeep.copy(alpha = 0.68f)))
+                    UiBrush.linearGradient(listOf(palette.accent.copy(alpha = 0.62f), palette.accentDeep.copy(alpha = 0.56f)))
                 } else {
-                    UiBrush.verticalGradient(listOf(Color(0x4214000E), palette.glassFill.copy(alpha = 0.24f)))
+                    UiBrush.verticalGradient(listOf(Color(0x3614000E), palette.glassFill.copy(alpha = 0.18f)))
                 },
             )
             .border(
@@ -268,21 +121,25 @@ internal fun ClosedBetaPill(
                     if (selected) {
                         listOf(Color(0xCC4DF3FF), palette.rim, Color(0xCCFF5CA8))
                     } else {
-                        listOf(Color(0x554DF3FF), palette.stroke.copy(alpha = 0.65f), Color(0x55FF5CA8))
+                        listOf(Color(0x484DF3FF), palette.stroke.copy(alpha = 0.55f), Color(0x48FF5CA8))
                     },
                 ),
                 shape = shape,
             )
-            .prismaticTapFeedback(rippleController, maxRadiusDp = 76.dp)
+            .prismaticTapFeedback(rippleController, maxRadiusDp = 72.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        if (icon != null) {
+            GlassActionVectorIcon(kind = icon, size = 13.dp, tint = Color.White.copy(alpha = 0.92f))
+        }
         Text(
             text = text,
-            color = Color.White,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
+            color = Color.White.copy(alpha = 0.94f),
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.Black,
             letterSpacing = 0.9.sp,
             textAlign = TextAlign.Center,
             maxLines = 1,
@@ -291,9 +148,10 @@ internal fun ClosedBetaPill(
 }
 
 /**
- * Flattened concave frosted-glass primary puck with custom vector icon, always-clear label,
- * free drag-and-drop placement, prismatic fluid-mesh tap ripples, and true golden-ratio
- * seashell spiral unfurling with detachable/attachable child feature pucks.
+ * Flattened concave see-through frosted-glass primary puck with custom thin-line vector glyph,
+ * clear persistent label, free drag-and-drop placement, prismatic fluid-mesh tap ripples,
+ * spiral-following golden-ratio seashell unfurl animation, interactive spiral scale & rotation,
+ * ColorDrop swatch drag-to-fill, and detachable/re-attachable child feature pucks.
  */
 @Composable
 internal fun ClosedBetaNode(
@@ -303,22 +161,29 @@ internal fun ClosedBetaNode(
     open: Boolean,
     onToggle: () -> Unit,
     actions: List<BetaAction>,
-    fan: Fan,
     baseX: Dp,
     baseY: Dp,
     maxWidth: Dp,
     maxHeight: Dp,
     dragOffsetPx: Offset,
     onDragOffsetChange: (Offset) -> Unit,
+    spiralScale: Float,
+    spiralRotationDeg: Float,
+    onSpiralTransformChange: (scale: Float, rotationDeg: Float) -> Unit,
     detachedOffsetsPx: Map<String, Offset>,
     onDetachAction: (actionKey: String, relativeOffsetPx: Offset) -> Unit,
     onReattachAction: (actionKey: String) -> Unit,
+    onColorDrop: ((rootPoint: Offset, color: RgbaColor) -> Boolean)? = null,
+    ringAccentColor: Color? = null,
+    statusAlert: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     var isDragging by remember { mutableStateOf(false) }
     var liveOffsetX by remember(dragOffsetPx.x) { mutableFloatStateOf(dragOffsetPx.x) }
     var liveOffsetY by remember(dragOffsetPx.y) { mutableFloatStateOf(dragOffsetPx.y) }
+    var liveSpiralScale by remember(spiralScale) { mutableFloatStateOf(spiralScale) }
+    var liveSpiralRotDeg by remember(spiralRotationDeg) { mutableFloatStateOf(spiralRotationDeg) }
 
     val openProgress by animateFloatAsState(
         targetValue = if (open) 1f else 0f,
@@ -329,27 +194,27 @@ internal fun ClosedBetaNode(
         label = "puck-spiral-${node.name}",
     )
 
-    val puckSizeDp = GlassHorizonLayout.NODE_SIZE_DP.dp
+    val puckSizeDp = 56.dp
     val minX = with(density) { (10.dp - baseX).toPx() }
-    val maxX = with(density) { (maxWidth - 74.dp - baseX).toPx() }
+    val maxX = with(density) { (maxWidth - 66.dp - baseX).toPx() }
     val minY = with(density) { (10.dp - baseY).toPx() }
-    val maxY = with(density) { (maxHeight - 90.dp - baseY).toPx() }
+    val maxY = with(density) { (maxHeight - 82.dp - baseY).toPx() }
 
-    val currentCenterX = with(density) { baseX.toPx() + liveOffsetX + 29.dp.toPx() }
-    val currentCenterY = with(density) { baseY.toPx() + liveOffsetY + 29.dp.toPx() }
+    val currentCenterX = with(density) { baseX.toPx() + liveOffsetX + 28.dp.toPx() }
+    val currentCenterY = with(density) { baseY.toPx() + liveOffsetY + 28.dp.toPx() }
     val workspaceW = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
     val workspaceH = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
 
     // Choose golden-ratio spiral start angle & curl direction so the seashell unfurls inward
     // into open workspace regardless of where the artist drags the parent puck.
-    val (startAngleDeg, clockwise) = remember(fan, currentCenterX, currentCenterY, workspaceW, workspaceH) {
+    val (startAngleDeg, clockwise) = remember(currentCenterX, currentCenterY, workspaceW, workspaceH) {
         val leftSide = currentCenterX < workspaceW * 0.5f
         val topHalf = currentCenterY < workspaceH * 0.52f
         when {
-            leftSide && topHalf -> 10f to true
-            leftSide && !topHalf -> -15f to false
-            !leftSide && topHalf -> 170f to false
-            else -> 195f to true
+            leftSide && topHalf -> 8f to true
+            leftSide && !topHalf -> -14f to false
+            !leftSide && topHalf -> 172f to false
+            else -> 194f to true
         }
     }
 
@@ -363,20 +228,23 @@ internal fun ClosedBetaNode(
             .offset { IntOffset(liveOffsetX.roundToInt(), liveOffsetY.roundToInt()) },
         contentAlignment = Alignment.Center,
     ) {
-        // 1. Continuous luminous prismatic golden-ratio seashell spiral spine + branch filaments
+        // 1. Continuous luminous prismatic golden-ratio seashell spiral spine + spiral-following pucks
         if (openProgress > 0.02f && attachedIndices.isNotEmpty()) {
-            val spiralTargets = attachedIndices.indices.map { slot ->
-                GoldenSpiralMath.spiralOffset(
+            val animatedTargets = attachedIndices.indices.map { slot ->
+                GoldenSpiralMath.spiralUnfurlOffset(
                     index = slot,
                     count = attachedIndices.size,
+                    progress = openProgress,
                     startAngleDeg = startAngleDeg,
                     clockwise = clockwise,
+                    spiralScale = liveSpiralScale,
+                    spiralRotationDeg = liveSpiralRotDeg,
                 )
             }
             Canvas(Modifier.size(1.dp)) {
                 val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 8f), 0f)
                 val splinePath = Path()
-                val steps = 36
+                val steps = 40
                 for (s in 0..steps) {
                     val t = (s.toFloat() / steps.toFloat()) * openProgress
                     val (sxDp, syDp) = GoldenSpiralMath.spiralSplinePoint(
@@ -384,6 +252,8 @@ internal fun ClosedBetaNode(
                         count = attachedIndices.size,
                         startAngleDeg = startAngleDeg,
                         clockwise = clockwise,
+                        spiralScale = liveSpiralScale,
+                        spiralRotationDeg = liveSpiralRotDeg,
                     )
                     val pt = Offset(sxDp.dp.toPx(), syDp.dp.toPx())
                     if (s == 0) splinePath.moveTo(pt.x, pt.y) else splinePath.lineTo(pt.x, pt.y)
@@ -395,7 +265,7 @@ internal fun ClosedBetaNode(
                     brush = UiBrush.linearGradient(
                         listOf(
                             Color(0xFF4DF3FF).copy(alpha = 0.24f * openProgress),
-                            palette.rose.copy(alpha = 0.30f * openProgress),
+                            palette.rose.copy(alpha = 0.32f * openProgress),
                             Color(0xFFFF5CA8).copy(alpha = 0.26f * openProgress),
                         ),
                     ),
@@ -403,41 +273,112 @@ internal fun ClosedBetaNode(
                 )
                 drawPath(
                     path = splinePath,
-                    color = palette.blush.copy(alpha = 0.66f * openProgress),
+                    color = palette.blush.copy(alpha = 0.68f * openProgress),
                     style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, pathEffect = dash),
                 )
 
-                // Fine tether ticks from the spiral spine to each attached feature puck
-                spiralTargets.forEach { (dxDp, dyDp) ->
-                    val end = Offset(dxDp.toPx() * openProgress, dyDp.toPx() * openProgress)
+                animatedTargets.forEach { (dxDp, dyDp) ->
+                    val end = Offset(dxDp.toPx(), dyDp.toPx())
                     drawCircle(
                         color = Color(0x994DF3FF).copy(alpha = 0.45f * openProgress),
-                        radius = 3.dp.toPx(),
+                        radius = 2.8.dp.toPx(),
                         center = end,
                     )
                 }
             }
 
-            // 2. Attached feature pucks unfurling along the golden-ratio seashell spiral
+            // 2. Attached feature pucks winding outward ALONG the golden-ratio seashell spiral
             attachedIndices.forEachIndexed { slot, actionIndex ->
                 val action = actions[actionIndex]
                 val actionKey = action.stableKey(node, actionIndex)
-                val target = spiralTargets[slot]
-                val childScale = 0.36f + 0.64f * openProgress
+                val target = animatedTargets[slot]
+                val childScale = 0.34f + 0.66f * openProgress
                 val baseOffPx = with(density) { Offset(target.first.toPx(), target.second.toPx()) }
                 ClosedBetaKid(
                     action = action,
                     palette = palette,
                     rippleController = rippleController,
                     detached = false,
-                    baseOffsetPx = Offset(baseOffPx.x * openProgress, baseOffPx.y * openProgress),
+                    baseOffsetPx = baseOffPx,
                     reattachThresholdPx = with(density) { 68.dp.toPx() },
                     onDetach = { relOff -> onDetachAction(actionKey, relOff) },
                     onReattach = { onReattachAction(actionKey) },
+                    onColorDrop = onColorDrop,
                     modifier = Modifier
                         .scale(childScale)
                         .alpha(openProgress.coerceIn(0f, 1f)),
                 )
+            }
+
+            // 2b. Interactive Spiral Scale & Rotation tip jewel at the outer apex of the spiral:
+            // drag radially to scale the spiral (0.70x..1.45x) and tangentially to rotate it 360°; tap to reset!
+            if (openProgress > 0.75f) {
+                val tipSlot = attachedIndices.size
+                val tipOffset = GoldenSpiralMath.spiralOffset(
+                    index = tipSlot,
+                    count = attachedIndices.size + 1,
+                    startAngleDeg = startAngleDeg,
+                    clockwise = clockwise,
+                    spiralScale = liveSpiralScale,
+                    spiralRotationDeg = liveSpiralRotDeg,
+                )
+                val tipX = with(density) { tipOffset.first.toPx() }
+                val tipY = with(density) { tipOffset.second.toPx() }
+                val baseTipRadiusPx = with(density) {
+                    val b = GoldenSpiralMath.spiralOffset(
+                        index = tipSlot,
+                        count = attachedIndices.size + 1,
+                        startAngleDeg = startAngleDeg,
+                        clockwise = clockwise,
+                        spiralScale = 1f,
+                        spiralRotationDeg = 0f,
+                    )
+                    hypot(b.first.toPx().toDouble(), b.second.toPx().toDouble()).toFloat().coerceAtLeast(60f)
+                }
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(tipX.roundToInt(), tipY.roundToInt()) }
+                        .size(26.dp)
+                        .concaveFrostedPuck(
+                            palette = palette,
+                            active = liveSpiralScale != 1f || liveSpiralRotDeg != 0f,
+                        )
+                        .clip(CircleShape)
+                        .prismaticTapFeedback(rippleController, maxRadiusDp = 60.dp)
+                        .pointerInput(tipX, tipY, baseTipRadiusPx) {
+                            var curX = tipX
+                            var curY = tipY
+                            detectDragGestures(
+                                onDragEnd = {
+                                    onSpiralTransformChange(liveSpiralScale, liveSpiralRotDeg)
+                                },
+                                onDragCancel = {
+                                    onSpiralTransformChange(liveSpiralScale, liveSpiralRotDeg)
+                                },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    val prevAngle = atan2(curY.toDouble(), curX.toDouble())
+                                    curX += amount.x
+                                    curY += amount.y
+                                    val nextAngle = atan2(curY.toDouble(), curX.toDouble())
+                                    var deltaDeg = Math.toDegrees(nextAngle - prevAngle).toFloat()
+                                    if (deltaDeg > 180f) deltaDeg -= 360f
+                                    if (deltaDeg < -180f) deltaDeg += 360f
+                                    val dist = hypot(curX.toDouble(), curY.toDouble()).toFloat()
+                                    liveSpiralScale = (dist / baseTipRadiusPx).coerceIn(0.70f, 1.45f)
+                                    liveSpiralRotDeg = ((liveSpiralRotDeg + deltaDeg + 180f) % 360f + 360f) % 360f - 180f
+                                },
+                            )
+                        }
+                        .clickable {
+                            liveSpiralScale = 1f
+                            liveSpiralRotDeg = 0f
+                            onSpiralTransformChange(1f, 0f)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    GlassActionVectorIcon(kind = ActionIconKind.RESET_SPIRAL, size = 13.dp, tint = Color.White.copy(alpha = 0.88f))
+                }
             }
         }
 
@@ -455,6 +396,7 @@ internal fun ClosedBetaNode(
                     reattachThresholdPx = with(density) { 68.dp.toPx() },
                     onDetach = { relOff -> onDetachAction(actionKey, relOff) },
                     onReattach = { onReattachAction(actionKey) },
+                    onColorDrop = onColorDrop,
                 )
             }
         }
@@ -488,13 +430,33 @@ internal fun ClosedBetaNode(
             contentAlignment = Alignment.Center,
         ) {
             GlassNodeVectorIcon(node = node, size = 24.dp, tint = Color.White)
+            if (ringAccentColor != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-6).dp, y = 6.dp)
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(ringAccentColor)
+                        .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                )
+            } else if (statusAlert) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-6).dp, y = 6.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFFD166)),
+                )
+            }
         }
 
         // Clear persistent uppercase label right below the concave puck
         Text(
             text = node.label,
             color = Color.White.copy(alpha = 0.92f),
-            fontSize = 9.5.sp,
+            fontSize = 8.5.sp,
             fontWeight = FontWeight.Black,
             letterSpacing = 1.2.sp,
             style = TextStyle(shadow = Shadow(Color(0xEA000000), Offset(0f, 1.5f), blurRadius = 6f)),
@@ -517,11 +479,13 @@ internal fun ClosedBetaKid(
     reattachThresholdPx: Float,
     onDetach: (Offset) -> Unit,
     onReattach: () -> Unit,
+    onColorDrop: ((rootPoint: Offset, color: RgbaColor) -> Boolean)? = null,
     modifier: Modifier = Modifier,
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragDeltaX by remember { mutableFloatStateOf(0f) }
     var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    var puckRootCenter by remember { mutableStateOf(Offset.Zero) }
     val totalX = baseOffsetPx.x + dragDeltaX
     val totalY = baseOffsetPx.y + dragDeltaY
 
@@ -532,7 +496,11 @@ internal fun ClosedBetaKid(
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(46.dp)
+                .onGloballyPositioned { coords ->
+                    val pos = coords.positionInRoot()
+                    puckRootCenter = Offset(pos.x + coords.size.width * 0.5f, pos.y + coords.size.height * 0.5f)
+                }
                 .concaveFrostedPuck(
                     palette = palette,
                     active = action.selected || dragging || detached,
@@ -540,7 +508,7 @@ internal fun ClosedBetaKid(
                 )
                 .clip(CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 88.dp)
-                .pointerInput(baseOffsetPx, detached) {
+                .pointerInput(baseOffsetPx, detached, action.dropColor, action.onScrubDelta) {
                     detectDragGestures(
                         onDragStart = {
                             dragging = true
@@ -548,15 +516,24 @@ internal fun ClosedBetaKid(
                             dragDeltaY = 0f
                         },
                         onDragEnd = {
+                            val dropColor = action.dropColor
+                            val scrubber = action.onScrubDelta
                             val finalOff = Offset(baseOffsetPx.x + dragDeltaX, baseOffsetPx.y + dragDeltaY)
                             val distFromParent = hypot(finalOff.x.toDouble(), finalOff.y.toDouble()).toFloat()
                             val moved = hypot(dragDeltaX.toDouble(), dragDeltaY.toDouble()).toFloat()
+                            val dropRootPt = puckRootCenter
                             dragging = false
                             dragDeltaX = 0f
                             dragDeltaY = 0f
-                            if (detached && distFromParent <= reattachThresholdPx) {
+
+                            if (scrubber != null && !detached) {
+                                // Value-scrubbable puck (Size / Opacity) adjusted live during drag
+                            } else if (dropColor != null && moved > 18f && onColorDrop?.invoke(dropRootPt, dropColor) == true) {
+                                // ColorDrop landed on the paper: flood-filled + emit chromatic splash!
+                                rippleController.emit(dropRootPt, maxRadiusPx = 220f, durationMs = 560L)
+                            } else if (detached && distFromParent <= reattachThresholdPx) {
                                 onReattach()
-                            } else if (moved > 18f) {
+                            } else if (moved > 20f) {
                                 onDetach(finalOff)
                             }
                         },
@@ -567,8 +544,13 @@ internal fun ClosedBetaKid(
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
-                            dragDeltaX += dragAmount.x
-                            dragDeltaY += dragAmount.y
+                            val scrubber = action.onScrubDelta
+                            if (scrubber != null && !detached) {
+                                scrubber(dragAmount.x - dragAmount.y)
+                            } else {
+                                dragDeltaX += dragAmount.x
+                                dragDeltaY += dragAmount.y
+                            }
                         },
                     )
                 }
@@ -578,21 +560,40 @@ internal fun ClosedBetaKid(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = if (action.color != null) "" else action.glyph.uppercase(),
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Black,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-            )
+            if (action.color == null && action.icon != null) {
+                GlassActionVectorIcon(
+                    kind = action.icon,
+                    size = 19.dp,
+                    tint = Color.White,
+                )
+            }
+        }
+
+        if (!action.badgeText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 4.dp, y = (-3).dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xB814000E))
+                    .border(0.8.dp, palette.rim.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = action.badgeText,
+                    color = Color.White,
+                    fontSize = 6.8.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                )
+            }
         }
 
         // Clear label on every spiral feature puck
         Text(
             text = action.label,
             color = Color.White.copy(alpha = 0.90f),
-            fontSize = 8.5.sp,
+            fontSize = 7.5.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.8.sp,
             style = TextStyle(shadow = Shadow(Color(0xEA000000), Offset(0f, 1f), blurRadius = 5f)),
@@ -604,7 +605,7 @@ internal fun ClosedBetaKid(
     }
 }
 
-/** Concave frosted-glass Collapse-All puck (positioned off the bottom edge). */
+/** Concave frosted-glass Collapse-All puck (positioned top-right, never on the bottom edge). */
 @Composable
 internal fun CollapseAllOrb(
     palette: BetaPalette,
@@ -619,19 +620,19 @@ internal fun CollapseAllOrb(
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
+                .size(42.dp)
                 .concaveFrostedPuck(palette = palette, active = true)
                 .clip(CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 95.dp)
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            CollapseAllVectorIcon(size = 20.dp, tint = Color.White)
+            CollapseAllVectorIcon(size = 18.dp, tint = Color.White)
         }
         Text(
             text = "COLLAPSE",
             color = Color.White.copy(alpha = 0.85f),
-            fontSize = 8.5.sp,
+            fontSize = 7.sp,
             fontWeight = FontWeight.Black,
             letterSpacing = 0.9.sp,
             style = TextStyle(shadow = Shadow(Color(0xEA000000), Offset(0f, 1f), blurRadius = 5f)),

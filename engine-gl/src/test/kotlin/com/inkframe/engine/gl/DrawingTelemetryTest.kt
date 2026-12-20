@@ -27,25 +27,33 @@ class DrawingTelemetryTest {
             undoSize = 1,
             redoSize = 0,
         )
-        telemetry.recordFrame(1)
+        telemetry.recordEngineCanvas(1024, 768)
+        telemetry.recordTransformCommit(canUndoNow = true, canRedoNow = false, undoSize = 2, redoSize = 0)
+        telemetry.recordFrame(1, renderDurationUs = 420L)
 
         val snap = telemetry.snapshot()
         assertEquals(1, snap.strokesCommitted)
         assertEquals(1, snap.strokesAttempted)
+        assertEquals(1, snap.transformsCommitted)
         assertEquals(12, snap.lastStrokePoints)
         assertEquals(28, snap.lastStrokeDabs)
         assertEquals(412, snap.lastStrokeNonZeroPixels)
         assertEquals(true, snap.canUndo)
-        assertEquals(1, snap.undoDepth)
+        assertEquals(2, snap.undoDepth)
         assertEquals("STYLUS", snap.lastStrokeTool)
         assertEquals(1L, snap.framesRendered)
+        assertEquals(420L, snap.lastFrameRenderUs)
+        assertEquals("1024x768", snap.engineCanvasSize)
         assertEquals("NONE", snap.lastGlError)
 
         val formatted = snap.formatForReport()
         assertTrue(formatted.contains("committed=1"))
+        assertTrue(formatted.contains("transforms=1"))
         assertTrue(formatted.contains("pts=12"))
         assertTrue(formatted.contains("nonZeroPx=412"))
-        assertTrue(formatted.contains("canUndo=true (depth=1)"))
+        assertTrue(formatted.contains("frameUs=420"))
+        assertTrue(formatted.contains("engineCanvas=1024x768"))
+        assertTrue(formatted.contains("canUndo=true (depth=2)"))
     }
 
     @Test

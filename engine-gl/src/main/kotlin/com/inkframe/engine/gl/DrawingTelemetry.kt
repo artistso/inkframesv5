@@ -35,19 +35,22 @@ data class DrawingReportSnapshot(
     val lastTouchViewToCanvas: String = "none",
     val framesRendered: Long = 0L,
     val lastSpecsCount: Int = 0,
+    val lastFrameRenderUs: Long = 0L,
+    val engineCanvasSize: String = "uninitialized",
+    val transformsCommitted: Int = 0,
     val glRenderer: String = "uninitialized",
     val glVersion: String = "uninitialized",
     val lastGlError: String = "NONE",
     val lastEngineError: String = "NONE",
 ) {
     fun formatForReport(): String = buildString {
-        appendLine("Strokes: committed=$strokesCommitted attempted=$strokesAttempted cancelled=$strokesCancelled")
+        appendLine("Strokes: committed=$strokesCommitted attempted=$strokesAttempted cancelled=$strokesCancelled transforms=$transformsCommitted")
         appendLine("Last stroke: pts=$lastStrokePoints dabs=$lastStrokeDabs nonZeroPx=$lastStrokeNonZeroPixels rect=$lastStrokeDirtyRect cel=$lastStrokeSurfaceId")
         appendLine("Last brush: $lastStrokeBrush color=$lastStrokeColorHex tool=$lastStrokeTool")
         appendLine("Undo/Redo: canUndo=$canUndo (depth=$undoDepth) canRedo=$canRedo (depth=$redoDepth)")
         appendLine("Touch: down=$touchDownCount move=$touchMoveCount up=$touchUpCount cancel=$touchCancelCount ptrDown=$touchPointerDownCount")
         appendLine("Last point: $lastTouchViewToCanvas")
-        appendLine("Render: frames=$framesRendered specs=$lastSpecsCount")
+        appendLine("Render: frames=$framesRendered specs=$lastSpecsCount frameUs=$lastFrameRenderUs engineCanvas=$engineCanvasSize")
         appendLine("GL: $glRenderer | $glVersion")
         append("Errors: gl=$lastGlError engine=$lastEngineError")
     }
@@ -82,6 +85,9 @@ class DrawingTelemetry {
 
     private val framesRendered = AtomicLong(0L)
     private val lastSpecsCount = AtomicInteger(0)
+    private val lastFrameRenderUs = AtomicLong(0L)
+    private val engineCanvasSize = AtomicReference("uninitialized")
+    private val transformsCommitted = AtomicInteger(0)
     private val glRenderer = AtomicReference("uninitialized")
     private val glVersion = AtomicReference("uninitialized")
     private val lastGlError = AtomicReference("NONE")
@@ -132,6 +138,16 @@ class DrawingTelemetry {
         recordUndoState(canUndoNow, canRedoNow, undoSize, redoSize)
     }
 
+    fun recordTransformCommit(
+        canUndoNow: Boolean,
+        canRedoNow: Boolean,
+        undoSize: Int,
+        redoSize: Int,
+    ) {
+        transformsCommitted.incrementAndGet()
+        recordUndoState(canUndoNow, canRedoNow, undoSize, redoSize)
+    }
+
     fun recordStrokeCancel(points: Int, dabs: Int) {
         strokesCancelled.incrementAndGet()
         lastStrokePoints.set(points)
@@ -150,9 +166,14 @@ class DrawingTelemetry {
         glVersion.set(version?.ifBlank { "unknown" } ?: "unknown")
     }
 
-    fun recordFrame(specsCount: Int) {
+    fun recordEngineCanvas(width: Int, height: Int) {
+        engineCanvasSize.set("${width}x${height}")
+    }
+
+    fun recordFrame(specsCount: Int, renderDurationUs: Long = 0L) {
         framesRendered.incrementAndGet()
         lastSpecsCount.set(specsCount)
+        if (renderDurationUs > 0L) lastFrameRenderUs.set(renderDurationUs)
     }
 
     fun recordGlError(op: String, code: Int) {
@@ -189,6 +210,9 @@ class DrawingTelemetry {
         lastTouchViewToCanvas = lastTouchViewToCanvas.get(),
         framesRendered = framesRendered.get(),
         lastSpecsCount = lastSpecsCount.get(),
+        lastFrameRenderUs = lastFrameRenderUs.get(),
+        engineCanvasSize = engineCanvasSize.get(),
+        transformsCommitted = transformsCommitted.get(),
         glRenderer = glRenderer.get(),
         glVersion = glVersion.get(),
         lastGlError = lastGlError.get(),

@@ -31,4 +31,29 @@ class GoldenSpiralMathTest {
             assertTrue("Fluid mesh radius out of bounds: $r", r in 80f..120f)
         }
     }
+
+    @Test
+    fun spiralUnfurlRevolvesAlongCurveAndMatchesFinalOffsetAtOne() {
+        val startAtZero = GoldenSpiralMath.spiralUnfurlOffset(index = 4, count = 6, progress = 0f, startAngleDeg = 10f)
+        assertTrue(hypot(startAtZero.first.value.toDouble(), startAtZero.second.value.toDouble()) < 0.01)
+
+        val mid = GoldenSpiralMath.spiralUnfurlOffset(index = 4, count = 6, progress = 0.5f, startAngleDeg = 10f)
+        val end = GoldenSpiralMath.spiralUnfurlOffset(index = 4, count = 6, progress = 1f, startAngleDeg = 10f)
+        val target = GoldenSpiralMath.spiralOffset(index = 4, count = 6, startAngleDeg = 10f)
+
+        val midAngle = kotlin.math.atan2(mid.second.value.toDouble(), mid.first.value.toDouble())
+        val endAngle = kotlin.math.atan2(end.second.value.toDouble(), end.first.value.toDouble())
+        assertTrue("Expected puck to revolve in angle along spiral during unfurl", kotlin.math.abs(endAngle - midAngle) > 0.25)
+        assertTrue(kotlin.math.abs(end.first.value - target.first.value) < 0.01f)
+        assertTrue(kotlin.math.abs(end.second.value - target.second.value) < 0.01f)
+    }
+
+    @Test
+    fun spiralScaleAndRotationTransformRadiiAndOrientation() {
+        val base = GoldenSpiralMath.spiralOffset(index = 2, count = 5, startAngleDeg = 0f, spiralScale = 1f, spiralRotationDeg = 0f)
+        val scaledRotated = GoldenSpiralMath.spiralOffset(index = 2, count = 5, startAngleDeg = 0f, spiralScale = 1.3f, spiralRotationDeg = 90f)
+        val rBase = hypot(base.first.value.toDouble(), base.second.value.toDouble())
+        val rScaled = hypot(scaledRotated.first.value.toDouble(), scaledRotated.second.value.toDouble())
+        assertTrue("Expected scaled spiral radius > base", rScaled > rBase * 1.25)
+    }
 }

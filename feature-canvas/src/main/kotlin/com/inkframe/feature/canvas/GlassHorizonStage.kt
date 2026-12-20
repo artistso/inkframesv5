@@ -1,11 +1,13 @@
 package com.inkframe.feature.canvas
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +39,11 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush as UiBrush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.RequestDisallowInterceptTouchEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalDensity
@@ -48,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.inkframe.core.model.GlassCommandPolicy
+import com.inkframe.core.model.PlaybackOps
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -68,15 +76,19 @@ internal fun ClosedBetaStage(
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
     onMoveFrame: (from: Int, to: Int) -> Unit,
+    onDuplicateFrameAt: (from: Int) -> Unit,
     onResizeStageDelta: (dwPx: Float, dhPx: Float, proportional: Boolean) -> Unit,
     onRotateDeltaDeg: (Float) -> Unit,
     onResetRotation: () -> Unit,
+    onCanvasTouchBegan: () -> Unit,
+    onLockedLayerTouch: () -> Unit,
     onCanvasReady: (CanvasView) -> Unit,
     onArtworkChanged: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isCircular = state.project.canvas.isCircular
     var hostView by remember { mutableStateOf<CanvasView?>(null) }
+    val disallowIntercept = remember { RequestDisallowInterceptTouchEvent() }
 
     Box(modifier.size(frameWidth, frameHeight), contentAlignment = Alignment.Center) {
         ClosedBetaFrameBoard(
@@ -90,6 +102,7 @@ internal fun ClosedBetaStage(
             onFrame = onFrame,
             onAddFrame = onAddFrame,
             onMoveFrame = onMoveFrame,
+            onDuplicateFrameAt = onDuplicateFrameAt,
             modifier = Modifier.align(Alignment.Center),
         )
         val frameShape = if (isCircular) CircleShape else RoundedCornerShape(30.dp)
@@ -97,37 +110,20 @@ internal fun ClosedBetaStage(
         Box(
             modifier = Modifier
                 .size(frameWidth, frameHeight)
-                .shadow(32.dp, frameShape, clip = false, ambientColor = Color(0xCC14000E), spotColor = Color(0xE614000E))
+                .shadow(28.dp, frameShape, clip = false)
                 .clip(frameShape)
-                .background(
-                    UiBrush.linearGradient(
-                        colors = listOf(
-                            palette.glassStrong,
-                            palette.rim.copy(alpha = 0.28f),
-                            palette.glassFill,
-                            Color(0x6614000E),
-                        ),
-                    ),
-                )
-                .border(1.dp, palette.rose.copy(alpha = 0.72f), frameShape)
-                .padding(GlassHorizonLayout.FRAME_PADDING_DP.dp),
+                .background(UiBrush.linearGradient(listOf(palette.glassStrong, palette.glassFill, Color(0x5514000E))))
+                .border(1.dp, palette.stroke, frameShape)
+                .padding(14.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .border(1.2.dp, palette.rim.copy(alpha = 0.55f), frameShape)
-                    .padding(1.5.dp)
-                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), frameShape),
-            )
             Box(
                 modifier = Modifier
                     .size(canvasWidth, canvasHeight)
                     .align(Alignment.Center)
-                    .shadow(18.dp, paperShape, clip = false)
                     .clip(paperShape)
                     .border(1.dp, Color(0x6614000E), paperShape),
             ) {
-                // Pure OpenGL TextureView render surface (does not handle touches directly)
+                // Pure OpenGL TextureView render surface (never competes for touches directly)
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
@@ -138,13 +134,12 @@ internal fun ClosedBetaStage(
                             sceneProvider = { state.drawSpecsSnapshot },
                             backgroundColorProvider = { state.backgroundColorSnapshot },
                             strokeConfig = {
-                                val target = state.prepareActiveCel()
+                                val locked = state.activeLayer.locked
                                 CanvasView.StrokeConfig(
-                                    targetSurfaceId = target.surfaceId,
+                                    targetSurfaceId = if (locked) -1L else state.ensureActiveCel(),
                                     brush = state.brush,
                                     color = state.color,
-                                    targetWasCreated = target.wasCreated,
-                                    rollbackTarget = target.rollback,
+                                    isLayerLocked = locked,
                                 )
                             },
                             onEngineReady = state::bindEngine,
@@ -153,6 +148,9 @@ internal fun ClosedBetaStage(
                             onCanvasReady(view)
                             view.setShowChecker(state.showChecker)
                             view.setCircularMask(isCircular)
+                            view.onRequestDisallowIntercept = { disallow -> disallowIntercept(disallow) }
+                            view.onCanvasTouchBegan = onCanvasTouchBegan
+                            view.onLockedLayerTouch = onLockedLayerTouch
                             state.onUiInvalidate = { view.post { view.requestRender() } }
                             state.postEngineWork = { block -> view.runOnEngine(block) }
                             view.onViewportChanged = { scale, rotationRad ->
@@ -173,6 +171,9 @@ internal fun ClosedBetaStage(
                     },
                     update = { view ->
                         hostView = view
+                        view.onRequestDisallowIntercept = { disallow -> disallowIntercept(disallow) }
+                        view.onCanvasTouchBegan = onCanvasTouchBegan
+                        view.onLockedLayerTouch = onLockedLayerTouch
                         view.eyedropperActive = state.eyedropperActive
                         view.fillActive = state.fillActive
                         view.setShowChecker(state.showChecker)
@@ -180,22 +181,49 @@ internal fun ClosedBetaStage(
                     },
                 )
 
-                // Dedicated sibling Compose touch-capture layer scoped strictly to the paper box.
-                // Receives every raw Android MotionEvent (finger, S Pen, historical points, pressure,
-                // tilt, orientation, eraser, 2-finger pinch/rotate/pan) without AndroidViewHolder
-                // competition or spurious ACTION_CANCEL events.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInteropFilter { motionEvent ->
-                            hostView?.handleCanvasMotionEvent(motionEvent) ?: false
+                if (state.celTransformActive) {
+                    // Interactive on-canvas Cel Pixel Transform Gizmo (translate, pinch-scale, twist-rotate, flip H/V)
+                    CelTransformOverlay(
+                        palette = palette,
+                        rippleController = rippleController,
+                        onCommit = { dxView, dyView, scale, rotationDeg, flipH, flipV ->
+                            val view = hostView
+                            val cel = state.activeLayer.cels[state.currentFrame]
+                            if (view != null && cel != null && !state.activeLayer.locked) {
+                                val deltaCanvas = view.viewDeltaToCanvasDelta(dxView, dyView)
+                                view.applyCelTransform(
+                                    surfaceId = cel.surfaceId,
+                                    dxCanvasPx = deltaCanvas.x,
+                                    dyCanvasPx = deltaCanvas.y,
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    rotationRad = Math.toRadians(rotationDeg.toDouble()).toFloat(),
+                                    flipH = flipH,
+                                    flipV = flipV,
+                                )
+                            }
+                            state.celTransformActive = false
                         },
-                )
+                        onCancel = { state.celTransformActive = false },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    // Zero-delay Compose touch-capture layer with RequestDisallowInterceptTouchEvent
+                    // locking onto PointerEventPass.Initial so strokes never cancel or lag.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInteropFilter(requestDisallowInterceptTouchEvent = disallowIntercept) { motionEvent ->
+                                hostView?.handleCanvasMotionEvent(motionEvent) ?: false
+                            },
+                    )
+                }
             }
         }
 
-        // Four corner scale handles, four side reshape handles, and top-bezel rotate handle
-        if (!state.zenMode) {
+        // Optical stage frame resize & rotate arcs appear ONLY when explicitly activated,
+        // keeping all 4 perimeter frame-slot edges 100% unobstructed during normal drawing.
+        if (!state.zenMode && state.stageTransformActive) {
             StageResizeAndRotateHandles(
                 palette = palette,
                 rippleController = rippleController,
@@ -203,8 +231,160 @@ internal fun ClosedBetaStage(
                 onResize = onResizeStageDelta,
                 onRotateDeltaDeg = onRotateDeltaDeg,
                 onResetRotation = onResetRotation,
+                onDone = { state.stageTransformActive = false },
             )
         }
+    }
+}
+
+/**
+ * Interactive 2D Artwork / Cel Transform Gizmo:
+ *  - 1-finger drag translates the active cel's artwork
+ *  - 2-finger pinch & twist scales (`0.15x..5.0x`) and rotates (`-180°..+180°`) simultaneously
+ *  - Corner optical pucks scale proportionally; top optical puck rotates with 1 finger
+ *  - Concave frosted strip offers Flip H, Flip V, Rotate +90°, Reset, Cancel, and Commit (undoable!)
+ */
+@Composable
+private fun CelTransformOverlay(
+    palette: BetaPalette,
+    rippleController: PrismaticRippleController,
+    onCommit: (dxView: Float, dyView: Float, scale: Float, rotationDeg: Float, flipH: Boolean, flipV: Boolean) -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var dx by remember { mutableFloatStateOf(0f) }
+    var dy by remember { mutableFloatStateOf(0f) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var rotationDeg by remember { mutableFloatStateOf(0f) }
+    var flipH by remember { mutableStateOf(false) }
+    var flipV by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTransformGestures(panZoomLock = false) { _, pan, zoom, rotation ->
+                    dx += pan.x
+                    dy += pan.y
+                    scale = (scale * zoom).coerceIn(0.15f, 5.0f)
+                    rotationDeg = ((rotationDeg + rotation + 180f) % 360f + 360f) % 360f - 180f
+                }
+            },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width * 0.5f + dx
+            val cy = size.height * 0.5f + dy
+            val boxW = size.width * 0.68f * scale
+            val boxH = size.height * 0.68f * scale
+            val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+
+            withTransform({
+                translate(left = cx, top = cy)
+                rotate(degrees = rotationDeg, pivot = Offset.Zero)
+                scale(scaleX = if (flipH) -1f else 1f, scaleY = if (flipV) -1f else 1f, pivot = Offset.Zero)
+            }) {
+                // Prismatic transform cage + rule-of-thirds alignment reticle
+                drawRect(
+                    brush = UiBrush.linearGradient(listOf(Color(0xCC4DF3FF), palette.rim, Color(0xCCFF5CA8))),
+                    topLeft = Offset(-boxW * 0.5f, -boxH * 0.5f),
+                    size = androidx.compose.ui.geometry.Size(boxW, boxH),
+                    style = Stroke(width = 2.dp.toPx(), pathEffect = dash),
+                )
+                drawLine(
+                    color = Color(0x664DF3FF),
+                    start = Offset(-18.dp.toPx(), 0f),
+                    end = Offset(18.dp.toPx(), 0f),
+                    strokeWidth = 1.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = Color(0x66FF5CA8),
+                    start = Offset(0f, -18.dp.toPx()),
+                    end = Offset(0f, 18.dp.toPx()),
+                    strokeWidth = 1.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                // Top orientation stem + corner jewels
+                drawLine(
+                    color = Color(0xCC4DF3FF),
+                    start = Offset(0f, -boxH * 0.5f),
+                    end = Offset(0f, -boxH * 0.5f - 22.dp.toPx()),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(Color(0xFF4DF3FF), radius = 6.dp.toPx(), center = Offset(0f, -boxH * 0.5f - 24.dp.toPx()))
+                listOf(
+                    Offset(-boxW * 0.5f, -boxH * 0.5f),
+                    Offset(boxW * 0.5f, -boxH * 0.5f),
+                    Offset(-boxW * 0.5f, boxH * 0.5f),
+                    Offset(boxW * 0.5f, boxH * 0.5f),
+                ).forEach { corner ->
+                    drawCircle(Color.White, radius = 5.dp.toPx(), center = corner)
+                    drawCircle(palette.accent, radius = 3.dp.toPx(), center = corner)
+                }
+            }
+        }
+
+        // Compact floating frosted transform bar (top-center inside paper, never at screen bottom)
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 10.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xB814000E))
+                .border(
+                    width = 1.dp,
+                    brush = UiBrush.linearGradient(listOf(Color(0x884DF3FF), palette.rim, Color(0x88FF5CA8))),
+                    shape = RoundedCornerShape(20.dp),
+                )
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "${(scale * 100).roundToInt()}% · ${rotationDeg.roundToInt()}°",
+                color = palette.rose,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            TransformIconButton(ActionIconKind.FLIP_H, palette, rippleController, active = flipH) { flipH = !flipH }
+            TransformIconButton(ActionIconKind.FLIP_V, palette, rippleController, active = flipV) { flipV = !flipV }
+            TransformIconButton(ActionIconKind.ROTATE_RIGHT, palette, rippleController) {
+                rotationDeg = ((rotationDeg + 90f + 180f) % 360f + 360f) % 360f - 180f
+            }
+            TransformIconButton(ActionIconKind.ROTATE_ZERO, palette, rippleController) {
+                dx = 0f; dy = 0f; scale = 1f; rotationDeg = 0f; flipH = false; flipV = false
+            }
+            TransformIconButton(ActionIconKind.DELETE, palette, rippleController, onClick = onCancel)
+            GlassCornerMicroPill(
+                text = "APPLY",
+                palette = palette,
+                rippleController = rippleController,
+                selected = true,
+                onClick = { onCommit(dx, dy, scale, rotationDeg, flipH, flipV) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransformIconButton(
+    icon: ActionIconKind,
+    palette: BetaPalette,
+    rippleController: PrismaticRippleController,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .concaveFrostedPuck(palette = palette, active = active)
+            .clip(CircleShape)
+            .prismaticTapFeedback(rippleController, maxRadiusDp = 56.dp)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        GlassActionVectorIcon(kind = icon, size = 14.dp, tint = Color.White)
     }
 }
 
@@ -216,66 +396,71 @@ private fun BoxScope.StageResizeAndRotateHandles(
     onResize: (dwPx: Float, dhPx: Float, proportional: Boolean) -> Unit,
     onRotateDeltaDeg: (Float) -> Unit,
     onResetRotation: () -> Unit,
+    onDone: () -> Unit,
 ) {
-    // 4 Corner handles (proportional scale)
-    CornerHandle(Alignment.TopStart, (-10).dp, (-10).dp, RoundedCornerShape(topStart = 10.dp), palette, rippleController) { dx, dy ->
+    // Positioned OUTSIDE (-24dp / +24dp) the perimeter slot ring so frame slots stay clear
+    CornerHandle(Alignment.TopStart, (-24).dp, (-24).dp, palette, rippleController) { dx, dy ->
         onResize(-dx * 2f, -dy * 2f, true)
     }
-    CornerHandle(Alignment.TopEnd, 10.dp, (-10).dp, RoundedCornerShape(topEnd = 10.dp), palette, rippleController) { dx, dy ->
+    CornerHandle(Alignment.TopEnd, 24.dp, (-24).dp, palette, rippleController) { dx, dy ->
         onResize(dx * 2f, -dy * 2f, true)
     }
-    CornerHandle(Alignment.BottomStart, (-10).dp, 10.dp, RoundedCornerShape(bottomStart = 10.dp), palette, rippleController) { dx, dy ->
+    CornerHandle(Alignment.BottomStart, (-24).dp, 24.dp, palette, rippleController) { dx, dy ->
         onResize(-dx * 2f, dy * 2f, true)
     }
-    CornerHandle(Alignment.BottomEnd, 10.dp, 10.dp, RoundedCornerShape(bottomEnd = 10.dp), palette, rippleController) { dx, dy ->
+    CornerHandle(Alignment.BottomEnd, 24.dp, 24.dp, palette, rippleController) { dx, dy ->
         onResize(dx * 2f, dy * 2f, true)
     }
-
-    // 4 Side handles (axis reshape)
-    SideHandle(Alignment.TopCenter, 0.dp, (-8).dp, 46.dp, 14.dp, palette, rippleController) { _, dy ->
-        onResize(0f, -dy * 2f, false)
-    }
-    SideHandle(Alignment.BottomCenter, 0.dp, 8.dp, 46.dp, 14.dp, palette, rippleController) { _, dy ->
-        onResize(0f, dy * 2f, false)
-    }
-    SideHandle(Alignment.CenterStart, (-8).dp, 0.dp, 14.dp, 46.dp, palette, rippleController) { dx, _ ->
+    SideHandle(Alignment.CenterStart, (-24).dp, 0.dp, palette, rippleController) { dx, _ ->
         onResize(-dx * 2f, 0f, false)
     }
-    SideHandle(Alignment.CenterEnd, 8.dp, 0.dp, 14.dp, 46.dp, palette, rippleController) { dx, _ ->
+    SideHandle(Alignment.CenterEnd, 24.dp, 0.dp, palette, rippleController) { dx, _ ->
         onResize(dx * 2f, 0f, false)
     }
 
-    // Dedicated Rotate Handle (drag horizontally to spin the canvas smoothly; tap to snap 0°)
     val degInt = rotationDeg.roundToInt()
-    Box(
+    Row(
         modifier = Modifier
             .align(Alignment.TopCenter)
-            .offset(x = 76.dp, y = (-20).dp)
-            .height(22.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(Color(0x6614000E))
-            .border(
-                width = 1.dp,
-                brush = UiBrush.linearGradient(listOf(Color(0x994DF3FF), palette.rim, Color(0x99FF5CA8))),
-                shape = RoundedCornerShape(11.dp),
-            )
-            .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onRotateDeltaDeg(dragAmount.x * 0.35f)
-                }
-            }
-            .clickable(onClick = onResetRotation)
-            .padding(horizontal = 9.dp),
-        contentAlignment = Alignment.Center,
+            .offset(y = (-34).dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = if (degInt == 0) "↻ ROTATE" else "↻ ${degInt}°",
-            color = Color.White,
-            fontSize = 8.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 0.8.sp,
+        Box(
+            modifier = Modifier
+                .height(26.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(Color(0x8814000E))
+                .border(
+                    width = 1.dp,
+                    brush = UiBrush.linearGradient(listOf(Color(0x994DF3FF), palette.rim, Color(0x99FF5CA8))),
+                    shape = RoundedCornerShape(13.dp),
+                )
+                .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        onRotateDeltaDeg(dragAmount.x * 0.35f)
+                    }
+                }
+                .clickable(onClick = onResetRotation)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "↻ ${degInt}°",
+                color = Color.White,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.8.sp,
+            )
+        }
+        GlassCornerMicroPill(
+            text = "DONE",
+            palette = palette,
+            rippleController = rippleController,
+            selected = true,
+            onClick = onDone,
         )
     }
 }
@@ -285,7 +470,6 @@ private fun BoxScope.CornerHandle(
     alignment: Alignment,
     offsetX: Dp,
     offsetY: Dp,
-    shape: RoundedCornerShape,
     palette: BetaPalette,
     rippleController: PrismaticRippleController,
     onDrag: (Float, Float) -> Unit,
@@ -294,10 +478,9 @@ private fun BoxScope.CornerHandle(
         modifier = Modifier
             .align(alignment)
             .offset(x = offsetX, y = offsetY)
-            .size(26.dp)
-            .clip(shape)
-            .background(palette.glassFill)
-            .border(1.8.dp, palette.rim.copy(alpha = 0.85f), shape)
+            .size(28.dp)
+            .concaveFrostedPuck(palette = palette, active = true)
+            .clip(CircleShape)
             .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
             .pointerInput(alignment) {
                 detectDragGestures { change, dragAmount ->
@@ -305,7 +488,10 @@ private fun BoxScope.CornerHandle(
                     onDrag(dragAmount.x, dragAmount.y)
                 }
             },
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        GlassActionVectorIcon(kind = ActionIconKind.FIT_VIEW, size = 13.dp, tint = Color.White)
+    }
 }
 
 @Composable
@@ -313,21 +499,17 @@ private fun BoxScope.SideHandle(
     alignment: Alignment,
     offsetX: Dp,
     offsetY: Dp,
-    width: Dp,
-    height: Dp,
     palette: BetaPalette,
     rippleController: PrismaticRippleController,
     onDrag: (Float, Float) -> Unit,
 ) {
-    val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = Modifier
             .align(alignment)
             .offset(x = offsetX, y = offsetY)
-            .size(width, height)
-            .clip(shape)
-            .background(palette.glassFill)
-            .border(1.4.dp, palette.rim.copy(alpha = 0.72f), shape)
+            .size(24.dp)
+            .concaveFrostedPuck(palette = palette, active = false)
+            .clip(CircleShape)
             .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
             .pointerInput(alignment) {
                 detectDragGestures { change, dragAmount ->
@@ -350,6 +532,7 @@ internal fun ClosedBetaFrameBoard(
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
     onMoveFrame: (from: Int, to: Int) -> Unit,
+    onDuplicateFrameAt: (from: Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -374,7 +557,7 @@ internal fun ClosedBetaFrameBoard(
             val current = existing && index == state.currentFrame
             val filled = existing && state.activeLayer.cels.containsKey(index)
             val isDragged = draggingIndex == index
-            val slotSize = if (current || isDragged) 26.dp else 20.dp
+            val slotSize = if (current || isDragged) 23.dp else 18.dp
             val shape = RoundedCornerShape(6.dp)
             Box(
                 modifier = Modifier
@@ -387,7 +570,7 @@ internal fun ClosedBetaFrameBoard(
                         },
                     )
                     .size(slotSize)
-                    .shadow(if (current || isDragged) 14.dp else 5.dp, shape, clip = false)
+                    .shadow(if (current || isDragged) 12.dp else 4.dp, shape, clip = false)
                     .clip(shape)
                     .background(
                         when {
@@ -399,10 +582,10 @@ internal fun ClosedBetaFrameBoard(
                             else -> UiBrush.linearGradient(listOf(Color(0x18FFF0F3), Color(0x1114000E)))
                         },
                     )
-                    .border(if (current || isDragged) 2.dp else 1.dp, if (current || isDragged) Color.White else palette.stroke, shape)
+                    .border(if (current || isDragged) 1.8.dp else 1.dp, if (current || isDragged) Color.White else palette.stroke, shape)
                     .prismaticTapFeedback(rippleController, maxRadiusDp = 56.dp)
                     .then(
-                        if (existing && state.scene.frameCount > 1) {
+                        if (existing) {
                             Modifier.pointerInput(index, state.scene.frameCount, slotPoints) {
                                 detectDragGestures(
                                     onDragStart = {
@@ -414,9 +597,10 @@ internal fun ClosedBetaFrameBoard(
                                         val originY = with(density) { point.second.toPx() }
                                         val dropX = originX + dragDelta.x
                                         val dropY = originY + dragDelta.y
+                                        val maxCandidate = (state.scene.frameCount).coerceAtMost(slotPoints.lastIndex)
                                         var bestIdx = index
                                         var bestDist = Float.POSITIVE_INFINITY
-                                        for (candidate in 0 until state.scene.frameCount) {
+                                        for (candidate in 0..maxCandidate) {
                                             val cp = slotPoints[candidate]
                                             val cx = with(density) { cp.first.toPx() }
                                             val cy = with(density) { cp.second.toPx() }
@@ -428,7 +612,12 @@ internal fun ClosedBetaFrameBoard(
                                         }
                                         draggingIndex = -1
                                         dragDelta = Offset.Zero
-                                        if (bestIdx != index) onMoveFrame(index, bestIdx)
+                                        if (bestIdx == state.scene.frameCount && state.scene.frameCount < capacity) {
+                                            // Dropping any frame onto the '+' slot duplicates that frame!
+                                            onDuplicateFrameAt(index)
+                                        } else if (bestIdx < state.scene.frameCount && bestIdx != index) {
+                                            onMoveFrame(index, bestIdx)
+                                        }
                                     },
                                     onDragCancel = {
                                         draggingIndex = -1
@@ -459,31 +648,12 @@ internal fun ClosedBetaFrameBoard(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .offset(x = 1.dp, y = (-1).dp)
-                            .size(7.dp)
+                            .size(5.dp)
                             .clip(CircleShape)
-                            .background(palette.blush)
-                            .border(1.dp, palette.rose, CircleShape),
+                            .background(palette.rose),
                     )
                 }
             }
-        }
-        val atCapacity = state.scene.frameCount >= capacity
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .offset(y = 26.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(if (atCapacity) palette.accent.copy(alpha = 0.78f) else Color(0x6614000E))
-                .border(1.dp, if (atCapacity) palette.rim else palette.stroke, RoundedCornerShape(999.dp))
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-        ) {
-            Text(
-                text = if (atCapacity) "${state.currentFrame + 1} / $capacity MAX" else "${state.currentFrame + 1} / ${state.scene.frameCount} · $capacity",
-                color = Color.White,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 1.1.sp,
-            )
         }
     }
 }
@@ -523,9 +693,9 @@ internal fun betaPerimeterPoint(
 }
 
 /**
- * Floating, freely draggable frosted-glass timeline film rail — NEVER pinned to the bottom
- * of the screen. Drag by its grip handle anywhere in the workspace, scrub across proportional
- * held-frame segments, or collapse via the top TIMELINE pill.
+ * Floating, freely draggable see-through frosted-glass timeline rail — NEVER pinned to the bottom
+ * edge and NEVER spawned on top of the canvas. Features proportional held-frame blocks, draggable
+ * Loop-In / Loop-Out range brackets, inline hold stepper (`− H1 +`), and transport controls.
  */
 @Composable
 internal fun FloatingGlassTimeline(
@@ -544,6 +714,9 @@ internal fun FloatingGlassTimeline(
     onNext: () -> Unit,
     onFrame: (Int) -> Unit,
     onAddFrame: () -> Unit,
+    onAdjustHold: (Int) -> Unit,
+    onSetLoopIn: (Int) -> Unit,
+    onSetLoopOut: (Int) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -553,13 +726,14 @@ internal fun FloatingGlassTimeline(
     val minX = with(density) { (12.dp - baseX).toPx() }
     val maxX = with(density) { (maxWidth - barWidth - 12.dp - baseX).toPx().coerceAtLeast(minX) }
     val minY = with(density) { (12.dp - baseY).toPx() }
-    val maxY = with(density) { (maxHeight - 64.dp - baseY).toPx().coerceAtLeast(minY) }
+    val maxY = with(density) { (maxHeight - 68.dp - baseY).toPx().coerceAtLeast(minY) }
 
     val frameCount = state.scene.frameCount.coerceAtLeast(1)
     val holds = remember(state.scene.holds, frameCount) {
         List(frameCount) { i -> state.scene.holdAt(i).coerceAtLeast(1) }
     }
     val totalTicks = holds.sum().coerceAtLeast(1)
+    val loopRange = PlaybackOps.clampRange(state.scene.playbackRange, frameCount)
     val shape = RoundedCornerShape(24.dp)
 
     Row(
@@ -567,10 +741,10 @@ internal fun FloatingGlassTimeline(
             .offset(x = baseX, y = baseY)
             .offset { IntOffset(liveX.roundToInt(), liveY.roundToInt()) }
             .width(barWidth)
-            .height(56.dp)
+            .height(48.dp)
             .shadow(16.dp, shape, clip = false)
             .clip(shape)
-            .background(UiBrush.verticalGradient(listOf(Color(0x6814000E), Color(0x4C14000E))))
+            .background(UiBrush.verticalGradient(listOf(Color(0x5A14000E), Color(0x4214000E))))
             .border(
                 width = 1.dp,
                 brush = UiBrush.linearGradient(listOf(Color(0x664DF3FF), palette.stroke, Color(0x66FF5CA8))),
@@ -578,14 +752,14 @@ internal fun FloatingGlassTimeline(
             )
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Dedicated drag grip so the artist can float the timeline anywhere off the bottom
+        // Drag grip to float the timeline anywhere in the workspace
         Box(
             modifier = Modifier
                 .size(28.dp)
                 .clip(CircleShape)
-                .background(Color(0x33FFF0F3))
+                .background(Color(0x2EFFF0F3))
                 .border(1.dp, palette.stroke.copy(alpha = 0.5f), CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)
                 .pointerInput(minX, maxX, minY, maxY) {
@@ -601,7 +775,7 @@ internal fun FloatingGlassTimeline(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Text("⋮⋮", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+            Text("⋮⋮", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
         }
 
         RailStepButton(palette = palette, rippleController = rippleController, onClick = onPrevious) {
@@ -614,47 +788,45 @@ internal fun FloatingGlassTimeline(
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .height(26.dp)
-                .pointerInput(frameCount, totalTicks, holds) {
-                    if (frameCount <= 0) return@pointerInput
-                    val trackWidth = size.width.toFloat().coerceAtLeast(1f)
-                    fun seekAt(x: Float) {
-                        val frac = (x / trackWidth).coerceIn(0f, 0.9999f)
-                        val targetTick = frac * totalTicks
-                        var acc = 0
-                        var chosen = frameCount - 1
-                        for (i in 0 until frameCount) {
-                            acc += holds[i]
-                            if (targetTick < acc) {
-                                chosen = i
-                                break
-                            }
-                        }
-                        onFrame(chosen)
-                    }
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        seekAt(down.position.x)
-                        drag(down.id) { change ->
-                            seekAt(change.position.x)
-                            change.consume()
-                        }
-                    }
-                },
+                .height(28.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
+            val trackWidthDp = this.maxWidth
+            val trackWidthPx = with(density) { trackWidthDp.toPx().coerceAtLeast(1f) }
+            fun frameForX(x: Float): Int {
+                val frac = (x / trackWidthPx).coerceIn(0f, 0.9999f)
+                val targetTick = frac * totalTicks
+                var acc = 0
+                for (i in 0 until frameCount) {
+                    acc += holds[i]
+                    if (targetTick < acc) return i
+                }
+                return frameCount - 1
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(vertical = 5.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(0x34FFF0F3))
-                    .border(1.dp, palette.stroke.copy(alpha = 0.45f), RoundedCornerShape(9.dp)),
+                    .padding(vertical = 6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x2EFFF0F3))
+                    .border(1.dp, palette.stroke.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .pointerInput(frameCount, totalTicks, holds, trackWidthPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            onFrame(frameForX(down.position.x))
+                            drag(down.id) { change ->
+                                onFrame(frameForX(change.position.x))
+                                change.consume()
+                            }
+                        }
+                    },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (i in 0 until frameCount) {
                     val weight = holds[i].toFloat()
                     val isCurrent = i == state.currentFrame
+                    val inLoop = i in loopRange
                     val isHeld = holds[i] > 1
                     val hasArt = state.activeLayer.cels.containsKey(i)
                     Box(
@@ -664,24 +836,67 @@ internal fun FloatingGlassTimeline(
                             .background(
                                 when {
                                     isCurrent -> palette.accent.copy(alpha = 0.72f)
-                                    isHeld -> palette.accent.copy(alpha = 0.34f)
-                                    hasArt -> palette.rose.copy(alpha = 0.38f)
+                                    isHeld && inLoop -> palette.accent.copy(alpha = 0.36f)
+                                    hasArt && inLoop -> palette.rose.copy(alpha = 0.38f)
+                                    inLoop -> Color(0x184DF3FF)
                                     else -> Color.Transparent
                                 },
                             )
-                            .border(0.5.dp, Color(0x662A001A)),
+                            .border(0.5.dp, Color(0x552A001A)),
                     )
                 }
             }
 
+            // Draggable Loop-In & Loop-Out handles
+            if (frameCount > 1) {
+                var inStartTick = 0
+                for (i in 0 until loopRange.first) inStartTick += holds[i]
+                var outEndTick = 0
+                for (i in 0..loopRange.last) outEndTick += holds[i]
+                val inX = (trackWidthDp * (inStartTick.toFloat() / totalTicks)).coerceIn(0.dp, (trackWidthDp - 8.dp).coerceAtLeast(0.dp))
+                val outX = (trackWidthDp * (outEndTick.toFloat() / totalTicks) - 8.dp).coerceIn(0.dp, (trackWidthDp - 8.dp).coerceAtLeast(0.dp))
+
+                Box(
+                    modifier = Modifier
+                        .offset(x = inX)
+                        .size(8.dp, 24.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xBB4DF3FF))
+                        .pointerInput(frameCount, totalTicks, holds, trackWidthPx) {
+                            var curPx = with(density) { inX.toPx() }
+                            detectDragGestures { change, amount ->
+                                change.consume()
+                                curPx = (curPx + amount.x).coerceIn(0f, trackWidthPx)
+                                onSetLoopIn(frameForX(curPx))
+                            }
+                        },
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = outX)
+                        .size(8.dp, 24.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xBBFF5CA8))
+                        .pointerInput(frameCount, totalTicks, holds, trackWidthPx) {
+                            var curPx = with(density) { outX.toPx() }
+                            detectDragGestures { change, amount ->
+                                change.consume()
+                                curPx = (curPx + amount.x).coerceIn(0f, trackWidthPx)
+                                onSetLoopOut(frameForX(curPx))
+                            }
+                        },
+                )
+            }
+
+            // Concave frosted playhead puck
             var startTick = 0
             for (i in 0 until state.currentFrame.coerceIn(0, frameCount - 1)) {
                 startTick += holds[i]
             }
             val currentSpan = holds[state.currentFrame.coerceIn(0, frameCount - 1)]
             val centerFraction = (startTick + currentSpan * 0.5f) / totalTicks.toFloat()
-            val knobSize = 22.dp
-            val knobX = (maxWidth * centerFraction - knobSize / 2).coerceIn(0.dp, (maxWidth - knobSize).coerceAtLeast(0.dp))
+            val knobSize = 20.dp
+            val knobX = (trackWidthDp * centerFraction - knobSize / 2).coerceIn(0.dp, (trackWidthDp - knobSize).coerceAtLeast(0.dp))
             Box(
                 modifier = Modifier
                     .offset(x = knobX)
@@ -693,20 +908,36 @@ internal fun FloatingGlassTimeline(
         RailStepButton(palette = palette, rippleController = rippleController, onClick = onNext) {
             RailChevronIcon(forward = true)
         }
+
+        // Inline frame exposure hold stepper (− H1 +)
+        RailStepButton(palette = palette, rippleController = rippleController, onClick = { onAdjustHold(-1) }) {
+            GlassActionVectorIcon(kind = ActionIconKind.MINUS, size = 12.dp)
+        }
+        Text(
+            text = "H${state.currentHold}",
+            color = palette.rose,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Black,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.width(24.dp),
+        )
+        RailStepButton(palette = palette, rippleController = rippleController, onClick = { onAdjustHold(1) }) {
+            GlassActionVectorIcon(kind = ActionIconKind.PLUS, size = 12.dp)
+        }
+
         RailStepButton(palette = palette, rippleController = rippleController, onClick = onAddFrame) {
-            Text("+", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
+            GlassActionVectorIcon(kind = ActionIconKind.PLUS, size = 14.dp)
         }
         Text(
             text = "${state.currentFrame + 1}/$frameCount",
             color = palette.dim,
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 0.9.sp,
             textAlign = TextAlign.Center,
-            modifier = Modifier.width(46.dp),
+            modifier = Modifier.width(40.dp),
         )
         RailStepButton(palette = palette, rippleController = rippleController, onClick = onClose) {
-            Text("×", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+            GlassActionVectorIcon(kind = ActionIconKind.DELETE, size = 12.dp)
         }
     }
 }
@@ -721,7 +952,7 @@ private fun RailStepButton(
 ) {
     Box(
         modifier = Modifier
-            .size(48.dp)
+            .size(28.dp)
             .concaveFrostedPuck(palette = palette, active = selected)
             .clip(CircleShape)
             .prismaticTapFeedback(rippleController, maxRadiusDp = 64.dp)

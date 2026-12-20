@@ -9,9 +9,10 @@ import com.inkframe.core.model.Brush
 import com.inkframe.core.model.CanvasSpec
 import com.inkframe.core.model.Cel
 import com.inkframe.core.model.DefaultBrushes
-import com.inkframe.core.model.FrameLocalCompositor
 import com.inkframe.core.model.Layer
 import com.inkframe.core.model.LayerOps
+import com.inkframe.core.model.OnionGhost
+import com.inkframe.core.model.OnionSkinPlanner
 import com.inkframe.core.model.OnionSkinSettings
 import com.inkframe.core.model.PlaybackOps
 import com.inkframe.core.model.Project
@@ -30,7 +31,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class StudioState : ViewModel() {
 
-    var project by mutableStateOf(newProject())
+    var project by mutableStateOf(com.inkframe.core.model.InkFrameDefaults.newProject())
         private set
 
     var activeLayerId by mutableStateOf(project.activeScene!!.layers.first().id)
@@ -41,6 +42,9 @@ class StudioState : ViewModel() {
     var recentColors by mutableStateOf(RecentColors.empty())
         private set
     var showColorPicker by mutableStateOf(false)
+    var showLayerStudio by mutableStateOf(false)
+    var celTransformActive by mutableStateOf(false)
+    var stageTransformActive by mutableStateOf(false)
     var eyedropperActive by mutableStateOf(false)
     var fillActive by mutableStateOf(false)
     var showBrushSettings by mutableStateOf(false)
@@ -133,36 +137,13 @@ class StudioState : ViewModel() {
         }
     }
 
-    /**
-     * A cel reserved for one in-progress stroke.
-     *
-     * [rollback] removes a newly created blank cel when the gesture is cancelled before
-     * pixels are committed. Existing artwork is never removed.
-     */
-    data class StrokeTarget(
-        val surfaceId: Long,
-        val wasCreated: Boolean,
-        val rollback: () -> Unit,
-    )
-
-    fun prepareActiveCel(): StrokeTarget {
-        val sceneId = scene.id
-        val layerId = activeLayer.id
-        val frame = currentFrame
-        val existing = activeLayer.cels[frame]
-        if (existing != null) {
-            return StrokeTarget(existing.surfaceId, wasCreated = false, rollback = {})
-        }
-        val surfaceId = ensureActiveCel()
-        return StrokeTarget(
-            surfaceId = surfaceId,
-            wasCreated = true,
-            rollback = { discardPreparedCel(sceneId, layerId, frame, surfaceId) },
-        )
-    }
-
     fun ensureActiveCel(): Long {
-        val layer = activeLayer
+        var layer = activeLayer
+        // Never allow an artist to draw invisible strokes onto an accidentally hidden layer.
+        if (!layer.visible) {
+            toggleLayerVisible(layer.id)
+            layer = activeLayer
+        }
         val existing = layer.cels[currentFrame]
         if (existing != null) {
             refreshRenderSnapshot()
@@ -174,55 +155,42 @@ class StudioState : ViewModel() {
         return sid
     }
 
-    private fun discardPreparedCel(
-        sceneId: String,
-        layerId: String,
-        frame: Int,
-        surfaceId: Long,
-    ) {
-        var removed = false
-        val updatedScenes = project.scenes.map { candidateScene ->
-            if (candidateScene.id != sceneId) return@map candidateScene
-            candidateScene.copy(
-                layers = candidateScene.layers.map { candidateLayer ->
-                    val prepared = candidateLayer.cels[frame]
-                    if (candidateLayer.id != layerId || prepared?.surfaceId != surfaceId) {
-                        candidateLayer
-                    } else {
-                        removed = true
-                        candidateLayer.copy(cels = candidateLayer.cels - frame)
-                    }
-                },
-            )
+    fun buildExportDrawList(frame: Int): List<PaintEngine.LayerDrawSpec> {
+        val specs = ArrayList<PaintEngine.LayerDrawSpec>()
+        for (layer in scene.layers) {
+            if (!layer.visible) continue
+            val cel = layer.celAt(frame) ?: continue
+            specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
         }
-        if (!removed) return
-        project = project.copy(
-            scenes = updatedScenes,
-            modifiedAtEpochMs = maxOf(System.currentTimeMillis(), project.modifiedAtEpochMs + 1L),
-        )
-        refreshRenderSnapshot()
+        return specs
     }
 
-    fun buildExportDrawList(frame: Int): List<PaintEngine.LayerDrawSpec> =
-        FrameLocalCompositor.exportFrame(FrameLocalCompositor.sourcesOf(scene), frame).map { it.toDrawSpec() }
+    fun buildDrawList(): List<PaintEngine.LayerDrawSpec> {
+        val specs = ArrayList<PaintEngine.LayerDrawSpec>()
+        for (layer in scene.layers) {
+            if (!layer.visible) continue
+            if (layer.id == activeLayerId) {
+                val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin) { frame ->
+                    layer.cels[frame]?.surfaceId
+                }
+                for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
+            }
+            val cel = layer.celAt(currentFrame) ?: continue
+            specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
+        }
+        return specs
+    }
 
-    fun buildDrawList(): List<PaintEngine.LayerDrawSpec> =
-        FrameLocalCompositor.liveFrame(
-            layers = FrameLocalCompositor.sourcesOf(scene),
-            frameCount = scene.frameCount,
-            currentFrame = currentFrame,
-            onion = onionSkin,
-        ).map { it.toDrawSpec() }
-
-    private fun FrameLocalCompositor.Cel.toDrawSpec() = PaintEngine.LayerDrawSpec(
-        surfaceId = surfaceId,
-        opacity = opacity,
-        blendOrdinal = blendMode.ordinal,
-        tintR = tint.r,
-        tintG = tint.g,
-        tintB = tint.b,
-        tintStrength = tintStrength,
-    )
+    private fun OnionGhost.toSpec(layerOpacity: Float, blendOrdinal: Int) =
+        PaintEngine.LayerDrawSpec(
+            surfaceId = surfaceId,
+            opacity = (opacity * layerOpacity).coerceIn(0f, 1f),
+            blendOrdinal = blendOrdinal,
+            tintR = tint.r,
+            tintG = tint.g,
+            tintB = tint.b,
+            tintStrength = tintStrength,
+        )
 
     fun setBusy(busy: Boolean) { _isBusy = busy }
 
@@ -239,6 +207,7 @@ class StudioState : ViewModel() {
         // reset or recreate the engine, so retaining them would produce phantom paste cels.
         clipboardCel = null
         clipboardHold = Scene.MIN_HOLD
+        celTransformActive = false
         frameActiveLayerIds = emptyList()
         project = loaded
         val firstScene = loaded.activeScene ?: loaded.scenes.firstOrNull()
@@ -277,6 +246,7 @@ class StudioState : ViewModel() {
             statusMessage = "ADD AT LEAST 2 FRAMES TO PLAY"
             return
         }
+        celTransformActive = false
         if (currentFrame !in range || currentFrame == range.last) currentFrame = range.first
         playbackTicksRemaining = currentHold
         isPlaying = true
@@ -356,11 +326,79 @@ class StudioState : ViewModel() {
 
     fun moveLayerUp(id: String) = updateScene { LayerOps.moveUp(it, id) }
     fun moveLayerDown(id: String) = updateScene { LayerOps.moveDown(it, id) }
+    fun moveLayerTo(id: String, toIndex: Int) = updateScene { LayerOps.moveTo(it, id, toIndex) }
     fun renameLayer(id: String, name: String) = updateScene { LayerOps.rename(it, id, name) }
     fun toggleLayerVisible(id: String) = updateScene { LayerOps.toggleVisible(it, id) }
     fun toggleLayerLocked(id: String) = updateScene { LayerOps.toggleLocked(it, id) }
     fun setLayerOpacity(id: String, opacity: Float) = updateScene { LayerOps.setOpacity(it, id, opacity) }
     fun setLayerBlendMode(id: String, mode: BlendMode) = updateScene { LayerOps.setBlendMode(it, id, mode) }
+
+    fun duplicateLayer(id: String) {
+        val source = scene.layerById(id) ?: return
+        val clonedPairs = ArrayList< Pair<Long, Long> >()
+        val newCels = source.cels.mapValues { (_, cel) ->
+            val dstId = surfaceIds.getAndIncrement()
+            clonedPairs.add(cel.surfaceId to dstId)
+            Cel(surfaceId = dstId)
+        }
+        val copy = source.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            name = "${source.name} Copy",
+            cels = newCels,
+        )
+        val idx = LayerOps.indexOf(scene, id).coerceAtLeast(0)
+        updateScene { sc ->
+            val mutable = sc.layers.toMutableList()
+            mutable.add((idx + 1).coerceAtMost(mutable.size), copy)
+            sc.copy(layers = mutable)
+        }
+        activeLayerId = copy.id
+        if (clonedPairs.isNotEmpty()) {
+            postEngineWork?.invoke { eng ->
+                for ((srcId, dstId) in clonedPairs) {
+                    eng.cloneSurface(srcId, dstId)
+                }
+            }
+        }
+    }
+
+    fun mergeLayerDown(id: String): Boolean {
+        val idx = LayerOps.indexOf(scene, id)
+        if (idx <= 0) return false
+        val upper = scene.layers[idx]
+        val lower = scene.layers[idx - 1]
+        val mergeOps = ArrayList<Pair<Long, Long>>()
+        var updatedLowerCels = lower.cels
+        for ((frame, upperCel) in upper.cels) {
+            val lowerCel = updatedLowerCels[frame] ?: Cel(surfaceId = surfaceIds.getAndIncrement()).also {
+                updatedLowerCels = updatedLowerCels + (frame to it)
+            }
+            mergeOps.add(lowerCel.surfaceId to upperCel.surfaceId)
+        }
+        val updatedLower = lower.copy(cels = updatedLowerCels)
+        updateScene { sc ->
+            val remaining = sc.layers.toMutableList()
+            remaining[idx - 1] = updatedLower
+            remaining.removeAt(idx)
+            sc.copy(layers = remaining)
+        }
+        activeLayerId = updatedLower.id
+        if (mergeOps.isNotEmpty()) {
+            postEngineWork?.invoke { eng ->
+                for ((lowerSid, upperSid) in mergeOps) {
+                    eng.mergeSurfaceOnto(
+                        lowerSurfaceId = lowerSid,
+                        upperSurfaceId = upperSid,
+                        lowerOpacity = 1f,
+                        lowerBlendOrdinal = 0,
+                        upperOpacity = upper.opacity,
+                        upperBlendOrdinal = upper.blendMode.ordinal,
+                    )
+                }
+            }
+        }
+        return true
+    }
 
     fun deleteLayer(id: String) {
         val nextActive = LayerOps.activeAfterDelete(scene, id, activeLayerId)
@@ -412,18 +450,21 @@ class StudioState : ViewModel() {
     }
 
     fun duplicateCelToNextFrame() {
-        val src = TimelineOps.explicitCel(activeLayer, currentFrame) ?: return
+        val src = TimelineOps.explicitCel(activeLayer, currentFrame)
         val sourceHold = currentHold
         val to = currentFrame + 1
-        val newId = surfaceIds.getAndIncrement()
         if (to >= scene.frameCount) {
             updateScene { currentScene ->
-                TimelineOps.insertFrames(currentScene, currentScene.frameCount, to - currentScene.frameCount + 1)
+                val inserted = TimelineOps.insertFrames(currentScene, currentScene.frameCount, to - currentScene.frameCount + 1)
+                inserted.copy(playbackRange = PlaybackOps.fullRange(inserted.frameCount))
             }
         }
         updateScene { TimelineOps.setHold(it, to, sourceHold) }
-        updateLayer(activeLayerId) { TimelineOps.duplicateCel(it, currentFrame, to, newId) }
-        postEngineWork?.invoke { engine -> engine.cloneSurface(src.surfaceId, newId) }
+        if (src != null) {
+            val newId = surfaceIds.getAndIncrement()
+            updateLayer(activeLayerId) { TimelineOps.duplicateCel(it, currentFrame, to, newId) }
+            postEngineWork?.invoke { engine -> engine.cloneSurface(src.surfaceId, newId) }
+        }
         currentFrame = to
         playbackTicksRemaining = currentHold
     }
@@ -506,17 +547,5 @@ class StudioState : ViewModel() {
             modifiedAtEpochMs = System.currentTimeMillis(),
         )
         refreshRenderSnapshot()
-    }
-
-    private companion object {
-        fun newProject(): Project {
-            val layer = Layer(name = "Layer 1")
-            val scene = Scene(name = "Scene 1", frameCount = 24, layers = listOf(layer))
-            return Project(
-                name = "Untitled",
-                canvas = CanvasSpec(widthPx = 1280, heightPx = 720, fps = 24),
-                scenes = listOf(scene),
-            )
-        }
     }
 }

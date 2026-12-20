@@ -11,7 +11,12 @@ import com.inkframe.core.model.RgbaColor
  * Compositing uses ping-pong surfaces: the running "below" accumulator and the layer
  * being added are read by [composite.frag], which writes the merged result.
  */
-class Compositor(context: Context, private val width: Int, private val height: Int) {
+class Compositor(context: Context, width: Int, height: Int) {
+    var width: Int = width
+        private set
+    var height: Int = height
+        private set
+
     private val compositeProgram = linkProgram(
         context.readAsset("shaders/composite.vert"),
         context.readAsset("shaders/composite.frag"),
@@ -58,6 +63,19 @@ class Compositor(context: Context, private val width: Int, private val height: I
         val arr = FloatArray(quad.capacity()).also { quad.get(it); quad.position(0) }
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, arr.size * Float.SIZE_BYTES, floatBuffer(arr), GLES30.GL_STATIC_DRAW)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+    }
+
+    /** Reallocates compositor ping-pong targets when document pixel dimensions change. GL thread only. */
+    fun resize(newWidth: Int, newHeight: Int) {
+        val w = newWidth.coerceAtLeast(1)
+        val h = newHeight.coerceAtLeast(1)
+        if (w == width && h == height) return
+        accumA.release()
+        accumB.release()
+        width = w
+        height = h
+        accumA = GlSurface(w, h)
+        accumB = GlSurface(w, h)
     }
 
     data class LayerDraw(
