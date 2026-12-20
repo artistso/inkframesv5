@@ -163,6 +163,34 @@ class StudioState : ViewModel() {
         return false
     }
 
+    /**
+     * The first finger can draw before a second finger turns the stream into a pinch.
+     * Until release, show a new surface only to the live renderer. Autosave, export,
+     * held exposures and document Undo/Redo must still see the original document.
+     */
+    internal fun prepareStroke(fingerDrawing: Boolean): CanvasView.StrokeConfig? {
+        if (!fingerDrawing || activeLayer.cels.containsKey(currentFrame)) {
+            val id = ensureActiveCel() ?: return null
+            return CanvasView.StrokeConfig(id, brush, color)
+        }
+        if (!allowActiveLayerEdit()) return null
+        stop()
+        val source = project
+        val layer = activeLayer.id
+        val frame = currentFrame
+        val cel = Cel(surfaceId = surfaceIds.getAndIncrement())
+        drawSpecsSnapshot = buildDrawList(cel)
+        return CanvasView.StrokeConfig(cel.surfaceId, brush, color) { keep ->
+            if (keep && project === source && currentFrame == frame && activeLayer.id == layer) {
+                updateLayer(layer, "Create drawing cel") { it.copy(cels = it.cels + (frame to cel)) }
+                true
+            } else {
+                refreshRenderSnapshot()
+                false
+            }
+        }
+    }
+
     fun ensureActiveCel(): Long? {
         // Do not allocate hidden or locked cels, even for eraser and fill gestures.
         if (!allowActiveLayerEdit()) return null
@@ -190,11 +218,13 @@ class StudioState : ViewModel() {
         return specs
     }
 
-    fun buildDrawList(): List<PaintEngine.LayerDrawSpec> {
+    fun buildDrawList(): List<PaintEngine.LayerDrawSpec> = buildDrawList(null)
+
+    private fun buildDrawList(preview: Cel?): List<PaintEngine.LayerDrawSpec> {
         val specs = ArrayList<PaintEngine.LayerDrawSpec>()
         for (layer in scene.layers) {
             if (!layer.visible) continue
-            val cel = layer.celAt(currentFrame)
+            val cel = if (preview != null && layer.id == activeLayerId) preview else layer.celAt(currentFrame)
             if (!isPlaying && (layer.id == activeLayerId || onionSkin.allVisibleLayers)) {
                 val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin, cel?.surfaceId) { frame ->
                     layer.cels[frame]?.surfaceId

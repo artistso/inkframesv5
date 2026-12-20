@@ -52,4 +52,25 @@ class MultiFingerTapDetectorTest {
         assertEquals(MultiFingerTapDetector.TapAction.NONE, detector.onAllPointersUp(130L))
         assertEquals(false, detector.canContinuePan)
     }
+
+    @Test fun pairedMotionCanCrossSlopBeforeEitherFingerDoes() {
+        val detector = MultiFingerTapDetector(maxDriftPx = 8f)
+        detector.onPointerDown(4, 30f, 30f, 1, 0L)
+        detector.onPointerDown(7, 90f, 30f, 2, 8L)
+        detector.onPointerMove(4, 22.8f, 30f)
+        detector.onPointerMove(7, 97.2f, 30f)
+        assertEquals(false, detector.canContinuePan)
+        detector.onSpanChange(14.4f, 0f)
+        assertEquals(true, detector.canContinuePan)
+        assertEquals(MultiFingerTapDetector.TapAction.NONE, detector.onAllPointersUp(65L))
+    }
+
+    @Test fun smallSpanJitterDoesNotStealAnUndoTap() {
+        val detector = MultiFingerTapDetector(maxDriftPx = 8f)
+        detector.onPointerDown(4, 30f, 30f, 1, 0L)
+        detector.onPointerDown(7, 90f, 30f, 2, 8L)
+        detector.onSpanChange(3f, -2f)
+        assertEquals(false, detector.canContinuePan)
+        assertEquals(MultiFingerTapDetector.TapAction.UNDO, detector.onAllPointersUp(65L))
+    }
 }

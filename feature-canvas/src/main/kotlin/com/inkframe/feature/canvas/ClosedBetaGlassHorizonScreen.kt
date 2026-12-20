@@ -553,7 +553,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             canvasView?.fitToScreen()
         }
 
-        val documentAspect = state.project.canvas.aspectRatio
+        val round = state.project.canvas.isCircular
+        val documentAspect = if (round) 1f else state.project.canvas.aspectRatio
         val canvasWidthLimit = maxWidth * if (state.zenMode) 0.88f else 0.64f
         val canvasHeightLimit = maxHeight * if (state.zenMode) 0.86f else 0.64f
         val baseCanvasWidth = minOf(canvasWidthLimit, canvasHeightLimit * documentAspect)
@@ -561,17 +562,57 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val stageStart = if (state.zenMode) 12.dp else {
             railY + (if (timelineOpen) 52.dp else 0.dp) + 24.dp
         }
-        val stageEnd = maxHeight - if (state.zenMode) 12.dp else 34.dp
-        val bounds = remember(maxWidth, stageEnd, stageStart) {
-            StageBounds(maxWidth.value * 0.90f, (stageEnd - stageStart).value - 28f)
-        }
-        val canvasWidth = bounds.width(baseCanvasWidth.value + stageWidthDeltaDp).dp
-        val canvasHeight = bounds.height(baseCanvasHeight.value + stageHeightDeltaDp).dp
-        val frameWidth = canvasWidth + 28.dp
-        val frameHeight = canvasHeight + 28.dp
-        val stageTop = stageStart + ((stageEnd - stageStart - frameHeight) / 2).coerceAtLeast(0.dp)
-        val frameLeft = (maxWidth - frameWidth) / 2
-        val frameTop = stageTop
+        val stageEnd = maxHeight - if (state.zenMode) 12.dp else 40.dp
+        val safe = frameLimits(maxWidth.value, maxHeight.value, stageStart.value, stageEnd.value,
+            state.zenMode, density.density)
+        val maxW = (safe.width / density.density - 28f).coerceAtLeast(1f)
+        val maxH = (safe.height / density.density - 28f).coerceAtLeast(1f)
+        val bounds = remember(maxW, maxH) { StageBounds(maxW, maxH) }
+        val width = bounds.width(baseCanvasWidth.value + stageWidthDeltaDp)
+        val height = bounds.height(baseCanvasHeight.value + stageHeightDeltaDp)
+        val home = PaperArea(safe.cx, safe.cy,
+            (if (round) minOf(width, height) else width) * density.density,
+            (if (round) minOf(width, height) else height) * density.density)
+
+        ClosedBetaStage(
+            resizing = resizing,
+            state = state,
+            palette = palette,
+            rippleController = rippleController,
+            home = home,
+            safe = safe,
+            showAllRings = showAllRings,
+            onFrame = navigate::select,
+            onAddFrame = navigate::insert,
+            onMoveFrame = { from, to ->
+                state.moveFrame(from, to)
+                canvasView?.requestRender()
+            },
+            onResizeStageDelta = { dwPx, dhPx, proportional ->
+                val dw = with(density) { dwPx.toDp().value }
+                val dh = with(density) { dhPx.toDp().value }
+                val (w, h) = if (round) {
+                    val diameter = minOf(bounds.width(baseCanvasWidth.value + stageWidthDeltaDp),
+                        bounds.height(baseCanvasHeight.value + stageHeightDeltaDp))
+                    val next = (diameter + if (proportional) (dw + dh) / 2f else dw + dh)
+                        .coerceIn(minOf(150f, maxW, maxH), minOf(maxW, maxH))
+                    next to next
+                } else bounds.resize(
+                    bounds.width(baseCanvasWidth.value + stageWidthDeltaDp),
+                    bounds.height(baseCanvasHeight.value + stageHeightDeltaDp),
+                    dw, dh, proportional,
+                )
+                stageWidthDeltaDp = w - baseCanvasWidth.value
+                stageHeightDeltaDp = h - baseCanvasHeight.value
+            },
+            onRotateDeltaDeg = { deltaDeg -> canvasView?.rotateByDegrees(deltaDeg) },
+            onResetRotation = { canvasView?.snapRotationZero() },
+            onCanvasReady = { view ->
+                canvasView = view
+                recoveryController.attach(view)
+            },
+            onArtworkChanged = state::markArtworkModified,
+        )
 
         if (!state.zenMode) {
             if (!compact) ClosedBetaTitle(
@@ -640,43 +681,6 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 onClick = { state.zenMode = false },
             )
         }
-
-        ClosedBetaStage(
-            resizing = resizing,
-            state = state,
-            palette = palette,
-            rippleController = rippleController,
-            canvasWidth = canvasWidth,
-            canvasHeight = canvasHeight,
-            frameWidth = frameWidth,
-            frameHeight = frameHeight,
-            showAllRings = showAllRings,
-            onFrame = navigate::select,
-            onAddFrame = navigate::insert,
-            onMoveFrame = { from, to ->
-                state.moveFrame(from, to)
-                canvasView?.requestRender()
-            },
-            onResizeStageDelta = { dwPx, dhPx, proportional ->
-                val dw = with(density) { dwPx.toDp().value }
-                val dh = with(density) { dhPx.toDp().value }
-                val (w, h) = bounds.resize(
-                    bounds.width(baseCanvasWidth.value + stageWidthDeltaDp),
-                    bounds.height(baseCanvasHeight.value + stageHeightDeltaDp),
-                    dw, dh, proportional,
-                )
-                stageWidthDeltaDp = w - baseCanvasWidth.value
-                stageHeightDeltaDp = h - baseCanvasHeight.value
-            },
-            onRotateDeltaDeg = { deltaDeg -> canvasView?.rotateByDegrees(deltaDeg) },
-            onResetRotation = { canvasView?.snapRotationZero() },
-            onCanvasReady = { view ->
-                canvasView = view
-                recoveryController.attach(view)
-            },
-            onArtworkChanged = state::markArtworkModified,
-            modifier = Modifier.align(Alignment.TopStart).offset(x = frameLeft, y = frameTop),
-        )
 
         if (!state.zenMode) {
             ClosedBetaNode(

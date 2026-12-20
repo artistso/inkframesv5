@@ -12,6 +12,7 @@ import android.opengl.EGLSurface
 import android.util.AtomicFile
 import android.view.MotionEvent
 import android.view.TextureView
+import androidx.compose.runtime.mutableStateOf
 import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.ViewportTransform
 import com.inkframe.core.model.Brush
@@ -54,12 +55,17 @@ class CanvasView(
     canvasHeight: Int,
     private val sceneProvider: () -> List<PaintEngine.LayerDrawSpec>,
     private val backgroundColorProvider: () -> RgbaColor = { RgbaColor.WHITE },
-    private val strokeConfig: () -> StrokeConfig?,
+    private val strokeConfig: (fingerDrawing: Boolean) -> StrokeConfig?,
     private val onEngineReady: (PaintEngine) -> Unit,
 ) : TextureView(context), TextureView.SurfaceTextureListener {
 
     /** What to draw with right now and where (the active cel's surface). */
-    data class StrokeConfig(val targetSurfaceId: Long, val brush: Brush, val color: RgbaColor)
+    data class StrokeConfig(
+        val targetSurfaceId: Long,
+        val brush: Brush,
+        val color: RgbaColor,
+        val finishPreview: ((keep: Boolean) -> Boolean)? = null,
+    )
 
     private val telemetry = DrawingTelemetry()
     private val renderer: CanvasRenderer
@@ -67,7 +73,7 @@ class CanvasView(
     private var glThread: GlRenderThread? = null
 
     init {
-        isOpaque = true
+        isOpaque = false // Premultiplied RGBA outside the paper reveals the glass workspace.
         // Compose sibling touch overlay owns MotionEvent dispatch directly so AndroidViewHolder
         // never competes with Compose hit-testing or synthesizes spurious ACTION_CANCEL events.
         isClickable = false
@@ -143,12 +149,33 @@ class CanvasView(
         }
     }
 
-    fun setCircularMask(circular: Boolean) {
-        if (renderer.isCircular != circular) {
+    /** The texture spans the window. Fit, pen and timeline share one physical-pixel transform. */
+    private var workspace: PaperArea? = null
+    private var circle: CirclePaper? = null
+
+    internal fun setWorkspace(area: PaperArea, circular: Boolean) {
+        val previous = workspace
+        val wasCircular = circle != null
+        if (previous == area && wasCircular == circular) return
+        workspace = area
+        if (wasCircular != circular) {
+            circle = if (circular) CirclePaper(canvasW, canvasH) else null
             renderer.isCircular = circular
-            requestRender()
         }
+        viewport = if (previous != null && userModifiedViewport) {
+            viewport.reframe(previous, area, canvasW, canvasH, wasCircular, circular)
+        } else fittedViewport()
+        requestRender()
     }
+
+    private fun fittedViewport() = workspace?.fit(canvasW, canvasH, circle != null)
+        ?: ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+
+    /** The hover lens and pen-down test use the same moving paper, even on a full-window texture. */
+    fun isOverPaper(viewX: Float, viewY: Float): Boolean = onPaper(toCanvas(viewX, viewY))
+
+    private fun onPaper(point: Vec2) = circle?.contains(point)
+        ?: (point.x >= 0f && point.x < canvasW && point.y >= 0f && point.y < canvasH)
 
     fun runOnEngine(block: (PaintEngine) -> Unit) {
         renderer.post(CanvasRenderer.EngineEvent.Run(block))
@@ -340,11 +367,15 @@ class CanvasView(
     private var viewportInitialized = false
     private var userModifiedViewport = false
 
+    private val projection = mutableStateOf(ViewportTransform.IDENTITY)
+    internal val gestureViewport get() = projection.value
+
     private var viewport: ViewportTransform = ViewportTransform.IDENTITY
         set(value) {
             val linearPartChanged = value.ax != field.ax || value.ay != field.ay
             field = value
             renderer.viewport = value
+            projection.value = value
             if (linearPartChanged) onViewportChanged?.invoke(value.scale, value.rotation)
         }
 
@@ -355,25 +386,26 @@ class CanvasView(
 
     fun fitToScreen() {
         userModifiedViewport = false
-        viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+        viewport = fittedViewport()
         requestRender()
     }
 
     fun resetZoom() {
         userModifiedViewport = true
-        val bx = (viewW - canvasW) * 0.5f
-        val by = (viewH - canvasH) * 0.5f
+        val bx = (workspace?.cx ?: viewW * .5f) - canvasW * .5f
+        val by = (workspace?.cy ?: viewH * .5f) - canvasH * .5f
         viewport = ViewportTransform(1f, 0f, bx, by)
         requestRender()
     }
 
-    /** Rotates the canvas around the center of the view by [deltaDeg] degrees. */
+    /** Rotates the paper about its own center by [deltaDeg] degrees. */
     fun rotateByDegrees(deltaDeg: Float) {
         val rad = Math.toRadians(deltaDeg.toDouble())
         val c = cos(rad).toFloat()
         val s = sin(rad).toFloat()
-        val cx = viewW * 0.5f
-        val cy = viewH * 0.5f
+        val center = viewport.canvasToView(Vec2(canvasW / 2f, canvasH / 2f))
+        val cx = center.x
+        val cy = center.y
         val mBx = cx - (c * cx - s * cy)
         val mBy = cy - (s * cx + c * cy)
         userModifiedViewport = true
@@ -398,7 +430,8 @@ class CanvasView(
         val width = w.toFloat()
         val height = h.toFloat()
         if (viewportInitialized && width == viewW && height == viewH) return
-        val next = if (viewportInitialized && userModifiedViewport) {
+        // setWorkspace owns reframing. A later texture callback must not apply it twice.
+        val next = if (workspace != null) viewport else if (viewportInitialized && userModifiedViewport) {
             viewport.resized(viewW, viewH, width, height)
         } else {
             ViewportTransform.fit(canvasW, canvasH, width, height)
@@ -421,6 +454,11 @@ class CanvasView(
         maxDriftPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
     )
 
+    private var pendingFinger: InputSample? = null
+    private var provisional: StrokeConfig? = null
+    private var navStart: ViewportTransform? = null
+    private var wasModified = false
+
     private var navIdA = -1
     private var navIdB = -1
     private var prevAx = 0f; private var prevAy = 0f
@@ -441,7 +479,7 @@ class CanvasView(
 
     /**
      * Single uncontested touch entry point driven by the sibling Compose touch-capture
-     * overlay directly over the paper frame. Receives raw Android MotionEvents (including
+     * overlay across the whole workspace. Receives raw Android MotionEvents (including
      * S Pen pressure, tilt, orientation, hardware eraser, and historical samples).
      */
     fun handleCanvasMotionEvent(event: MotionEvent): Boolean {
@@ -470,10 +508,20 @@ class CanvasView(
 
         fun extend(index: Int, history: Int = -1, lift: Boolean = false) {
             val point = sample(index, history)
-            val previous = lastDrawSample
+            val previous = lastDrawSample ?: return
+            val mask = circle
+            if (mask != null && !mask.contains(point.pos)) {
+                // Finish at the first crossing. Re-entering must not bridge the hidden arc.
+                val edge = mask.exit(previous.pos, point.pos)
+                if (edge != previous.pos) renderer.post(CanvasRenderer.EngineEvent.Extend(
+                    point.copy(pos = edge, pressure = previous.pressure),
+                ))
+                lastDrawSample = null
+                return
+            }
             // A lift may be the only event carrying the end of a fast line.
-            if (lift && previous?.pos == point.pos) return
-            val next = if (lift && previous != null && event.getPressure(index) <= 0f) {
+            if (lift && previous.pos == point.pos) return
+            val next = if (lift && event.getPressure(index) <= 0f) {
                 point.copy(pressure = previous.pressure)
             } else point
             lastDrawSample = next
@@ -486,8 +534,29 @@ class CanvasView(
             if (mode == Mode.DRAW) cancelActiveStroke(StrokeCancellation.SYSTEM)
             contact.reset()
             multiFingerTap.reset()
+            pendingFinger = null
+            navStart = null
         }
-        if (action == MotionEvent.ACTION_POINTER_DOWN) telemetry.recordTouchPointerDown()
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            pendingFinger = null
+            telemetry.recordTouchPointerDown()
+        }
+        if (action == MotionEvent.ACTION_CANCEL) pendingFinger = null
+        // A first finger may be the start of a pinch. Defer cel creation, Fill and
+        // sampling until a single-finger gesture is established. Pens start immediately.
+        val pending = pendingFinger
+        if (pending != null && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
+            for (h in 0 until event.historySize) {
+                multiFingerTap.onPointerMove(event.getPointerId(0), event.getHistoricalX(0, h), event.getHistoricalY(0, h))
+            }
+            multiFingerTap.onPointerMove(event.getPointerId(0), event.x, event.y)
+            if (action == MotionEvent.ACTION_UP || (multiFingerTap.movedBeyondTap && !fillActive && !eyedropperActive)) {
+                pendingFinger = null
+                if (event.flags and MotionEvent.FLAG_CANCELED == 0) {
+                    startContact(pending, event.getPointerId(0), MotionEvent.TOOL_TYPE_FINGER)
+                }
+            }
+        }
         if (action == MotionEvent.ACTION_UP) telemetry.recordTouchUp()
         if (action == MotionEvent.ACTION_CANCEL) telemetry.recordTouchCancel()
         val owner = if (contact.pointerId < 0) -1 else event.findPointerIndex(contact.pointerId)
@@ -548,35 +617,11 @@ class CanvasView(
                     event.pointerCount,
                     event.eventTime,
                 )
-                when {
-                    eyedropperActive -> {
-                        mode = Mode.IDLE
-                        sampleColorAtView(vx, vy)
-                    }
-                    fillActive -> {
-                        mode = Mode.IDLE
-                        val cfg = strokeConfig()
-                        if (cfg != null) floodFillAtView(vx, vy, cfg)
-                        else onFilled?.invoke(false)
-                    }
-                    else -> {
-                        val cfg = strokeConfig()
-                        if (cfg == null) {
-                            // Keep consuming the gesture so a second finger can still pan/zoom.
-                            mode = Mode.IDLE
-                            lastDrawSample = null
-                        } else {
-                            mode = Mode.DRAW
-                            contact.begin(event.getPointerId(0), toolType)
-                            val contactBrush = brushForStylusTool(cfg.brush, toolType)
-                            renderer.post(
-                                CanvasRenderer.EngineEvent.Begin(
-                                    cfg.targetSurfaceId, contactBrush, cfg.color, sample(0).also { lastDrawSample = it },
-                                ),
-                            )
-                            requestRender()
-                        }
-                    }
+                mode = Mode.IDLE
+                if (onPaper(cPos)) {
+                    if (workspace != null && toolType == MotionEvent.TOOL_TYPE_FINGER) {
+                        pendingFinger = sample(0)
+                    } else startContact(sample(0), event.getPointerId(0), toolType)
                 }
             }
 
@@ -621,6 +666,7 @@ class CanvasView(
 
             MotionEvent.ACTION_UP -> {
                 if (mode == Mode.CONTINUE_PAN) updateNavigation(event)
+                navStart = null
                 when (multiFingerTap.onAllPointersUp(event.eventTime)) {
                     MultiFingerTapDetector.TapAction.UNDO -> undo()
                     MultiFingerTapDetector.TapAction.REDO -> redo()
@@ -632,6 +678,11 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                navStart?.let {
+                    viewport = it
+                    userModifiedViewport = wasModified
+                }
+                navStart = null
                 multiFingerTap.reset()
                 mode = Mode.IDLE
                 navIdA = -1; navIdB = -1
@@ -643,13 +694,53 @@ class CanvasView(
         return true
     }
 
+    private fun startContact(first: InputSample, id: Int, tool: Int) {
+        when {
+            eyedropperActive -> {
+                val p = viewport.canvasToView(first.pos)
+                sampleColorAtView(p.x, p.y)
+            }
+            fillActive -> {
+                val p = viewport.canvasToView(first.pos)
+                val cfg = strokeConfig(false)
+                if (cfg != null) floodFillAtView(p.x, p.y, cfg) else onFilled?.invoke(false)
+            }
+            else -> {
+                // A hidden or locked layer may still be navigated.
+                val cfg = strokeConfig(tool == MotionEvent.TOOL_TYPE_FINGER) ?: return
+                provisional = cfg.takeIf { it.finishPreview != null }
+                mode = Mode.DRAW
+                contact.begin(id, tool)
+                lastDrawSample = first
+                renderer.post(CanvasRenderer.EngineEvent.Begin(
+                    cfg.targetSurfaceId, brushForStylusTool(cfg.brush, tool), cfg.color, first,
+                ))
+                requestRender()
+            }
+        }
+    }
+
     private fun cancelActiveStroke(reason: StrokeCancellation) {
-        renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke(reason) })
+        val preview = provisional
+        provisional = null
+        preview?.finishPreview?.invoke(false)
+        renderer.post(CanvasRenderer.EngineEvent.Run { e ->
+            // A project replacement resets GL and may have reused the surface id.
+            val discard = preview != null && e.isStroking
+            e.cancelStroke(reason)
+            if (discard && preview != null) e.releaseSurface(preview.targetSurfaceId)
+        })
         lastDrawSample = null
         mode = Mode.IDLE
     }
 
     private fun commitActiveStroke() {
+        if (provisional?.finishPreview?.invoke(true) == false) {
+            cancelActiveStroke(StrokeCancellation.SYSTEM)
+            requestRender()
+            return
+        }
+        provisional = null
         renderer.post(CanvasRenderer.EngineEvent.End { committed ->
             if (committed) post { onArtworkChanged?.invoke() }
         })
@@ -658,6 +749,10 @@ class CanvasView(
     }
 
     private fun beginNavigation(event: MotionEvent) {
+        if (navStart == null) {
+            navStart = viewport
+            wasModified = userModifiedViewport
+        }
         mode = Mode.NAVIGATE
         navIdA = event.getPointerId(0)
         navIdB = event.getPointerId(1)
@@ -669,7 +764,6 @@ class CanvasView(
      * Simultaneous two-finger pan, pinch-zoom, and free 360-degree rotation.
      */
     private fun updateNavigation(event: MotionEvent) {
-        if (!multiFingerTap.canContinuePan) return
         val ia = event.findPointerIndex(navIdA)
         if (ia < 0) return
         if (mode == Mode.CONTINUE_PAN) {
@@ -683,6 +777,21 @@ class CanvasView(
         }
         val ib = event.findPointerIndex(navIdB)
         if (ib < 0) return
+        if (!multiFingerTap.canContinuePan) {
+            // prev stays at the gesture origin until the first accepted movement.
+            val dx = prevBx - prevAx
+            val dy = prevBy - prevAy
+            for (h in 0 until event.historySize) {
+                multiFingerTap.onSpanChange(
+                    event.getHistoricalX(ib, h) - event.getHistoricalX(ia, h) - dx,
+                    event.getHistoricalY(ib, h) - event.getHistoricalY(ia, h) - dy,
+                )
+            }
+            multiFingerTap.onSpanChange(
+                event.getX(ib) - event.getX(ia) - dx, event.getY(ib) - event.getY(ia) - dy,
+            )
+            if (!multiFingerTap.canContinuePan) return
+        }
         val curA = Vec2(event.getX(ia), event.getY(ia))
         val curB = Vec2(event.getX(ib), event.getY(ib))
         val prevA = Vec2(prevAx, prevAy)
@@ -692,7 +801,8 @@ class CanvasView(
         val curMidY = (curA.y + curB.y) * 0.5f
 
         var next = viewport.applyGesture(prevA, prevB, curA, curB)
-        next = next.withScaleClamped(minScale, maxScale, curMidX, curMidY)
+        val fit = fittedViewport().scale
+        next = next.withScaleClamped(minOf(minScale, fit / 4f), maxOf(maxScale, fit * 8f), curMidX, curMidY)
 
         userModifiedViewport = true
         viewport = next

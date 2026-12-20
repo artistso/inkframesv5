@@ -11,6 +11,7 @@ The Android application must not be described as a WebView wrapper, a browser ru
 
 - Production package: `com.inkframe.studio`
 - QA package: `com.inkframe.studio.qa`
+- Isolated Workspace package: `com.inkframe.studio.workspace` · [build-out and verification checklist](WORKSPACE_BUILDOUT.md)
 - Native metadata source: `gradle/inkframe-app.properties`
 - Current native version line: `0.5.0-native-mainline1`
 - Current Android target SDK: API 36
@@ -34,15 +35,15 @@ The active Kotlin runtime currently includes these bounded parity slices:
 - a five-layer native Glass Horizon theme world: horizon, rays, fine grain, vignette, and transient glint;
 - the exact binding rose/plum horizon progression plus a complete blue counterpart with persistent native theme selection;
 - landscape corner-derived gradient geometry and draw-time ray feathering that remain consistent across API 26 through API 36;
-- crash-safe local project recovery and native archive save/open;
+- local recovery snapshots and native archive save/open;
 - offline multi-project gallery (`LocalProjectGallery` + `GlassProjectGalleryDialog`) with save, open, duplicate, and delete;
 - frosted About and Quick Help modal overlays, Collapse-All control, and Zen canvas-expanded mode;
-- 120-frame perimeter capacity badge and multi-frame timing operations (Twos, Reverse, Ping-Pong);
+- paged perimeter with up to 120 frame markers, independent edge pinning and multi-frame timing operations (Twos, Reverse, Ping-Pong);
 - two-finger tap Undo and three-finger tap Redo canvas gestures;
 - stylus tilt and orientation dynamics in `StrokeProcessor` and `CanvasView`;
-- persistent named Brush Lab presets (`BrushPresetCodec`) and persisted Circular Canvas mode with elliptical perimeter frame orbit.
+- persistent named Brush Lab presets (`BrushPresetCodec`) and persisted Circular Canvas mode with a round paper mask and an edge-aware frame orbit.
 
-`.inkbrush` file import/export, Ghost Trail, canvas edge resize handles, nested radial branches, eight-node drag persistence, and final physical-tablet acceptance remain pending before public Google Play publication.
+`.inkbrush` file import/export, Ghost Trail, nested radial branches, eight-node drag persistence, and final physical-tablet acceptance remain pending before public Google Play publication.
 
 ## Web reference boundary
 

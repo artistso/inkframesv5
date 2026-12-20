@@ -1,7 +1,6 @@
 #version 300 es
 // Presents the composited canvas onto the screen under the viewport transform
-// (pan / zoom / rotate), over a dark plum stage matte so zoom/pan paper boundaries
-// and circular canvas masks are crisp and unmistakable.
+// (pan / zoom / rotate). Pixels outside the paper reveal the workspace behind the view.
 precision highp float;
 
 uniform sampler2D uCanvas;
@@ -30,13 +29,14 @@ void main() {
     cp.x = uInv.x * vp.x - uInv.y * vp.y + uInv.z;
     cp.y = uInv.y * vp.x + uInv.x * vp.y + uInv.w;
 
-    vec3 stageMatte = vec3(0.09, 0.01, 0.07);
     vec2 norm = cp / uCanvasSize;
 
     bool outside = (norm.x < 0.0 || norm.x > 1.0 || norm.y < 0.0 || norm.y > 1.0);
     if (!outside && uIsCircular == 1) {
-        vec2 centered = (norm - vec2(0.5)) * 2.0;
-        if (dot(centered, centered) > 1.0) {
+        // The paper is the inscribed circle in document pixels. UV space stretches it.
+        vec2 centered = cp - 0.5 * uCanvasSize;
+        float radius = 0.5 * min(uCanvasSize.x, uCanvasSize.y);
+        if (dot(centered, centered) > radius * radius) {
             outside = true;
         }
     }
@@ -48,17 +48,16 @@ void main() {
         float distOut = 0.0;
         if (uIsCircular == 1) {
             vec2 halfSize = uCanvasSize * 0.5;
-            vec2 rel = (cp - halfSize) / halfSize;
-            distOut = (length(rel) - 1.0) * min(halfSize.x, halfSize.y);
+            distOut = length(cp - halfSize) - min(halfSize.x, halfSize.y);
         } else {
             float dx = max(max(-cp.x, cp.x - uCanvasSize.x), 0.0);
             float dy = max(max(-cp.y, cp.y - uCanvasSize.y), 0.0);
             distOut = length(vec2(dx, dy));
         }
         if (distOut > 0.0 && distOut <= borderCanvasPx) {
-            fragColor = vec4(0.97, 0.79, 0.79, 0.55);
+            fragColor = vec4(vec3(0.97, 0.79, 0.79) * 0.55, 0.55);
         } else {
-            fragColor = vec4(stageMatte, 1.0);
+            fragColor = vec4(0.0);
         }
         return;
     }

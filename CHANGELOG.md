@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Workspace canvas navigation
+- Pinch, pan and rotate the entire sheet with two fingers. The frame markers stop at each screen edge while the artwork continues to move. Smaller boards page the markers to keep them usable.
+- Keep circular paper round on rectangular documents. Start ink only on visible paper and finish a stroke at the circle boundary.
+- Distinguish a small pinch from Undo. Preserve held artwork and Redo when a second finger interrupts the start of a new cel.
+
 ### S Pen and eraser stroke completion
 - Keep the pen in control when a resting hand lifts first. Finish a fast stroke at the pen's release position and ignore remaining hand contacts until the next gesture.
 - Cancel interrupted pen strokes once and keep accidental palm taps from undoing artwork.

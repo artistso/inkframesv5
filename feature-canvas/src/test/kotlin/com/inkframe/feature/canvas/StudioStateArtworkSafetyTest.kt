@@ -175,4 +175,56 @@ class StudioStateArtworkSafetyTest {
         state.setLayerOpacity("ink", 1f)
         assertEquals(before, state.project)
     }
+
+    @Test fun canceledTouchPreviewPreservesHeldExposureAndDocumentRedo() {
+        val state = studio()
+        state.setFrame(2)
+        state.setCurrentHold(4)
+        assertTrue(state.undoDocumentEdit())
+        val before = state.project
+        val edits = state.editHistory
+        val saved = state.buildExportDrawList(2)
+        val original = state.drawSpecsSnapshot
+        val preview = checkNotNull(state.prepareStroke(fingerDrawing = true))
+        assertTrue(state.drawSpecsSnapshot.any { it.surfaceId == preview.targetSurfaceId })
+        assertEquals(saved, state.buildExportDrawList(2))
+        assertFalse(checkNotNull(preview.finishPreview)(false))
+        assertTrue(before === state.project)
+        assertEquals(original, state.drawSpecsSnapshot)
+        assertEquals(11L, state.activeLayer.celAt(2)?.surfaceId)
+        assertEquals(edits, state.editHistory)
+        assertTrue(state.redoDocumentEdit())
+        assertEquals(4, state.currentHold)
+    }
+
+    @Test fun successfulTouchCreatesOneUndoableCelAndStaleContactCannotReplaceIt() {
+        val state = studio()
+        state.setFrame(2)
+        val stale = checkNotNull(state.prepareStroke(fingerDrawing = true))
+        val id = checkNotNull(state.ensureActiveCel())
+        assertNotEquals(stale.targetSurfaceId, id)
+        assertFalse(checkNotNull(stale.finishPreview)(true))
+        assertEquals(id, state.activeLayer.cels[2]?.surfaceId)
+        assertTrue(state.undoDocumentEdit())
+        val preview = checkNotNull(state.prepareStroke(fingerDrawing = true))
+        assertTrue(checkNotNull(preview.finishPreview)(true))
+        assertEquals(preview.targetSurfaceId, state.activeLayer.cels[2]?.surfaceId)
+        assertTrue(state.undoDocumentEdit())
+        assertNull(state.activeLayer.cels[2])
+        assertFalse(state.undoDocumentEdit())
+        assertTrue(state.redoDocumentEdit())
+        assertEquals(preview.targetSurfaceId, state.activeLayer.cels[2]?.surfaceId)
+    }
+
+    @Test fun touchPreviewCannotBypassLayerProtectionOrFrameOwnership() {
+        assertNull(studio(inkLocked = true).apply { setFrame(2) }.prepareStroke(true))
+        assertNull(studio(inkVisible = false).apply { setFrame(2) }.prepareStroke(true))
+        val state = studio()
+        state.setFrame(2)
+        val pending = checkNotNull(state.prepareStroke(true))
+        state.setFrame(1)
+        assertFalse(checkNotNull(pending.finishPreview)(true))
+        assertNull(state.activeLayer.cels[2])
+        assertEquals(11L, state.activeLayer.cels[1]?.surfaceId)
+    }
 }

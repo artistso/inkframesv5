@@ -105,7 +105,7 @@ class CanvasRenderer(
         // without re-binding FBO 0 would wipe the just-drawn cel/scratch to solid paper color.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, screenW, screenH)
-        GLES30.glClearColor(0.09f, 0.01f, 0.07f, 1f)
+        GLES30.glClearColor(0f, 0f, 0f, 0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         e.composeAndPresent(
             specs,

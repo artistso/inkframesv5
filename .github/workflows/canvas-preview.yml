@@ -1,8 +1,8 @@
-name: InkFrame history studio preview
+name: InkFrame unified workspace preview
 on:
   workflow_dispatch:
   push:
-    branches: [feat/history-studio, qa/inkframe-arena-pen-workspace-20261220]
+    branches: [qa/inkframe-unified-workspace-20261220]
 permissions:
   contents: read
 concurrency:
@@ -41,7 +41,8 @@ jobs:
           key="$RUNNER_TEMP/inkframe-workspace-qa.p12"
           python tools/generate_stable_qa_keystore.py --output "$key" --password "$INKFRAME_KEYSTORE_PASSWORD"
           echo "INKFRAME_KEYSTORE=$key" >> "$GITHUB_ENV"
-          echo "INKFRAME_VERSION_CODE=$((80009))" >> "$GITHUB_ENV"
+          echo "INKFRAME_VERSION_CODE=$((80010))" >> "$GITHUB_ENV"
+          echo "INKFRAME_VERSION_NAME=0.5.11" >> "$GITHUB_ENV"
       - name: Label the isolated preview on the Android launcher
         run: |
           mkdir -p app/src/release/res/values
@@ -71,7 +72,8 @@ jobs:
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='com.inkframe.studio.workspace'" "$RUNNER_TEMP/badging.txt"
           code="$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/badging.txt")"
-          test "$code" -eq 80009
+          test "$code" -eq 80010
+          grep -F "versionName='0.5.11'" "$RUNNER_TEMP/badging.txt"
           grep -F "application-label:'InkFrame Workspace'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='com.inkframe.studio.SplashActivity'" "$RUNNER_TEMP/badging.txt"
           if grep -F "application-debuggable" "$RUNNER_TEMP/badging.txt"; then exit 1; fi
@@ -110,17 +112,20 @@ jobs:
                       'identicalArtworkAndHiddenRgbDoNotCreateAChange', 'noEffectStrokePreservesRedoAndARealEraseCanBeUndone',
                       'fullMenusFitAtEveryEdge', 'homeButtonsStaySeparateOnShortScreens', 'quickBendPaintsTheFirstLegBeforeLift', 'longProjectUsesVisibleSlotsAndAbsoluteFrameNumbers',
                       'reorderKeepsImportedLayerDrawingAndExposureTogether', 'resizingPreservesTheArtworkAnchorAndRotation',
-                      'overshootDoesNotLoseTheGrabPointAndCancellationRestoresIt'}
+                      'overshootDoesNotLoseTheGrabPointAndCancellationRestoresIt',
+                      'timelineStopsButTheSheetKeepsGrowing', 'onlyTheReachedEdgeStopsAndPanningBackUndocks',
+                      'offCenterPinchKeepsDocumentPointUnderThePen', 'pairedMotionCanCrossSlopBeforeEitherFingerDoes',
+                      'canceledTouchPreviewPreservesHeldExposureAndDocumentRedo'}
           missing = expected.difference(name for _, name in tests)
           if missing:
               raise SystemExit(f'Missing regression tests: {missing}')
           PY
-          cp "$apk" InkFrame-Workspace-Pen-QA.apk
-          sha256sum InkFrame-Workspace-Pen-QA.apk
+          cp "$apk" InkFrame-Workspace.apk
+          sha256sum InkFrame-Workspace.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: InkFrame-workspace-pen-qa
-          path: InkFrame-Workspace-Pen-QA.apk
+          name: InkFrame-unified-workspace
+          path: InkFrame-Workspace.apk
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -51,10 +54,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.inkframe.core.model.GlassCommandPolicy
 import com.inkframe.core.model.TimelineDrag
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -62,10 +62,8 @@ internal fun ClosedBetaStage(
     state: StudioState,
     palette: BetaPalette,
     rippleController: PrismaticRippleController,
-    canvasWidth: Dp,
-    canvasHeight: Dp,
-    frameWidth: Dp,
-    frameHeight: Dp,
+    home: PaperArea,
+    safe: PaperArea,
     showAllRings: Boolean,
     resizing: Boolean,
     onFrame: (Int) -> Unit,
@@ -81,131 +79,119 @@ internal fun ClosedBetaStage(
     val isCircular = state.project.canvas.isCircular
     var hostView by remember { mutableStateOf<CanvasView?>(null) }
 
-    Box(modifier.size(frameWidth, frameHeight), contentAlignment = Alignment.Center) {
-        val frameShape = if (isCircular) CircleShape else RoundedCornerShape(30.dp)
-        val paperShape = if (isCircular) CircleShape else RoundedCornerShape(16.dp)
-        Box(
-            modifier = Modifier
-                .size(frameWidth, frameHeight)
-                .shadow(28.dp, frameShape, clip = false)
-                .clip(frameShape)
-                .background(UiBrush.linearGradient(listOf(palette.glassStrong, palette.glassFill, Color(0x5514000E))))
-                .border(1.dp, palette.stroke, frameShape)
-                .padding(14.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(canvasWidth, canvasHeight)
-                    .align(Alignment.Center)
-                    .clip(paperShape)
-                    .border(1.dp, Color(0x6614000E), paperShape),
-            ) {
-                // Pure OpenGL TextureView render surface (does not handle touches directly)
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { context ->
-                        CanvasView(
-                            context = context,
-                            canvasWidth = state.project.canvas.widthPx,
-                            canvasHeight = state.project.canvas.heightPx,
-                            sceneProvider = { state.drawSpecsSnapshot },
-                            backgroundColorProvider = { state.backgroundColorSnapshot },
-                            strokeConfig = {
-                                state.ensureActiveCel()?.let { surfaceId ->
-                                    CanvasView.StrokeConfig(
-                                        targetSurfaceId = surfaceId,
-                                        brush = state.brush,
-                                        color = state.color,
-                                    )
-                                }
-                            },
-                            onEngineReady = state::bindEngine,
-                        ).also { view ->
-                            hostView = view
-                            onCanvasReady(view)
-                            view.setShowChecker(state.showChecker)
-                            view.setCircularMask(isCircular)
-                            state.onUiInvalidate = { view.post { view.requestRender() } }
-                            state.postEngineWork = { block -> view.runOnEngine(block) }
-                            view.onViewportChanged = { scale, rotationRad ->
-                                view.post { state.setViewportMetrics(scale, rotationRad) }
-                            }
-                            view.onContextRestored = { view.requestRender() }
-                            view.onArtworkChanged = onArtworkChanged
-                            view.onColorSampled = { sampled ->
-                                state.eyedropperActive = false
-                                view.eyedropperActive = false
-                                sampled?.let { state.commitColor(it.withAlpha(1f)) }
-                            }
-                            view.onFilled = {
-                                state.fillActive = false
-                                view.fillActive = false
+    val density = LocalDensity.current.density
+    val canvas = state.project.canvas
+    Box(modifier.fillMaxSize()) {
+        // The glass sits behind the transparent TextureView. Neither layer clips the paper.
+        val host = hostView
+        // When all edges are pinned, further zoom need not lay out the marker tree again.
+        val stage by remember(host, home, safe, canvas, density, resizing) {
+            derivedStateOf {
+                host?.let {
+                    val projection = projectPaper(it.gestureViewport, home, safe, canvas.widthPx.toFloat(),
+                        canvas.heightPx.toFloat(), isCircular, density)
+                    FrameOverlay(projection.board, projection.pinned, if (resizing) projection.zoom else 1f)
+                }
+            }
+        }
+        val overlay = stage
+        val board = overlay?.board ?: home
+        val frameWidth = (board.width / density).dp
+        val frameHeight = (board.height / density).dp
+        val frame = Modifier.absoluteOffset {
+            IntOffset(board.left.roundToInt(), board.top.roundToInt())
+        }.size(frameWidth, frameHeight)
+        if (overlay != null && !overlay.pinned) {
+            val shape = if (isCircular) CircleShape else RoundedCornerShape(30.dp)
+            Box(frame.shadow(28.dp, shape, clip = false)
+                .background(UiBrush.linearGradient(listOf(palette.glassStrong, palette.glassFill, Color(0x5514000E))), shape)
+                .border(1.dp, palette.stroke, shape))
+        }
+
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                CanvasView(
+                    context = context,
+                    canvasWidth = state.project.canvas.widthPx,
+                    canvasHeight = state.project.canvas.heightPx,
+                    sceneProvider = { state.drawSpecsSnapshot },
+                    backgroundColorProvider = { state.backgroundColorSnapshot },
+                    strokeConfig = state::prepareStroke,
+                    onEngineReady = state::bindEngine,
+                ).also { view ->
+                    hostView = view
+                    onCanvasReady(view)
+                    view.setShowChecker(state.showChecker)
+                    state.onUiInvalidate = { view.post { view.requestRender() } }
+                    state.postEngineWork = { block -> view.runOnEngine(block) }
+                    var metricsQueued = false
+                    view.onViewportChanged = { _, _ ->
+                        if (!metricsQueued) {
+                            metricsQueued = true
+                            view.postOnAnimation {
+                                metricsQueued = false
+                                val camera = view.gestureViewport
+                                state.setViewportMetrics(camera.scale, camera.rotation)
                             }
                         }
-                    },
-                    update = { view ->
-                        hostView = view
-                        view.eyedropperActive = state.eyedropperActive
-                        view.fillActive = state.fillActive
-                        view.setShowChecker(state.showChecker)
-                        view.setCircularMask(isCircular)
-                    },
-                )
-
-                if (!state.activeLayerEditable) {
-                    Text(
-                        text = if (state.activeLayer.locked) "LAYER LOCKED" else "LAYER HIDDEN",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xC0240D24))
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
+                    }
+                    view.setWorkspace(home, isCircular)
+                    view.onContextRestored = { view.requestRender() }
+                    view.onArtworkChanged = onArtworkChanged
+                    view.onColorSampled = { sampled ->
+                        state.eyedropperActive = false
+                        view.eyedropperActive = false
+                        sampled?.let { state.commitColor(it.withAlpha(1f)) }
+                    }
+                    view.onFilled = {
+                        state.fillActive = false
+                        view.fillActive = false
+                    }
                 }
-
-                // Dedicated sibling Compose touch-capture layer scoped strictly to the paper box.
-                // Receives every raw Android MotionEvent (finger, S Pen, historical points, pressure,
-                // tilt, orientation, eraser, 2-finger pinch/rotate/pan) without AndroidViewHolder
-                // competition or spurious ACTION_CANCEL events.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInteropFilter { motionEvent ->
-                            hostView?.handleCanvasMotionEvent(motionEvent) ?: false
-                        },
+            },
+            update = { view ->
+                hostView = view
+                view.eyedropperActive = state.eyedropperActive
+                view.fillActive = state.fillActive
+                view.setShowChecker(state.showChecker)
+                view.setWorkspace(home, isCircular)
+            },
+        )
+        // Overlay and GL share the same origin. The radial tools and command cluster
+        // are later siblings, so they retain priority over gestures on the workspace.
+        Box(Modifier.fillMaxSize().testTag("studio-workspace").pointerInteropFilter { event ->
+            hostView?.handleCanvasMotionEvent(event) ?: false
+        })
+        if (overlay == null || state.zenMode) return@Box
+        Box(frame.testTag("studio-frame")) {
+            if (!state.activeLayerEditable) {
+                Text(
+                    text = if (state.activeLayer.locked) "LAYER LOCKED" else "LAYER HIDDEN",
+                    color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 22.dp)
+                        .clip(RoundedCornerShape(12.dp)).background(Color(0xC0240D24))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+            }
+            // Resize and frame editing remain mutually exclusive.
+            if (!resizing) {
+                ClosedBetaFrameBoard(
+                    state, palette, rippleController, frameWidth, frameHeight, showAllRings,
+                    isCircular, onFrame, onAddFrame, onMoveFrame,
+                )
+            } else {
+                StageResizeAndRotateHandles(
+                    palette, rippleController, state.rotationDegrees,
+                    onResize = { dx, dy, corner -> onResizeStageDelta(dx / overlay.zoom, dy / overlay.zoom, corner) },
+                    onRotateDeltaDeg = onRotateDeltaDeg, onResetRotation = onResetRotation,
                 )
             }
         }
-
-        // Frame targets and resize handles share the bezel, so only one receives touches.
-        if (!state.zenMode && !resizing) {
-            ClosedBetaFrameBoard(
-                state = state,
-                palette = palette,
-                rippleController = rippleController,
-                width = frameWidth,
-                height = frameHeight,
-                showAllRings = showAllRings,
-                circular = isCircular,
-                onFrame = onFrame,
-                onAddFrame = onAddFrame,
-                onMoveFrame = onMoveFrame,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        } else if (!state.zenMode) {
-            StageResizeAndRotateHandles(
-                palette = palette,
-                rippleController = rippleController,
-                rotationDeg = state.rotationDegrees,
-                onResize = onResizeStageDelta,
-                onRotateDeltaDeg = onRotateDeltaDeg,
-                onResetRotation = onResetRotation,
-            )
-        }
     }
 }
+
+private data class FrameOverlay(val board: PaperArea, val pinned: Boolean, val zoom: Float)
 
 @Composable
 private fun BoxScope.StageResizeAndRotateHandles(
@@ -354,7 +340,7 @@ internal fun ClosedBetaFrameBoard(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val capacity = 120
+    val capacity = frameCapacity(width.value, height.value, circular)
     val frameCount = state.scene.frameCount
     val firstFrame = TimelineDrag.windowStart(state.currentFrame, frameCount, capacity)
     val visible = (frameCount - firstFrame).coerceIn(0, capacity)
@@ -401,6 +387,7 @@ internal fun ClosedBetaFrameBoard(
                         else IntOffset.Zero
                     }
                     .size(slotSize)
+                    .testTag("frame-marker-$index")
                     .shadow(if (current || isDragged) 14.dp else 5.dp, shape, clip = false)
                     .clip(shape)
                     .background(
@@ -512,10 +499,8 @@ internal fun betaPerimeterPoint(
     val w = width.value
     val h = height.value
     if (circular) {
-        val theta = (-PI / 2.0) + (2.0 * PI * (index + 0.5) / count.coerceAtLeast(1).toDouble())
-        val cx = w * 0.5f + cos(theta).toFloat() * (w * 0.5f)
-        val cy = h * 0.5f + sin(theta).toFloat() * (h * 0.5f)
-        return cx.dp to cy.dp
+        val p = dockedOrbitPoint(index, count, w, h)
+        return p.x.dp to p.y.dp
     }
     val perimeter = 2f * (w + h)
     var d = ((index + 0.5f) / count.toFloat()) * perimeter

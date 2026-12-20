@@ -1,6 +1,5 @@
 package com.inkframe.studio
 
-import android.graphics.Rect
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
@@ -33,6 +32,7 @@ class MainActivity : ComponentActivity() {
     private val studioState by viewModels<StudioState>()
     private lateinit var stylusLens: StylusLensOverlayView
     private var nativeCanvas: CanvasView? = null
+    private val canvasPosition = IntArray(2)
 
     private val decorLayoutListener = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
         if (::stylusLens.isInitialized) stylusLens.layout(0, 0, view.width, view.height)
@@ -113,19 +113,18 @@ class MainActivity : ComponentActivity() {
         }
 
         val canvas = currentNativeCanvas()
-        val overCanvas = canvas?.containsWindowPoint(
-            event.getX(pointerIndex),
-            event.getY(pointerIndex),
-        ) == true
+        val overCanvas = if (canvas != null && canvas.isShown) {
+            canvas.getLocationInWindow(canvasPosition)
+            val x = event.getX(pointerIndex) - canvasPosition[0]
+            val y = event.getY(pointerIndex) - canvasPosition[1]
+            x >= 0f && y >= 0f && x < canvas.width && y < canvas.height && canvas.isOverPaper(x, y)
+        } else false
         stylusLens.observe(event, pointerIndex, overCanvas)
     }
 
     private fun currentNativeCanvas(): CanvasView? {
         nativeCanvas?.takeIf { it.isAttachedToWindow }?.let { return it }
-        nativeCanvas = findViewById<ViewGroup>(android.R.id.content).findCanvasView()?.also { canvas ->
-            canvas.isClickable = true
-            canvas.isFocusable = true
-        }
+        nativeCanvas = findViewById<ViewGroup>(android.R.id.content).findCanvasView()
         return nativeCanvas
     }
 
@@ -146,17 +145,6 @@ private fun MotionEvent.firstStylusPointerIndex(): Int {
         }
     }
     return -1
-}
-
-private fun CanvasView.containsWindowPoint(windowX: Float, windowY: Float): Boolean {
-    val bounds = Rect()
-    if (!getGlobalVisibleRect(bounds)) return false
-
-    val decorLocation = IntArray(2)
-    rootView.getLocationOnScreen(decorLocation)
-    val screenX = windowX + decorLocation[0]
-    val screenY = windowY + decorLocation[1]
-    return bounds.contains(screenX.toInt(), screenY.toInt())
 }
 
 private fun View.findCanvasView(): CanvasView? {

@@ -21,6 +21,8 @@ internal class MultiFingerTapDetector(
     private var exceededDrift = false
     private val downPositions = HashMap<Int, Pair<Float, Float>>()
 
+    val movedBeyondTap: Boolean get() = active && exceededDrift
+
     /** Only an established navigation gesture may hand off to the remaining finger. */
     val canContinuePan: Boolean get() = active && exceededDrift && maxPointers >= 2
 
@@ -49,6 +51,14 @@ internal class MultiFingerTapDetector(
         if (!active || exceededDrift) return
         val start = downPositions[pointerId] ?: return
         if (hypot((x - start.first).toDouble(), (y - start.second).toDouble()) > maxDriftPx) {
+            exceededDrift = true
+        }
+    }
+
+    /** Two small opposing movements can form a deliberate pinch or rotation,
+     * even though neither finger individually crossed the device touch slop. */
+    fun onSpanChange(dx: Float, dy: Float) {
+        if (active && maxPointers >= 2 && dx * dx + dy * dy > maxDriftPx * maxDriftPx) {
             exceededDrift = true
         }
     }
