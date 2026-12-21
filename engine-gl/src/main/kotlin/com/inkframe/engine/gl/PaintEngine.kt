@@ -36,6 +36,8 @@ class PaintEngine(
     var canvasHeight: Int = canvasHeight.coerceAtLeast(1)
         private set
 
+    @Volatile var documentGeneration = 0L
+        private set
     private val surfaces = ConcurrentHashMap<Long, GlSurface>()
 
     private val brushRenderer by lazy { BrushRenderer(context) }
@@ -276,13 +278,13 @@ class PaintEngine(
 
                 val after = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
                 nonZeroPx = DrawingTelemetry.countNonZeroAlphaPixels(after)
-                val snapshot = StrokeSnapshot(celId, glRect, before, after)
-                // The stroke is already on the cel, so register without re-applying.
-                undoStack.pushAlreadyApplied(
-                    StrokeCommand(snapshot, restore = ::restorePixels),
-                )
-                onHistoryChanged?.invoke()
-                didCommit = true
+                // Erasing blank paper and zero-opacity strokes must not consume Redo.
+                if (before != after) {
+                    val snapshot = StrokeSnapshot(celId, glRect, before, after)
+                    undoStack.pushAlreadyApplied(StrokeCommand(snapshot, restore = ::restorePixels))
+                    onHistoryChanged?.invoke()
+                    didCommit = true
+                }
             }
         }
         val dabs = strokeDabs.size
@@ -430,6 +432,7 @@ class PaintEngine(
      * changed, and clears undo history — call before loading or replacing a project.
      */
     fun resetForLoad(newWidth: Int = canvasWidth, newHeight: Int = canvasHeight) {
+        documentGeneration++
         activeStroke = null
         strokeCel = null
         strokeCelId = -1L

@@ -63,6 +63,8 @@ class CanvasView(
         val brush: Brush,
         val color: RgbaColor,
         val isLayerLocked: Boolean = false,
+        val onPixelsCommitted: () -> Unit = {},
+        val finish: (changed: Boolean) -> Boolean = { it },
     )
 
     private val telemetry = DrawingTelemetry()
@@ -99,6 +101,7 @@ class CanvasView(
     var onFilled: ((Boolean) -> Unit)? = null
     var onStrokeInput: ((String) -> Unit)? = null
     var onArtworkChanged: (() -> Unit)? = null
+    internal var prepareSave: (Project) -> () -> Project = { project -> { project } }
     var onColorSampled: ((RgbaColor?) -> Unit)? = null
 
     fun drawingReport(): DrawingReportSnapshot = telemetry.snapshot()
@@ -108,6 +111,7 @@ class CanvasView(
     }
 
     fun onPause() {
+        cancelContact()
         renderer.backupSurfaces()
         glThread?.flushAndPause()
     }
@@ -145,6 +149,7 @@ class CanvasView(
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        cancelContact()
         renderer.backupSurfaces()
         glThread?.shutdown(flushBackup = true)
         glThread = null
@@ -230,6 +235,7 @@ class CanvasView(
         val localY = rootY - (loc[1] - rootLoc[1])
         if (localX < 0f || localY < 0f || localX > viewW || localY > viewH) return false
         val canvasPt = toCanvas(localX, localY)
+        if (canvasPt.x < 0f || canvasPt.y < 0f) return false
         val px = canvasPt.x.toInt()
         val py = canvasPt.y.toInt()
         if (px < 0 || py < 0 || px >= canvasW.toInt() || py >= canvasH.toInt()) return false
@@ -241,7 +247,8 @@ class CanvasView(
         renderer.post(
             CanvasRenderer.EngineEvent.Run { engine ->
                 val changed = engine.floodFill(cfg.targetSurfaceId, px, py, dropColor)
-                if (changed) post { onArtworkChanged?.invoke() }
+                if (changed) cfg.onPixelsCommitted()
+                post { if (cfg.finish(changed)) onArtworkChanged?.invoke() }
             },
         )
         requestRender()
@@ -255,9 +262,11 @@ class CanvasView(
         renderer.post(
             CanvasRenderer.EngineEvent.Run { engine ->
                 val changed = engine.floodFill(cfg.targetSurfaceId, px, py, cfg.color)
+                if (changed) cfg.onPixelsCommitted()
                 post {
-                    onFilled?.invoke(changed)
-                    if (changed) onArtworkChanged?.invoke()
+                    val accepted = cfg.finish(changed)
+                    onFilled?.invoke(accepted)
+                    if (accepted) onArtworkChanged?.invoke()
                 }
             },
         )
@@ -303,11 +312,12 @@ class CanvasView(
     }
 
     fun saveProject(project: Project, file: File, onResult: (Result<Unit>) -> Unit) {
+        val snapshot = prepareSave(project)
         runOnEngine { engine ->
             val result = runCatching {
                 file.parentFile?.mkdirs()
                 BufferedOutputStream(FileOutputStream(file)).use { out ->
-                    ProjectPackage.write(project, engine.celImageIO(), out)
+                    ProjectPackage.write(snapshot(), engine.celImageIO(), out)
                 }
             }
             onResult(result)
@@ -315,6 +325,7 @@ class CanvasView(
     }
 
     fun saveProjectAtomically(project: Project, file: File, onResult: (Result<Unit>) -> Unit) {
+        val snapshot = prepareSave(project)
         runOnEngine { engine ->
             val result = runCatching {
                 file.parentFile?.mkdirs()
@@ -323,7 +334,7 @@ class CanvasView(
                 try {
                     stream = atomicFile.startWrite()
                     val buffered = BufferedOutputStream(stream)
-                    ProjectPackage.write(project, engine.celImageIO(), buffered)
+                    ProjectPackage.write(snapshot(), engine.celImageIO(), buffered)
                     buffered.flush()
                     atomicFile.finishWrite(checkNotNull(stream))
                 } catch (error: Throwable) {
@@ -389,9 +400,10 @@ class CanvasView(
     }
 
     fun saveProjectTo(project: Project, out: OutputStream, onResult: (Result<Unit>) -> Unit) {
+        val snapshot = prepareSave(project)
         runOnEngine { engine ->
             val result = runCatching {
-                BufferedOutputStream(out).use { ProjectPackage.write(project, engine.celImageIO(), it) }
+                BufferedOutputStream(out).use { ProjectPackage.write(snapshot(), engine.celImageIO(), it) }
             }
             onResult(result)
         }
@@ -532,6 +544,18 @@ class CanvasView(
     private var mode = Mode.IDLE
     private var physicalEraserStroke = false
     private var activeStrokeCfg: StrokeConfig? = null
+    private var pendingFill: Vec2? = null
+
+    private fun cancelContact() {
+        pendingFill = null
+        val cfg = activeStrokeCfg ?: return
+        activeStrokeCfg = null
+        mode = Mode.IDLE
+        physicalEraserStroke = false
+        renderer.post(CanvasRenderer.EngineEvent.Run { it.cancelStroke() })
+        cfg.finish(false)
+        requestRender()
+    }
     private val multiFingerTap = MultiFingerTapDetector()
 
     private var navIdA = -1
@@ -586,6 +610,7 @@ class CanvasView(
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                cancelContact()
                 parent?.requestDisallowInterceptTouchEvent(true)
                 onRequestDisallowIntercept?.invoke(true)
                 onCanvasTouchBegan?.invoke()
@@ -611,12 +636,9 @@ class CanvasView(
                     fillActive -> {
                         mode = Mode.IDLE
                         physicalEraserStroke = false
-                        val cfg = strokeConfig()
-                        activeStrokeCfg = null
-                        if (cfg.isLayerLocked) {
-                            onLockedLayerTouch?.invoke()
-                        } else {
-                            floodFillAtView(vx, vy, cfg)
+                        // A second contact can still turn this into a navigation gesture.
+                        if (cPos.x >= 0f && cPos.y >= 0f && cPos.x < canvasW && cPos.y < canvasH) {
+                            pendingFill = Vec2(vx, vy)
                         }
                     }
                     else -> {
@@ -652,12 +674,7 @@ class CanvasView(
                     event.pointerCount,
                     event.eventTime,
                 )
-                if (mode == Mode.DRAW) {
-                    // Abandon wet single-finger tap/stroke cleanly when a second finger arrives for nav/tap.
-                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
-                    physicalEraserStroke = false
-                    activeStrokeCfg = null
-                }
+                cancelContact()
                 if (event.pointerCount >= 2) beginNavigation(event)
                 requestRender()
             }
@@ -709,12 +726,20 @@ class CanvasView(
             MotionEvent.ACTION_UP -> {
                 telemetry.recordTouchUp()
                 onRequestDisallowIntercept?.invoke(false)
-                if (mode == Mode.DRAW) {
-                    renderer.post(
-                        CanvasRenderer.EngineEvent.End { committed ->
-                            if (committed) post { onArtworkChanged?.invoke() }
-                        },
-                    )
+                val fill = pendingFill
+                pendingFill = null
+                if (event.flags and MotionEvent.FLAG_CANCELED != 0) {
+                    cancelContact()
+                } else if (mode == Mode.DRAW) {
+                    val cfg = checkNotNull(activeStrokeCfg)
+                    renderer.post(CanvasRenderer.EngineEvent.End { committed ->
+                        if (committed) cfg.onPixelsCommitted()
+                        post { if (cfg.finish(committed)) onArtworkChanged?.invoke() }
+                    })
+                } else if (fill != null) {
+                    val cfg = strokeConfig()
+                    if (cfg.isLayerLocked) onLockedLayerTouch?.invoke()
+                    else floodFillAtView(fill.x, fill.y, cfg)
                 } else {
                     when (multiFingerTap.onAllPointersUp(event.eventTime)) {
                         MultiFingerTapDetector.TapAction.UNDO -> undo()
@@ -733,9 +758,7 @@ class CanvasView(
             MotionEvent.ACTION_CANCEL -> {
                 telemetry.recordTouchCancel()
                 onRequestDisallowIntercept?.invoke(false)
-                if (mode == Mode.DRAW) {
-                    renderer.post(CanvasRenderer.EngineEvent.Run { e -> e.cancelStroke() })
-                }
+                cancelContact()
                 multiFingerTap.reset()
                 physicalEraserStroke = false
                 activeStrokeCfg = null

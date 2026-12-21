@@ -109,11 +109,13 @@ class StudioStatePlaybackTest {
         state.replaceProject(InkFrameDefaults.newProject())
         assertFalse(state.hasCelAtCurrentFrame)
 
-        val prepared = state.prepareActiveCel()
-        assertTrue(prepared.wasCreated)
-        assertTrue(state.hasCelAtCurrentFrame)
+        val prepared = state.prepareStroke()
+        assertEquals(prepared.targetSurfaceId, state.drawSpecsSnapshot.last().surfaceId)
+        assertFalse(state.hasCelAtCurrentFrame)
+        assertTrue(state.buildExportDrawList(0).isEmpty())
 
-        prepared.rollback()
+        prepared.finish(false)
+        assertTrue(state.drawSpecsSnapshot.isEmpty())
         assertFalse(state.hasCelAtCurrentFrame)
     }
 
@@ -121,13 +123,84 @@ class StudioStatePlaybackTest {
     fun cancelledStrokeNeverRemovesAnExistingCel() {
         val state = StudioState()
         state.replaceProject(twoFrameProject())
-        val prepared = state.prepareActiveCel()
-
-        assertFalse(prepared.wasCreated)
-        prepared.rollback()
+        val prepared = state.prepareStroke()
+        assertEquals(10L, prepared.targetSurfaceId)
+        prepared.finish(false)
 
         assertTrue(state.hasCelAtCurrentFrame)
         assertEquals(10L, state.activeLayer.cels[0]?.surfaceId)
+    }
+
+    @Test fun noOpFillAndCancellationRestoreHeldExposureWithoutEditingTheProject() {
+        val state = StudioState()
+        val original = twoFrameProject()
+        state.replaceProject(original)
+        state.setFrame(1)
+        repeat(2) {
+            val attempt = state.prepareStroke()
+            assertNotEquals(10L, attempt.targetSurfaceId)
+            assertEquals(10L, state.buildExportDrawList(1).last().surfaceId)
+            assertFalse(attempt.finish(false))
+            assertFalse(state.hasCelAtCurrentFrame)
+            assertEquals(10L, state.drawSpecsSnapshot.last().surfaceId)
+            assertTrue(state.project === original)
+        }
+    }
+
+    @Test fun overlappingContactsShareOneCelAndFirstCommitSurvivesLaterCancellation() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        state.setFrame(1)
+        val first = state.prepareStroke()
+        val next = state.prepareStroke()
+        assertEquals(first.targetSurfaceId, next.targetSurfaceId)
+        assertTrue(first.finish(true))
+        assertFalse(next.finish(false))
+        assertFalse(first.finish(false))
+        assertEquals(first.targetSurfaceId, state.activeLayer.cels[1]?.surfaceId)
+    }
+
+    @Test fun saveAtLiftSeesOnlyCommittedPixelsBeforeUiAcknowledgement() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        state.setFrame(1)
+        val target = state.prepareStroke()
+        val save = state.prepareSave(state.project)
+        assertFalse(save().activeScene!!.layers.first().cels.containsKey(1))
+        target.onPixelsCommitted()
+        assertEquals(target.targetSurfaceId, save().activeScene!!.layers.first().cels[1]?.surfaceId)
+        assertFalse(state.hasCelAtCurrentFrame)
+        target.finish(true)
+        assertEquals(target.targetSurfaceId, state.activeLayer.cels[1]?.surfaceId)
+    }
+
+    @Test fun delayedResultCannotTouchReplacementEvenIfSurfaceIdsAreReused() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        state.setFrame(1)
+        val obsolete = state.prepareStroke()
+        state.replaceProject(twoFrameProject())
+        state.setFrame(1)
+        val current = state.prepareStroke()
+        assertEquals(obsolete.targetSurfaceId, current.targetSurfaceId)
+        assertFalse(obsolete.finish(true))
+        assertFalse(state.hasCelAtCurrentFrame)
+        assertTrue(current.finish(true))
+    }
+
+    @Test fun hiddenLayerOnlyAutoRevealsForCommittedInkAndLockedLayerStaysUnchanged() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        val id = state.activeLayerId
+        state.updateLayer(id) { it.copy(visible = false) }
+        state.prepareStroke().finish(false)
+        assertFalse(state.activeLayer.visible)
+        state.prepareStroke().finish(true)
+        assertTrue(state.activeLayer.visible)
+        state.updateLayer(id) { it.copy(locked = true) }
+        state.setFrame(1)
+        assertTrue(state.prepareStroke().isLayerLocked)
+        assertFalse(state.hasCelAtCurrentFrame)
     }
 
     @Test

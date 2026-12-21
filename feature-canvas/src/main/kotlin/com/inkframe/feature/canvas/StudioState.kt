@@ -108,6 +108,13 @@ class StudioState : ViewModel() {
 
     // --- Engine wiring & thread-safe render snapshots ------------------------
 
+    private data class Target(val layer: String, val frame: Int)
+    private class Preview(val cel: Cel, var users: Int = 0) {
+        @Volatile var committed = false
+    }
+    private val previews = mutableMapOf<Target, Preview>()
+    private var document = Any()
+
     private val surfaceIds = AtomicLong(1L)
     @Volatile private var engine: PaintEngine? = null
     var onUiInvalidate: (() -> Unit)? = null
@@ -137,6 +144,74 @@ class StudioState : ViewModel() {
         }
     }
 
+    /**
+     * A wet stroke or fill contributes to the live render only. Multiple contacts can queue
+     * before GL replies. Share their target and publish it once, on the first pixel change.
+     */
+    internal fun prepareStroke(): CanvasView.StrokeConfig {
+        val layer = activeLayer
+        if (layer.locked) return CanvasView.StrokeConfig(-1L, brush, color, isLayerLocked = true)
+        val original = layer.cels[currentFrame]
+        val target = Target(layer.id, currentFrame)
+        val session = document
+        val owner = engine
+        val generation = owner?.documentGeneration
+        val preview = if (original == null) previews.getOrPut(target) {
+            Preview(Cel(surfaceId = surfaceIds.getAndIncrement()))
+        } else null
+        if (preview != null) preview.users++
+        val cel = original ?: checkNotNull(preview).cel
+        refreshRenderSnapshot()
+        var resolved = false
+        return CanvasView.StrokeConfig(
+            cel.surfaceId, brush, color, onPixelsCommitted = { preview?.committed = true },
+        ) finish@{ changed ->
+            if (resolved || document !== session) return@finish false
+            resolved = true
+            val current = scene.layerById(target.layer)
+            val installed = current?.cels?.get(target.frame)
+            val accepted = changed && current != null && target.frame in 0 until scene.frameCount &&
+                (installed?.surfaceId == cel.surfaceId || (preview != null && installed == null))
+            if (preview != null && --preview.users == 0) {
+                previews.remove(target)
+                if (!accepted && installed == null) {
+                    postEngineWork?.invoke { gl ->
+                        if (gl === owner && gl.documentGeneration == generation) gl.releaseSurface(cel.surfaceId)
+                    }
+                }
+            }
+            if (accepted && (installed == null || !current.visible)) {
+                // Preserve auto-unhide on real edits, even if another frame is now selected.
+                updateLayer(target.layer) { it.copy(visible = true, cels = it.cels + (target.frame to cel)) }
+            } else {
+                refreshRenderSnapshot()
+            }
+            onUiInvalidate?.invoke()
+            accepted
+        }
+    }
+
+    /**
+     * Snapshot on UI, resolve on GL after earlier End/Fill events. A save immediately
+     * after lift must include the completed stroke even if its UI callback is pending.
+     */
+    internal fun prepareSave(source: Project): () -> Project {
+        if (previews.isEmpty() || source !== project) return { source }
+        val pending = previews.toList()
+        return {
+            val ready = pending.filter { it.second.committed }
+            if (ready.isEmpty()) source else source.copy(scenes = source.scenes.map { scene ->
+                if (scene !== source.activeScene) scene else scene.copy(layers = scene.layers.map { layer ->
+                    val additions = ready.filter { (target, _) ->
+                        target.layer == layer.id && target.frame in 0 until scene.frameCount &&
+                            target.frame !in layer.cels
+                    }.associate { (target, preview) -> target.frame to preview.cel }
+                    if (additions.isEmpty()) layer else layer.copy(visible = true, cels = layer.cels + additions)
+                })
+            })
+        }
+    }
+
     fun ensureActiveCel(): Long {
         var layer = activeLayer
         // Never allow an artist to draw invisible strokes onto an accidentally hidden layer.
@@ -149,7 +224,7 @@ class StudioState : ViewModel() {
             refreshRenderSnapshot()
             return existing.surfaceId
         }
-        val sid = surfaceIds.getAndIncrement()
+        val sid = previews[Target(layer.id, currentFrame)]?.cel?.surfaceId ?: surfaceIds.getAndIncrement()
         updateLayer(layer.id) { it.copy(cels = it.cels + (currentFrame to Cel(surfaceId = sid))) }
         refreshRenderSnapshot()
         return sid
@@ -175,7 +250,7 @@ class StudioState : ViewModel() {
                 }
                 for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
             }
-            val cel = layer.celAt(currentFrame) ?: continue
+            val cel = previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame) ?: continue
             specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
         }
         return specs
@@ -203,6 +278,8 @@ class StudioState : ViewModel() {
     }
 
     fun replaceProject(loaded: Project) {
+        document = Any()
+        previews.clear()
         // Cel clipboard entries are engine surface references. Any project replacement may
         // reset or recreate the engine, so retaining them would produce phantom paste cels.
         clipboardCel = null

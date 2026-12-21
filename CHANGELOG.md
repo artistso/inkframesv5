@@ -6,6 +6,9 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Drawing on held frames
+- Keep held artwork visible after cancelled strokes, unchanged Fill or ColorDrop, and erasing blank paper. Publish a new drawing cel only for changed pixels and preserve Redo for no-ops.
+
 ### Native Android — Glass Horizon studio polish
 - The closed-beta workspace uses measured Tab S12 Ultra landscape geometry: 20sp `INKFRAME` title, 48dp command pills, 58dp primary nodes, and a status HUD for the active tool, layer, opacity, blend mode, hold, and canvas shape.
 - Command nodes follow the closed-beta left/right/bottom layout so they stay off the OpenGL stage. The scrub rail sits below the frame by default.
