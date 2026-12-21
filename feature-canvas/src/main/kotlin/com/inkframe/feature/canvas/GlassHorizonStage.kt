@@ -121,10 +121,15 @@ internal fun ClosedBetaStage(
                     onEngineReady = state::bindEngine,
                 ).also { view ->
                     hostView = view
+                    view.archiveOwner = { state.project }
+                    view.publishArchive = state::publishArchive
                     onCanvasReady(view)
                     view.setShowChecker(state.showChecker)
                     state.onUiInvalidate = { view.post { view.requestRender() } }
-                    state.postEngineWork = { block -> view.runOnEngine(block) }
+                    state.postEngineWork = { block ->
+                        view.cancelOpen()
+                        view.runOnEngine(block)
+                    }
                     var metricsQueued = false
                     view.onViewportChanged = { _, _ ->
                         if (!metricsQueued) {

@@ -1,6 +1,9 @@
 package com.inkframe.engine.gl
 
 import android.content.Context
+import android.opengl.GLES30
+import com.inkframe.core.model.Project
+import java.io.InputStream
 import com.inkframe.core.common.DirtyRegion
 import com.inkframe.core.common.FloodFill
 import com.inkframe.core.common.IntRect
@@ -27,14 +30,20 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class PaintEngine(
     private val context: Context,
-    val canvasWidth: Int,
-    val canvasHeight: Int,
+    canvasWidth: Int,
+    canvasHeight: Int,
     val telemetry: DrawingTelemetry = DrawingTelemetry(),
 ) {
-    private val surfaces = ConcurrentHashMap<Long, GlSurface>()
+    var canvasWidth = canvasWidth
+        private set
+    var canvasHeight = canvasHeight
+        private set
+    private var surfaces = ConcurrentHashMap<Long, GlSurface>()
 
     private val brushRenderer by lazy { BrushRenderer(context) }
-    private val compositor by lazy { Compositor(context, canvasWidth, canvasHeight) }
+    private var preparedCompositor: Compositor? = null
+    private val compositor: Compositor get() = preparedCompositor
+        ?: Compositor(context, canvasWidth, canvasHeight).also { preparedCompositor = it }
 
     // Reusable scratch + preview surfaces, allocated on first stroke.
     private var strokeScratch: GlSurface? = null
@@ -316,22 +325,69 @@ class PaintEngine(
         ensureSurface = { id -> getOrCreateSurface(id) },
     )
 
-    /** Discards all GPU surfaces and clears history — call before loading a project. */
-    fun resetForLoad() {
-        // Cancel any in-progress stroke.
-        activeStroke = null
-        strokeCel = null
-        strokeCelId = -1L
-        strokeBrush = null
-        strokeDabs.clear()
-        surfaces.values.forEach { it.release() }
-        surfaces.clear()
-        undoStack.clear()
-        canUndoRedoChanged()
-    }
+    /**
+     * GL thread. Errors through input close, the final upload or UI acceptance leave every
+     * live handle intact. No allocation or fallible GL work remains in the actual swap.
+     */
+    fun replaceFromArchive(input: InputStream, backup: SurfaceBackupStore, publish: (Project) -> Unit): Project {
+        val images = ConcurrentHashMap<Long, GlSurface>()
+        val snapshots = SurfaceBackupStore()
+        var prepared: Compositor? = null
+        val loaded = try {
+            val document = input.use { source ->
+                check(!isStroking) { "Finish drawing before opening a project" }
+                lateinit var target: GlCelImageIO
+                ProjectPackage.read(object : ProjectPackage.CelImageIO {
+                    override fun encode(surfaceId: Long): ByteArray? = error("Read only")
+                    override fun decode(surfaceId: Long, bytes: ByteArray) = target.decode(surfaceId, bytes)
+                }, source) { project ->
+                    require(!project.activeScene?.layers.isNullOrEmpty()) { "Missing active scene or layers" }
+                    val w = project.canvas.widthPx
+                    val h = project.canvas.heightPx
+                    val ids = ProjectPackage.referencedSurfaceIds(project)
+                    require(ids.none { it == Long.MAX_VALUE }) { "Invalid surface id" }
+                    val limit = IntArray(2)
+                    GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, limit, 0)
+                    val textureLimit = limit[0]
+                    GLES30.glGetIntegerv(GLES30.GL_MAX_VIEWPORT_DIMS, limit, 0)
+                    check(w <= minOf(textureLimit, limit[0]) && h <= minOf(textureLimit, limit[1])) {
+                        "Canvas exceeds device limits"
+                    }
+                    val available = Runtime.getRuntime().run { maxMemory() - totalMemory() + freeMemory() }
+                    check((4L + 2L * ids.size) * w * h * 4 <= available) { "Insufficient memory to open project" }
+                    if (w != canvasWidth || h != canvasHeight || preparedCompositor == null) {
+                        prepared = Compositor(context, w, h)
+                    }
+                    check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "GL preparation failed" }
+                    target = GlCelImageIO(w, h, images::get, snapshots) { id ->
+                        GlSurface(w, h).also { images[id] = it }
+                    }
+                }
+            }
+            publish(document)
+            document
+        } catch (failure: Throwable) {
+            images.values.forEach { runCatching { it.release() } }
+            runCatching { prepared?.release() }
+            throw failure
+        }
 
-    private fun canUndoRedoChanged() {
-        onHistoryChanged?.invoke()
+        val previous = surfaces
+        val oldCompositor = preparedCompositor
+        surfaces = images
+        backup.replaceWith(snapshots)
+        canvasWidth = loaded.canvas.widthPx
+        canvasHeight = loaded.canvas.heightPx
+        preparedCompositor = prepared ?: oldCompositor
+        undoStack.clear()
+        previous.values.forEach { runCatching { it.release() } }
+        if (prepared != null) runCatching { oldCompositor?.release() }
+        runCatching { strokeScratch?.release() }
+        runCatching { strokePreview?.release() }
+        strokeScratch = null
+        strokePreview = null
+        runCatching { onHistoryChanged?.invoke() }
+        return loaded
     }
 
     /** True while a stroke is in progress (used to decide whether to build a preview). */
@@ -520,6 +576,6 @@ class PaintEngine(
         strokeScratch?.release(); strokeScratch = null
         strokePreview?.release(); strokePreview = null
         brushRenderer.release()
-        compositor.release()
+        preparedCompositor?.release()
     }
 }

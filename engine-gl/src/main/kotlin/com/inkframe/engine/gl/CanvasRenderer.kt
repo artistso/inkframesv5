@@ -34,6 +34,8 @@ class CanvasRenderer(
 ) : GLSurfaceView.Renderer {
 
     private var engine: PaintEngine? = null
+    @Volatile var contextEpoch = 0L
+        private set
     private val events = ConcurrentLinkedQueue<EngineEvent>()
     @Volatile private var screenW = 1
     @Volatile private var screenH = 1
@@ -65,8 +67,10 @@ class CanvasRenderer(
         )
         // A new EGL context: every prior GL surface/texture is now invalid, so always
         // build a fresh engine. The old one's GL handles are gone — nothing to release.
-        val e = PaintEngine(context, canvasWidth, canvasHeight, telemetry = telemetry)
+        val e = PaintEngine(context, engine?.canvasWidth ?: canvasWidth,
+            engine?.canvasHeight ?: canvasHeight, telemetry = telemetry)
         engine = e
+        contextEpoch++
 
         val isRecreation = hadContext && backupStore.size > 0
         if (isRecreation) {
@@ -96,8 +100,10 @@ class CanvasRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        val epoch = contextEpoch
         val e = engine ?: return
         drainEvents(e)
+        if (epoch != contextEpoch) return
         val specs = sceneProvider()
         val background = backgroundColorProvider()
         // Always re-bind the default window framebuffer before clearing; drainEvents() binds
@@ -121,7 +127,8 @@ class CanvasRenderer(
     }
 
     private fun drainEvents(e: PaintEngine) {
-        while (true) {
+        val epoch = contextEpoch
+        while (contextEpoch == epoch) {
             val ev = events.poll() ?: break
             when (ev) {
                 is EngineEvent.Begin -> {

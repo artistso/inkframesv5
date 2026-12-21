@@ -24,6 +24,7 @@ class GlCelImageIO(
     private val width: Int,
     private val height: Int,
     private val surfaceFor: (Long) -> GlSurface?,
+    private val snapshots: SurfaceBackupStore? = null,
     private val ensureSurface: (Long) -> GlSurface,
 ) : ProjectPackage.CelImageIO {
 
@@ -37,20 +38,33 @@ class GlCelImageIO(
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
         val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-        bitmap.recycle()
+        try {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "Cel PNG encode failed" }
+        } finally {
+            bitmap.recycle()
+        }
         return out.toByteArray()
     }
 
     override fun decode(surfaceId: Long, bytes: ByteArray) {
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
+        // Reject wrong-sized images before asking the platform to allocate a bitmap.
+        val header = ByteBuffer.wrap(bytes)
+        require(bytes.size >= 45 && header.long == 0x89504e470d0a1a0aUL.toLong() &&
+            header.getInt(12) == 0x49484452 && header.getInt(16) == width && header.getInt(20) == height &&
+            header.getInt(bytes.size - 8) == 0x49454e44 // IEND
+        ) { "Invalid PNG or dimensions for cel $surfaceId" }
+        val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) {
+            "Could not decode cel $surfaceId"
+        }
+        val w = width
+        val h = height
+        val pixels = try {
+            require(bitmap.width == w && bitmap.height == h) { "Wrong cel dimensions" }
+            IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h) }
+        } finally {
+            bitmap.recycle()
+        }
         val surface = ensureSurface(surfaceId)
-
-        val w = bitmap.width.coerceAtMost(width)
-        val h = bitmap.height.coerceAtMost(height)
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h) // ARGB, top-down
-        bitmap.recycle()
 
         // Convert ARGB(top-down) -> RGBA(bottom-up) for glTexSubImage2D.
         val buffer = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
@@ -66,5 +80,9 @@ class GlCelImageIO(
         }
         buffer.position(0)
         surface.writePixels(0, 0, w, h, buffer)
+        check(android.opengl.GLES30.glGetError() == android.opengl.GLES30.GL_NO_ERROR) {
+            "Could not upload cel $surfaceId"
+        }
+        snapshots?.put(surfaceId, w, h, pixels)
     }
 }

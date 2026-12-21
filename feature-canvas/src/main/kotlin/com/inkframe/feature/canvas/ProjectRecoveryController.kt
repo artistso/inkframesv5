@@ -19,7 +19,6 @@ internal class ProjectRecoveryController(
     context: Context,
     private val projectProvider: () -> Project,
     private val shouldRestore: () -> Boolean,
-    private val onRestored: (Project) -> Unit,
     private val onStatus: (String) -> Unit,
 ) {
     private val recoveryDirectory = File(context.applicationContext.filesDir, "recovery")
@@ -30,6 +29,7 @@ internal class ProjectRecoveryController(
 
     private var canvas: CanvasView? = null
     private var restoreInFlight = false
+    private var protectedProject: Project? = null
     private var saveInFlight = false
     private var saveAgain = false
 
@@ -56,8 +56,9 @@ internal class ProjectRecoveryController(
             return
         }
 
-        saveInFlight = true
         val snapshot = projectProvider()
+        if (snapshot === protectedProject) return
+        saveInFlight = true
         view.saveProjectAtomically(snapshot, recoveryFile) { result ->
             view.post {
                 saveInFlight = false
@@ -74,6 +75,7 @@ internal class ProjectRecoveryController(
 
     fun close() {
         handler.removeCallbacks(saveRunnable)
+        canvas?.cancelOpen()
         canvas = null
     }
 
@@ -85,39 +87,40 @@ internal class ProjectRecoveryController(
                 ProjectPackage.readDocumentOnly(input)
             }
         }.getOrElse { error ->
-            quarantineInvalidRecovery()
+            if (!quarantineInvalidRecovery()) protectedProject = projectProvider()
             onStatus("IGNORED INVALID RECOVERY · ${error.message ?: "CORRUPT ARCHIVE"}")
             return
         }
 
         restoreInFlight = true
         onStatus("RESTORING ${document.name.uppercase()}…")
+        val startup = projectProvider()
         view.loadProject(recoveryFile) { result ->
-            view.post {
-                restoreInFlight = false
-                result.fold(
-                    onSuccess = { project ->
-                        onRestored(project)
-                        view.requestRender()
-                        onStatus("RECOVERED ${project.name.uppercase()}")
-                    },
-                    onFailure = { error ->
-                        quarantineInvalidRecovery()
-                        onStatus("RECOVERY FAILED · ${error.message ?: "UNKNOWN ERROR"}")
-                    },
-                )
-                if (saveAgain) {
-                    saveAgain = false
-                    schedule(0L)
-                }
+            if (canvas !== view) return@loadProject
+            restoreInFlight = false
+            result.fold(
+                onSuccess = { project ->
+                    onStatus("RECOVERED ${project.name.uppercase()}")
+                },
+                onFailure = { error ->
+                    // A transient upload failure or cancellation must not quarantine a
+                    // valid archive, nor let startup autosave replace it with a blank doc.
+                    protectedProject = startup
+                    onStatus("RECOVERY FAILED · ${error.message ?: "UNKNOWN ERROR"}")
+                },
+            )
+            if (saveAgain) {
+                saveAgain = false
+                schedule(0L)
             }
         }
     }
 
-    private fun quarantineInvalidRecovery() {
-        recoveryDirectory.mkdirs()
-        invalidFile.delete()
-        if (recoveryFile.exists()) recoveryFile.renameTo(invalidFile)
+    private fun quarantineInvalidRecovery(): Boolean {
+        val destination = if (invalidFile.exists()) {
+            File(recoveryDirectory, "invalid-${java.util.UUID.randomUUID()}.inkframe")
+        } else invalidFile
+        return recoveryFile.renameTo(destination)
     }
 
     private companion object {

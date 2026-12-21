@@ -92,6 +92,24 @@ class CanvasView(
         surfaceTextureListener = this
     }
 
+    internal var archiveOwner: () -> Any? = { null }
+    internal var publishArchive: (Project, List<String>?) -> Unit = { _, _ -> error("Missing project owner") }
+    @Volatile private var opening: ArchiveHandoff? = null
+    @Volatile private var documentVersion = 0L
+
+    internal fun beginOpen(): ArchiveHandoff {
+        cancelOpen()
+        return ArchiveHandoff(archiveOwner()).also { opening = it }
+    }
+
+    internal fun ownsOpen(ticket: ArchiveHandoff): Boolean =
+        opening === ticket && archiveOwner() === ticket.owner
+
+    internal fun cancelOpen() {
+        opening?.cancel()
+        opening = null
+    }
+
     var onContextRestored: (() -> Unit)? = null
     @Volatile var eyedropperActive: Boolean = false
     @Volatile var fillActive: Boolean = false
@@ -107,6 +125,7 @@ class CanvasView(
     }
 
     fun onPause() {
+        cancelOpen()
         renderer.backupSurfaces()
         glThread?.flushAndPause()
     }
@@ -120,6 +139,7 @@ class CanvasView(
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
         updateViewSize(w, h)
+        if (glThread != null) cancelOpen()
         glThread?.shutdown()
         glThread = GlRenderThread(surface, w, h).also {
             it.start()
@@ -134,6 +154,7 @@ class CanvasView(
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        cancelOpen()
         renderer.backupSurfaces()
         glThread?.shutdown(flushBackup = true)
         glThread = null
@@ -183,6 +204,7 @@ class CanvasView(
     }
 
     fun undo() {
+        cancelOpen()
         // Only report a change after a real pixel undo, not a disabled/empty action.
         renderer.post(CanvasRenderer.EngineEvent.Run { engine ->
             if (engine.undo()) post { onArtworkChanged?.invoke() }
@@ -191,6 +213,7 @@ class CanvasView(
     }
 
     fun redo() {
+        cancelOpen()
         renderer.post(CanvasRenderer.EngineEvent.Run { engine ->
             if (engine.redo()) post { onArtworkChanged?.invoke() }
         })
@@ -228,8 +251,10 @@ class CanvasView(
     }
 
     fun saveProject(project: Project, file: File, onResult: (Result<Unit>) -> Unit) {
+        val version = documentVersion
         runOnEngine { engine ->
             val result = runCatching {
+                check(version == documentVersion) { "Project changed before output" }
                 file.parentFile?.mkdirs()
                 BufferedOutputStream(FileOutputStream(file)).use { out ->
                     ProjectPackage.write(project, engine.celImageIO(), out)
@@ -240,8 +265,10 @@ class CanvasView(
     }
 
     fun saveProjectAtomically(project: Project, file: File, onResult: (Result<Unit>) -> Unit) {
+        val version = documentVersion
         runOnEngine { engine ->
             val result = runCatching {
+                check(version == documentVersion) { "Project changed before output" }
                 file.parentFile?.mkdirs()
                 val atomicFile = AtomicFile(file)
                 var stream: FileOutputStream? = null
@@ -261,16 +288,7 @@ class CanvasView(
     }
 
     fun loadProject(file: File, onResult: (Result<Project>) -> Unit) {
-        runOnEngine { engine ->
-            val result = runCatching {
-                engine.resetForLoad()
-                BufferedInputStream(FileInputStream(file)).use { input ->
-                    ProjectPackage.read(engine.celImageIO(), input)
-                }
-            }
-            onResult(result)
-            requestRender()
-        }
+        openArchive(beginOpen(), { FileInputStream(file) }, null, onResult)
     }
 
     fun exportAnimation(
@@ -281,8 +299,10 @@ class CanvasView(
         onProgress: ((Int, Int) -> Unit)? = null,
         onResult: (Result<File>) -> Unit,
     ) {
+        val version = documentVersion
         runOnEngine { engine ->
             val result = runCatching {
+                check(version == documentVersion) { "Project changed before output" }
                 file.parentFile?.mkdirs()
                 val frameFn: (Int) -> IntArray = { frameIndex ->
                     engine.renderFrameToArgb(drawListFor(frameIndex))
@@ -305,22 +325,58 @@ class CanvasView(
     }
 
     fun saveProjectTo(project: Project, out: OutputStream, onResult: (Result<Unit>) -> Unit) {
+        val version = documentVersion
         runOnEngine { engine ->
             val result = runCatching {
-                BufferedOutputStream(out).use { ProjectPackage.write(project, engine.celImageIO(), it) }
+                BufferedOutputStream(out).use {
+                    check(version == documentVersion) { "Project changed before output" }
+                    ProjectPackage.write(project, engine.celImageIO(), it)
+                }
             }
             onResult(result)
         }
     }
 
     fun loadProjectFrom(input: InputStream, onResult: (Result<Project>) -> Unit) {
+        openArchive(beginOpen(), { input }, null, onResult)
+    }
+
+    internal fun openArchive(
+        ticket: ArchiveHandoff,
+        input: () -> InputStream,
+        layers: List<String>?,
+        onResult: (Result<Project>) -> Unit,
+    ) {
         runOnEngine { engine ->
             val result = runCatching {
-                engine.resetForLoad()
-                BufferedInputStream(input).use { ProjectPackage.read(engine.celImageIO(), it) }
+                val epoch = renderer.contextEpoch
+                val stream = input()
+                if (opening !== ticket) stream.use { error("Open superseded") }
+                engine.replaceFromArchive(BufferedInputStream(stream), backupStore) { project ->
+                    ticket.publish({ task -> post { task() } }) {
+                        check(epoch == renderer.contextEpoch && ownsOpen(ticket) &&
+                            mode == Mode.IDLE && pendingFinger == null) {
+                            "Project or canvas changed while opening"
+                        }
+                        val w = project.canvas.widthPx.toFloat()
+                        val h = project.canvas.heightPx.toFloat()
+                        val mask = if (project.canvas.isCircular) CirclePaper(w, h) else null
+                        publishArchive(project, layers)
+                        documentVersion++
+                        canvasW = w
+                        canvasH = h
+                        circle = mask
+                        renderer.isCircular = mask != null
+                        // Projection notifications are presentation work, outside document commit.
+                        runCatching { fitToScreen() }
+                    }
+                }
             }
-            onResult(result)
-            requestRender()
+            post {
+                if (opening === ticket) opening = null
+                onResult(result)
+                requestRender()
+            }
         }
     }
 
@@ -333,8 +389,10 @@ class CanvasView(
         onProgress: ((Int, Int) -> Unit)? = null,
         onResult: (Result<Unit>) -> Unit,
     ) {
+        val version = documentVersion
         runOnEngine { engine ->
             val result = runCatching {
+                check(version == documentVersion) { "Project changed before output" }
                 val frameFn: (Int) -> IntArray = { frameIndex ->
                     engine.renderFrameToArgb(drawListFor(frameIndex))
                 }
@@ -362,8 +420,8 @@ class CanvasView(
 
     private var viewW = 1f
     private var viewH = 1f
-    private val canvasW = canvasWidth.toFloat()
-    private val canvasH = canvasHeight.toFloat()
+    private var canvasW = canvasWidth.toFloat()
+    private var canvasH = canvasHeight.toFloat()
     private var viewportInitialized = false
     private var userModifiedViewport = false
 
@@ -483,6 +541,7 @@ class CanvasView(
      * S Pen pressure, tilt, orientation, hardware eraser, and historical samples).
      */
     fun handleCanvasMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelOpen()
         fun sample(idx: Int, hist: Int = -1): InputSample {
             val x: Float; val y: Float; val p: Float; val tilt: Float; val orient: Float
             if (hist >= 0) {

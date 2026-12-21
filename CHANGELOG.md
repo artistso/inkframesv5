@@ -6,6 +6,10 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Workspace archive opening
+- Validate the incoming project and all declared cel images before replacing live artwork. Failed, interrupted or superseded opens retain the current pixels and history.
+- Load the document at its saved dimensions and refit the whole sheet. New saves list the images actually stored, so missing images are distinguishable from intentionally empty cels.
+
 ### Workspace canvas navigation
 - Pinch, pan and rotate the entire sheet with two fingers. The frame markers stop at each screen edge while the artwork continues to move. Smaller boards page the markers to keep them usable.
 - Keep circular paper round on rectangular documents. Start ink only on visible paper and finish a stroke at the circle boundary.

@@ -4,6 +4,8 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
@@ -94,6 +96,49 @@ class ProjectPackageTest {
         val readIO = FakeIO()
         ProjectPackage.read(readIO, ByteArrayInputStream(baos.toByteArray()))
         assertTrue(99L !in readIO.decoded.keys)
+    }
+
+    private fun packageWith(vararg entries: Pair<String, String>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            for ((name, data) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(data.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    @Test fun missingImageOrManifestFailsBeforeFirstUpload() {
+        for (manifest in listOf(null, "10\n11")) {
+            val files = mutableListOf("inkframe-format-2" to "",
+                "document.json" to ProjectCodec.toJsonString(project()), "cels/10.png" to "ok")
+            if (manifest != null) files += "cel-images.txt" to manifest
+            val io = FakeIO()
+            val bytes = packageWith(*files.toTypedArray())
+            assertTrue(runCatching { ProjectPackage.read(io, bytes.inputStream()) }.isFailure)
+            assertTrue(io.decoded.isEmpty())
+        }
+    }
+
+    @Test fun readLegacySparsePackageAndIgnoreOrphans() {
+        val bytes = packageWith("cels/10.png" to "ok", "cels/99.png" to "unused",
+            "document.json" to ProjectCodec.toJsonString(project()))
+        val io = FakeIO()
+        ProjectPackage.read(io, bytes.inputStream()) { parsed ->
+            assertEquals(128, parsed.canvas.widthPx)
+            assertTrue(io.decoded.isEmpty())
+        }
+        assertEquals(setOf(10L), io.decoded.keys)
+    }
+
+    @Test fun ambiguousImageIdsCannotOverwriteEachOther() {
+        val bytes = packageWith("document.json" to ProjectCodec.toJsonString(project()),
+            "cels/10.png" to "first", "cels/010.png" to "second")
+        val io = FakeIO()
+        assertTrue(runCatching { ProjectPackage.read(io, bytes.inputStream()) }.isFailure)
+        assertTrue(io.decoded.isEmpty())
     }
 
     @Test

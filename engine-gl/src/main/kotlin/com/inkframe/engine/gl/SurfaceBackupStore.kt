@@ -19,7 +19,11 @@ class SurfaceBackupStore {
     /** One backed-up surface: dimensions plus its top-down ARGB pixels. */
     class Snapshot(val width: Int, val height: Int, val argb: IntArray)
 
-    private val snapshots = ConcurrentHashMap<Long, Snapshot>()
+    @Volatile private var snapshots = ConcurrentHashMap<Long, Snapshot>()
+
+    internal fun replaceWith(staged: SurfaceBackupStore) {
+        snapshots = staged.snapshots
+    }
 
     val size: Int get() = snapshots.size
     val surfaceIds: Set<Long> get() = snapshots.keys.toSet()

@@ -124,10 +124,6 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             context = context,
             projectProvider = { state.project },
             shouldRestore = state::claimRecoveryRestore,
-            onRestored = { loaded ->
-                state.replaceProject(loaded)
-                canvasView?.requestRender()
-            },
             onStatus = { message -> state.statusMessage = message },
         )
     }
@@ -165,28 +161,22 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 
-    fun openNativeArchive(view: CanvasView, bytes: ByteArray, frameActiveLayers: List<String>?) {
+    fun openNativeArchive(view: CanvasView, bytes: ByteArray) {
         state.setBusy(true)
         state.statusMessage = "OPENING ARCHIVE…"
         view.loadProjectFrom(ByteArrayInputStream(bytes)) { result ->
-            view.post {
-                state.setBusy(false)
-                result.fold(
-                    onSuccess = { loaded ->
-                        state.replaceProject(loaded)
-                        if (frameActiveLayers != null) state.bindFrameActiveLayers(frameActiveLayers)
-                        view.requestRender()
-                        state.statusMessage = "OPENED ${loaded.name.uppercase()}"
-                    },
-                    onFailure = { state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
-                )
-            }
+            state.setBusy(false)
+            state.statusMessage = result.fold(
+                onSuccess = { "OPENED ${it.name.uppercase()}" },
+                onFailure = { "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
+            )
         }
     }
 
     fun openWebArchive(view: CanvasView, bytes: ByteArray) {
         state.setBusy(true)
         state.statusMessage = "OPENING ARCHIVE…"
+        val ticket = view.beginOpen()
         importScope.launch {
             val prepared = withContext(Dispatchers.Default) {
                 runCatching {
@@ -208,24 +198,22 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     imported to packageImportedArchive(imported)
                 }
             }
+            if (!view.ownsOpen(ticket)) {
+                state.setBusy(false)
+                return@launch
+            }
             prepared.fold(
                 onSuccess = { (imported, packaged) ->
-                    view.loadProjectFrom(ByteArrayInputStream(packaged)) { result ->
-                        view.post {
-                            state.setBusy(false)
-                            result.fold(
-                                onSuccess = { loaded ->
-                                    state.replaceProject(loaded)
-                                    state.bindFrameActiveLayers(imported.activeLayerIds)
-                                    view.requestRender()
-                                    state.statusMessage = imported.statusLine()
-                                },
-                                onFailure = { state.statusMessage = "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
-                            )
-                        }
+                    view.openArchive(ticket, { ByteArrayInputStream(packaged) }, imported.activeLayerIds) { result ->
+                        state.setBusy(false)
+                        state.statusMessage = result.fold(
+                            onSuccess = { imported.statusLine() },
+                            onFailure = { "OPEN FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
+                        )
                     }
                 },
                 onFailure = { error ->
+                    view.cancelOpen()
                     state.setBusy(false)
                     state.statusMessage = "OPEN FAILED · ${error.message ?: "UNKNOWN ERROR"}"
                 },
@@ -249,7 +237,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     }
                     when (ArchiveSniffer.sniff(bytes)) {
                         ArchiveSniffer.Kind.WEB_JSON -> openWebArchive(view, bytes)
-                        ArchiveSniffer.Kind.NATIVE_ZIP -> openNativeArchive(view, bytes, frameActiveLayers = null)
+                        ArchiveSniffer.Kind.NATIVE_ZIP -> openNativeArchive(view, bytes)
                         ArchiveSniffer.Kind.UNKNOWN -> state.statusMessage = "UNRECOGNIZED ARCHIVE"
                     }
                 }
@@ -1176,19 +1164,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     showGallery = false
                     state.setBusy(true)
                     gallery.loadEntry(entry, view) { result ->
-                        view.post {
-                            state.setBusy(false)
-                            result.fold(
-                                onSuccess = { loaded ->
-                                    state.replaceProject(loaded)
-                                    view.requestRender()
-                                    state.statusMessage = "OPENED ${loaded.name.uppercase()}"
-                                },
-                                onFailure = { err ->
-                                    state.statusMessage = "OPEN FAILED · ${err.message ?: "ERROR"}"
-                                },
-                            )
-                        }
+                        state.setBusy(false)
+                        state.statusMessage = result.fold(
+                            onSuccess = { "OPENED ${it.name.uppercase()}" },
+                            onFailure = { "OPEN FAILED · ${it.message ?: "ERROR"}" },
+                        )
                     }
                 }
             },

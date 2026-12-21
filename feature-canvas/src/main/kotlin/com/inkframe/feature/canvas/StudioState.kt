@@ -77,7 +77,7 @@ class StudioState : ViewModel() {
         val frameLayerIds: List<String>,
     )
 
-    private val documentHistory = DocumentEditHistory<EditSnapshot>(capacity = 48)
+    private var documentHistory = DocumentEditHistory<EditSnapshot>(capacity = 48)
     var editHistory by mutableStateOf(DocumentEditHistory.Summary())
         private set
     private var editDepth = 0
@@ -264,6 +264,37 @@ class StudioState : ViewModel() {
     fun bindFrameActiveLayers(ids: List<String>) {
         frameActiveLayerIds = if (ids.isEmpty()) emptyList() else List(scene.frameCount) { ids.getOrNull(it).orEmpty() }
         revealFrameLayer()
+    }
+
+    /** Publish the editor side only after GL has validated every image and closed the input. */
+    internal fun publishArchive(loaded: Project, layers: List<String>?) {
+        val history = documentHistory
+        val nextId = surfaceIds.get()
+        val held = clipboardHold
+        val ticks = playbackTicksRemaining
+        val frameLayers = frameActiveLayerIds
+        val specs = drawSpecsSnapshot
+        val background = backgroundColorSnapshot
+        try {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                documentHistory = DocumentEditHistory(capacity = 48)
+                replaceProject(loaded)
+                if (layers != null) bindFrameActiveLayers(layers)
+                refreshRenderSnapshot()
+                canUndo = false
+                canRedo = false
+            }
+        } catch (failure: Throwable) {
+            // Non-Compose fields need explicit rollback alongside the discarded snapshot.
+            documentHistory = history
+            surfaceIds.set(nextId)
+            clipboardHold = held
+            playbackTicksRemaining = ticks
+            frameActiveLayerIds = frameLayers
+            drawSpecsSnapshot = specs
+            backgroundColorSnapshot = background
+            throw failure
+        }
     }
 
     fun replaceProject(loaded: Project) {

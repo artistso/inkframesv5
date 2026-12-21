@@ -37,8 +37,11 @@ class GlSurface(val width: Int, val height: Int) {
             GLES30.GL_TEXTURE_2D, textureId, 0,
         )
         val st = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
-        check(st == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Incomplete FBO: 0x${Integer.toHexString(st)}" }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        if (st != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            release()
+            error("Incomplete FBO: 0x${Integer.toHexString(st)}")
+        }
     }
 
     /** Binds this surface's FBO and sets the viewport to its full extent. */
