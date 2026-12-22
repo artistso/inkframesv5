@@ -299,23 +299,31 @@ class CanvasView(
         onProgress: ((Int, Int) -> Unit)? = null,
         onResult: (Result<File>) -> Unit,
     ) {
+        // Snapshot Compose-owned layer choices now. The serialized GL task reads pixels
+        // before later drawing events and rejects a replacement document by version.
         val version = documentVersion
+        val epoch = renderer.contextEpoch
+        val frozen = plan.copy(frames = plan.frames.toList())
+        val draws = frozen.frames.associate { it.frameIndex to drawListFor(it.frameIndex).toList() }
         runOnEngine { engine ->
             val result = runCatching {
                 check(version == documentVersion) { "Project changed before output" }
+                check(epoch == renderer.contextEpoch &&
+                    engine.canvasWidth == frozen.widthPx && engine.canvasHeight == frozen.heightPx
+                ) { "Canvas changed before export. Please try again." }
                 file.parentFile?.mkdirs()
                 val frameFn: (Int) -> IntArray = { frameIndex ->
-                    engine.renderFrameToArgb(drawListFor(frameIndex))
+                    engine.renderFrameToArgb(draws.getValue(frameIndex))
                 }
                 val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
                 when (format) {
                     ExportManager.ExportFormat.MP4 ->
-                        ExportManager.exportMp4(plan, file, frameFn, progress)
+                        ExportManager.exportMp4(frozen, file, frameFn, progress)
                     ExportManager.ExportFormat.GIF ->
-                        FileOutputStream(file).use { out -> ExportManager.exportGif(plan, out, frameFn, progress) }
+                        FileOutputStream(file).use { out -> ExportManager.exportGif(frozen, out, frameFn, progress) }
                     ExportManager.ExportFormat.PNG_SEQUENCE ->
                         FileOutputStream(file).use { out ->
-                            ExportManager.exportPngSequence(plan, out, frameRenderer = frameFn, progress = progress)
+                            ExportManager.exportPngSequence(frozen, out, frameRenderer = frameFn, progress = progress)
                         }
                 }
                 file
@@ -380,39 +388,17 @@ class CanvasView(
         }
     }
 
-    fun exportAnimationTo(
+    internal fun exportAnimationTo(
         plan: ExportPlanner.ExportPlan,
         format: ExportManager.ExportFormat,
-        out: OutputStream?,
-        fd: java.io.FileDescriptor?,
+        cacheDir: File,
+        openDestination: () -> OutputStream,
         drawListFor: (Int) -> List<PaintEngine.LayerDrawSpec>,
         onProgress: ((Int, Int) -> Unit)? = null,
         onResult: (Result<Unit>) -> Unit,
     ) {
-        val version = documentVersion
-        runOnEngine { engine ->
-            val result = runCatching {
-                check(version == documentVersion) { "Project changed before output" }
-                val frameFn: (Int) -> IntArray = { frameIndex ->
-                    engine.renderFrameToArgb(drawListFor(frameIndex))
-                }
-                val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
-                when (format) {
-                    ExportManager.ExportFormat.MP4 -> {
-                        val descriptor = requireNotNull(fd) { "MP4 export needs a FileDescriptor" }
-                        ExportManager.exportMp4(plan, descriptor, frameFn, progress)
-                    }
-                    ExportManager.ExportFormat.GIF -> {
-                        val stream = requireNotNull(out) { "GIF export needs an OutputStream" }
-                        ExportManager.exportGif(plan, stream, frameFn, progress)
-                    }
-                    ExportManager.ExportFormat.PNG_SEQUENCE -> {
-                        val stream = requireNotNull(out) { "PNG export needs an OutputStream" }
-                        ExportManager.exportPngSequence(plan, stream, frameRenderer = frameFn, progress = progress)
-                    }
-                }
-            }
-            onResult(result)
+        stageExport(cacheDir, openDestination, onResult) { file, encoded ->
+            exportAnimation(plan, format, file, drawListFor, onProgress, encoded)
         }
     }
 

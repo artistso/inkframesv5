@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Workspace export
+- Keep the full sheet in MP4, including odd-sized edges. Add only the right and bottom padding required by the encoder, using the same white matte as transparent pixels.
+- Keep GIF timing aligned with the animation by rounding cumulative exposure times. Preserve each held tick in PNG sequences.
+- Capture layer choices when export begins. Finish encoding privately before opening the chosen destination, request the correct file type and display export errors in the editor.
+
 ### Workspace archive opening
 - Validate the incoming project and all declared cel images before replacing live artwork. Failed, interrupted or superseded opens retain the current pixels and history.
 - Load the document at its saved dimensions and refit the whole sheet. New saves list the images actually stored, so missing images are distinguishable from intentionally empty cels.

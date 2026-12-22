@@ -46,6 +46,14 @@ private val InfoPanelShape = RoundedCornerShape(28.dp)
 private val InfoCardShape = RoundedCornerShape(16.dp)
 
 @Composable
+internal fun GlassExportFailure(reason: String, palette: BetaPalette, onDismiss: () -> Unit) {
+    GlassModalShell("EXPORT FAILED", "YOUR PROJECT IS UNCHANGED", palette, onDismiss) {
+        Text(reason, color = Color.White, fontSize = 14.sp, lineHeight = 21.sp)
+        ModalPill("CLOSE", palette, selected = true, onClick = onDismiss)
+    }
+}
+
+@Composable
 internal fun GlassAboutDialog(
     palette: BetaPalette,
     projectSummary: String,

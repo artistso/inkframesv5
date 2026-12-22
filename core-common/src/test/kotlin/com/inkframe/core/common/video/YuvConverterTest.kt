@@ -125,4 +125,52 @@ class YuvConverterTest {
     fun rejectsTooSmallOutput() {
         YuvConverter.convert(solid(2, 2, 0), 2, 2, YuvConverter.Layout.I420, ByteArray(2))
     }
+
+    @Test fun alignsUpToEvenCodecSizeAndRespectsMinimum() {
+        assertEquals(514, YuvConverter.paddedDimension(513, 2, 1, 4096))
+        assertEquals(528, YuvConverter.paddedDimension(513, 16, 16, 4096))
+        assertEquals(512, YuvConverter.paddedDimension(511, 16, 16, 4096))
+        assertEquals(18, YuvConverter.paddedDimension(13, 3, 1, 64))
+        assertEquals(32, YuvConverter.paddedDimension(1, 16, 24, 64))
+        assertEquals(512, YuvConverter.paddedDimension(512, 8, 1, 512))
+    }
+
+    @Test fun rejectsImpossibleSizesWithoutWraparoundOrAllocation() {
+        for (bad in listOf(
+            { YuvConverter.paddedDimension(513, 16, 1, 520) },
+            { YuvConverter.paddedDimension(Int.MAX_VALUE, 2, 1, Int.MAX_VALUE) },
+            { YuvConverter.paddedDimension(4, 0, 1, 32) },
+            { YuvConverter.bufferSize(65536, 65536) },
+            { YuvConverter.bufferSize(2, 1) },
+        )) assertTrue(runCatching(bad).isFailure)
+    }
+
+    @Test fun keepsEveryBorderPixelAndPadsRightAndBottomWithMatte() {
+        val source = IntArray(513 * 511) { i ->
+            if (i % 513 == 512 || i / 513 == 510) 0xff000000.toInt() else -1
+        }
+        val before = source.copyOf()
+        for (layout in YuvConverter.Layout.values()) {
+            val bytes = ByteArray(YuvConverter.bufferSize(528, 512))
+            YuvConverter.convert(source, 528, 512, layout, bytes, -1, 513, 511)
+            for (y in 0 until 512) for (x in 0 until 528) {
+                val stripe = (x == 512 && y <= 510) || (x <= 512 && y == 510)
+                assertEquals(if (stripe) 16 else 235, u(bytes[y * 528 + x]))
+            }
+            assertTrue(source.contentEquals(before))
+        }
+    }
+
+    @Test fun matteCoversPaddingAndCompositesAlphaBeforeChromaSubsampling() {
+        val source = intArrayOf(0x80ffffff.toInt())
+        for (layout in YuvConverter.Layout.values()) {
+            val expected = ByteArray(6)
+            val actual = ByteArray(6)
+            val black = 0xff000000.toInt()
+            YuvConverter.convert(intArrayOf(source[0],black,black,black),2,2,layout,expected,black)
+            YuvConverter.convert(source,2,2,layout,actual,black,1,1)
+            assertTrue(expected.contentEquals(actual))
+            assertEquals(16, u(actual[3]))
+        }
+    }
 }

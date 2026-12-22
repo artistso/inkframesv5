@@ -70,6 +70,8 @@ object ExportPlanner {
         var idx = first
         var accumulatedMs = 0.0
         var emittedMs = 0
+        var emittedGifCs = 0L
+        var ticks = 0L
 
         while (idx <= last) {
             val windowEnd = minOf(last + 1, idx + frameStep)
@@ -78,11 +80,17 @@ object ExportPlanner {
             val targetTotal = accumulatedMs.toInt()
             val durationMs = (targetTotal - emittedMs).coerceAtLeast(1)
             emittedMs += durationMs
+            // Round the timeline, not each frame independently. At 8 fps, alternate
+            // 13 and 12 centiseconds so GIF stays in step with video and PNG output.
+            ticks += holdTicks
+            val targetCs = (ticks * 100L + fps / 2) / fps
+            val delayCs = (targetCs - emittedGifCs).coerceAtLeast(2L)
+            emittedGifCs += delayCs
             frames += PlannedFrame(
                 frameIndex = idx,
                 durationMs = durationMs,
                 exposureTicks = holdTicks,
-                gifDelayCs = msToCentisecondsRounded(durationMs),
+                gifDelayCs = delayCs.toInt(),
             )
             idx += frameStep
         }

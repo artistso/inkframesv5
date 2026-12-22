@@ -81,13 +81,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var timingOpen by rememberSaveable { mutableStateOf(false) }
     var showAnimation by rememberSaveable { mutableStateOf(false) }
     var showLayers by rememberSaveable { mutableStateOf(false) }
+    var exportFailure by rememberSaveable { mutableStateOf<String?>(null) }
     var showHistory by rememberSaveable { mutableStateOf(false) }
     var pendingArtworkEdit by remember { mutableStateOf<PendingArtworkEdit?>(null) }
     var theme by rememberSaveable {
         mutableStateOf(BetaTheme.entries.firstOrNull { it.name == storedTheme } ?: BetaTheme.PLUM)
     }
     var glintPulse by remember { mutableStateOf(false) }
-    var pendingExportFormat by remember { mutableStateOf<ExportManager.ExportFormat?>(null) }
     val gallery = remember(context) { LocalProjectGallery(context) }
     var galleryEntries by remember { mutableStateOf<List<GalleryProjectEntry>>(emptyList()) }
     var showGallery by rememberSaveable { mutableStateOf(false) }
@@ -245,86 +245,66 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 
-    fun runExport(format: ExportManager.ExportFormat, uri: android.net.Uri) {
+    fun runExport(format: ExportManager.ExportFormat, uri: android.net.Uri?) {
+        if (uri == null) {
+            state.statusMessage = "EXPORT CANCELLED"
+            return
+        }
         val view = canvasView ?: run {
             state.statusMessage = "CANVAS NOT READY"
             return
         }
         val plan = ExportPlanner.plan(state.scene, state.project.canvas, ExportPlanner.Range.PLAYBACK)
         state.setBusy(true)
-        state.statusMessage = "EXPORTING 0 / ${plan.frameCount}"
+        val initialTotal = if (format == ExportManager.ExportFormat.PNG_SEQUENCE) {
+            plan.pngSequenceFrameCount
+        } else plan.frameCount
+        state.statusMessage = "EXPORTING 0 / $initialTotal"
         val completed: (Result<Unit>) -> Unit = { result ->
             view.post {
                 state.setBusy(false)
                 state.statusMessage = result.fold(
                     onSuccess = { "EXPORTED ${format.name.replace('_', ' ')}" },
-                    onFailure = { "EXPORT FAILED · ${it.message ?: "UNKNOWN ERROR"}" },
+                    onFailure = { error ->
+                        val reason = error.message?.takeIf { it.isNotBlank() }
+                            ?: "Could not export. Check available space and try again."
+                        exportFailure = reason
+                        "EXPORT FAILED · $reason"
+                    },
                 )
             }
         }
         val progress: (Int, Int) -> Unit = { done, total ->
             view.post { state.statusMessage = "EXPORTING $done / $total" }
         }
-        when (format) {
-            ExportManager.ExportFormat.MP4 -> {
-                val pfd = runCatching { resolver.openFileDescriptor(uri, "rw") }.getOrNull()
-                if (pfd == null) {
-                    state.setBusy(false)
-                    state.statusMessage = "COULD NOT OPEN VIDEO DESTINATION"
-                    return
-                }
-                view.exportAnimationTo(
-                    plan = plan,
-                    format = format,
-                    out = null,
-                    fd = pfd.fileDescriptor,
-                    drawListFor = state::buildExportDrawList,
-                    onProgress = progress,
-                ) { result ->
-                    runCatching { pfd.close() }
-                    completed(result)
-                }
-            }
-            ExportManager.ExportFormat.GIF, ExportManager.ExportFormat.PNG_SEQUENCE -> {
-                val out = runCatching { resolver.openOutputStream(uri) }.getOrNull()
-                if (out == null) {
-                    state.setBusy(false)
-                    state.statusMessage = "COULD NOT OPEN EXPORT DESTINATION"
-                    return
-                }
-                view.exportAnimationTo(
-                    plan = plan,
-                    format = format,
-                    out = out,
-                    fd = null,
-                    drawListFor = state::buildExportDrawList,
-                    onProgress = progress,
-                    onResult = completed,
-                )
-            }
-        }
+        view.exportAnimationTo(
+            plan, format, context.cacheDir,
+            openDestination = {
+                checkNotNull(resolver.openOutputStream(uri, "wt")) { "Cannot open export destination" }
+            },
+            drawListFor = state::buildExportDrawList,
+            onProgress = progress,
+            onResult = completed,
+        )
     }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream"),
-    ) { uri ->
-        val format = pendingExportFormat
-        pendingExportFormat = null
-        if (uri == null || format == null) {
-            state.statusMessage = "EXPORT CANCELLED"
-        } else {
-            runExport(format, uri)
-        }
-    }
+    val saveGif = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(MediaTypes.DocumentKind.GIF.mimeType),
+    ) { runExport(ExportManager.ExportFormat.GIF, it) }
+    val savePngs = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(MediaTypes.DocumentKind.PNG_SEQUENCE.mimeType),
+    ) { runExport(ExportManager.ExportFormat.PNG_SEQUENCE, it) }
+    val saveVideo = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(MediaTypes.DocumentKind.MP4.mimeType),
+    ) { runExport(ExportManager.ExportFormat.MP4, it) }
 
     fun launchExport(format: ExportManager.ExportFormat) {
-        pendingExportFormat = format
-        val kind = when (format) {
-            ExportManager.ExportFormat.MP4 -> MediaTypes.DocumentKind.MP4
-            ExportManager.ExportFormat.GIF -> MediaTypes.DocumentKind.GIF
-            ExportManager.ExportFormat.PNG_SEQUENCE -> MediaTypes.DocumentKind.PNG_SEQUENCE
+        val name = MediaTypes.suggestedFileName(state.project.name, format.kind)
+        when (format) {
+            ExportManager.ExportFormat.MP4 -> saveVideo.launch(name)
+            ExportManager.ExportFormat.GIF -> saveGif.launch(name)
+            ExportManager.ExportFormat.PNG_SEQUENCE -> savePngs.launch(name)
         }
-        exportLauncher.launch(MediaTypes.suggestedFileName(state.project.name, kind))
     }
 
     val navigate = RenderedFrameNavigation(
@@ -1054,6 +1034,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             controller = rippleController,
             modifier = Modifier.fillMaxSize(),
         )
+    }
+
+    exportFailure?.let { reason ->
+        GlassExportFailure(reason, palette) { exportFailure = null }
     }
 
     if (showHistory) {

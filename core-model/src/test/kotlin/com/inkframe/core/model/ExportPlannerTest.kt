@@ -127,4 +127,25 @@ class ExportPlannerTest {
     fun rejectsZeroFrameStep() {
         ExportPlanner.plan(scene(5), canvas, frameStep = 0)
     }
+
+    @Test fun gifAndVideoTrackHeldPixelArtScene() {
+        val plan = ExportPlanner.plan(scene(121, holds = List(121) { if (it == 18) 2 else 1 }),
+            CanvasSpec(512, 512, 8))
+        assertEquals(122, plan.pngSequenceFrameCount)
+        assertEquals(15_250, plan.totalDurationMs)
+        assertEquals(25, plan.frames[18].gifDelayCs)
+        assertEquals(1_525, plan.frames.sumOf { it.gifDelayCs })
+        var elapsed = 0
+        var gif = 0
+        for (entry in plan.frames) {
+            elapsed += entry.durationMs
+            gif += entry.gifDelayCs * 10
+            assertTrue(kotlin.math.abs(gif - elapsed) <= 5)
+        }
+    }
+
+    @Test fun highRateGifRetainsViewerMinimumDelay() {
+        val plan = ExportPlanner.plan(scene(120), CanvasSpec(512, 512, 120))
+        assertTrue(plan.frames.all { it.gifDelayCs == 2 })
+    }
 }

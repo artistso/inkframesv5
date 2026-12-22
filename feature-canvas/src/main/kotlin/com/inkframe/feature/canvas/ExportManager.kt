@@ -3,6 +3,7 @@ package com.inkframe.feature.canvas
 import android.graphics.Bitmap
 import com.inkframe.core.common.gif.GifEncoder
 import com.inkframe.core.model.ExportPlanner
+import com.inkframe.core.model.MediaTypes
 import com.inkframe.core.model.ExportPlanner.ExportPlan
 import java.io.BufferedOutputStream
 import java.io.File
@@ -21,7 +22,11 @@ import java.util.zip.ZipOutputStream
  */
 object ExportManager {
 
-    enum class ExportFormat { GIF, PNG_SEQUENCE, MP4 }
+    enum class ExportFormat(val kind: MediaTypes.DocumentKind) {
+        GIF(MediaTypes.DocumentKind.GIF),
+        PNG_SEQUENCE(MediaTypes.DocumentKind.PNG_SEQUENCE),
+        MP4(MediaTypes.DocumentKind.MP4),
+    }
 
     /** Progress callback: (framesDone, framesTotal). */
     fun interface Progress { fun onProgress(done: Int, total: Int) }
@@ -63,19 +68,6 @@ object ExportManager {
         )
     }
 
-    /** MP4 to a SAF [fd] (from `ContentResolver.openFileDescriptor(uri, "rw")`). */
-    fun exportMp4(
-        plan: ExportPlan,
-        fd: java.io.FileDescriptor,
-        frameRenderer: (frameIndex: Int) -> IntArray,
-        progress: Progress? = null,
-    ) {
-        Mp4Encoder(plan, fd).encode(
-            frameRenderer = frameRenderer,
-            progress = { done, total -> progress?.onProgress(done, total) },
-        )
-    }
-
     /**
      * Encodes the plan as a ZIP of PNG timing frames to [out]. Held authored frames are
      * repeated once per exposure tick so importing the sequence at [ExportPlan.fps]
@@ -99,7 +91,9 @@ object ExportManager {
                     repeat(pf.exposureTicks) {
                         val name = ExportPlanner.frameFileName(prefix, ordinal, expandedTotal)
                         zip.putNextEntry(ZipEntry(name))
-                        bmp.compress(Bitmap.CompressFormat.PNG, 100, zip)
+                        check(bmp.compress(Bitmap.CompressFormat.PNG, 100, zip)) {
+                            "Cannot encode PNG frame ${ordinal + 1}"
+                        }
                         zip.closeEntry()
                         ordinal += 1
                         progress?.onProgress(ordinal, expandedTotal)

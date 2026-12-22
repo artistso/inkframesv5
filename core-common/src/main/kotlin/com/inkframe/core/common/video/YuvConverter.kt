@@ -30,10 +30,27 @@ object YuvConverter {
     }
 
     /** Bytes needed for a [width]×[height] YUV 4:2:0 frame (any layout). */
-    fun bufferSize(width: Int, height: Int): Int = width * height * 3 / 2
+    fun bufferSize(width: Int, height: Int): Int {
+        require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0) {
+            "YUV420 needs positive even dimensions"
+        }
+        val pixels = width.toLong() * height
+        require(pixels + pixels / 2 <= Int.MAX_VALUE) { "Video frame exceeds buffer limits" }
+        return (pixels + pixels / 2).toInt()
+    }
+
+    /** Smallest supported multiple of both the codec alignment and the chroma block. */
+    fun paddedDimension(pixels: Int, alignment: Int, minimum: Int, maximum: Int): Int {
+        require(pixels > 0 && alignment > 0 && minimum in 1..maximum)
+        val step = if (alignment % 2 == 0) alignment.toLong() else 2L * alignment
+        val size = ((maxOf(pixels, minimum) + step - 1) / step) * step
+        require(size <= maximum) { "Padded video dimension $size exceeds device limit $maximum" }
+        return size.toInt()
+    }
 
     /**
-     * Converts [argb] (top-down, row-major, size width*height) into [out] using [layout].
+     * Converts [argb] (top-down, row-major, size sourceWidth*sourceHeight) into [out].
+     * The [width] by [height] output uses [layout] and pads only on the right and bottom.
      * Transparent pixels are composited over [backgroundArgb] (alpha ignored on it).
      */
     fun convert(
@@ -43,59 +60,46 @@ object YuvConverter {
         layout: Layout,
         out: ByteArray,
         backgroundArgb: Int = 0xFFFFFFFF.toInt(),
+        sourceWidth: Int = width,
+        sourceHeight: Int = height,
     ) {
-        require(width % 2 == 0 && height % 2 == 0) { "YUV420 needs even dimensions ($width×$height)" }
-        require(argb.size == width * height) { "argb size ${argb.size} != ${width}x$height" }
-        require(out.size >= bufferSize(width, height)) { "out too small: ${out.size}" }
+        require(out.size >= bufferSize(width, height)) { "Output buffer too small" }
+        require(sourceWidth in 1..width && sourceHeight in 1..height &&
+            argb.size.toLong() == sourceWidth.toLong() * sourceHeight) { "Invalid source image dimensions" }
 
-        val bgR = (backgroundArgb shr 16) and 0xFF
-        val bgG = (backgroundArgb shr 8) and 0xFF
-        val bgB = backgroundArgb and 0xFF
-
+        val bgR = (backgroundArgb shr 16) and 255
+        val bgG = (backgroundArgb shr 8) and 255
+        val bgB = backgroundArgb and 255
         val frameSize = width * height
-        // Per-pixel composited RGB cached so chroma averaging doesn't recompute alpha.
-        // (Local arrays keep this allocation-light per frame.)
-        val rArr = IntArray(frameSize)
-        val gArr = IntArray(frameSize)
-        val bArr = IntArray(frameSize)
-
-        // --- Y plane (full resolution) ---
-        var i = 0
-        while (i < frameSize) {
-            val c = argb[i]
-            val a = (c ushr 24) and 0xFF
-            val r: Int; val g: Int; val b: Int
-            if (a == 255) {
-                r = (c shr 16) and 0xFF; g = (c shr 8) and 0xFF; b = c and 0xFF
-            } else {
-                val sr = (c shr 16) and 0xFF; val sg = (c shr 8) and 0xFF; val sb = c and 0xFF
-                // out = (src*a + bg*(255-a)) / 255
-                r = (sr * a + bgR * (255 - a)) / 255
-                g = (sg * a + bgG * (255 - a)) / 255
-                b = (sb * a + bgB * (255 - a)) / 255
-            }
-            rArr[i] = r; gArr[i] = g; bArr[i] = b
-            out[i] = clampByte(((66 * r + 129 * g + 25 * b + 128) shr 8) + 16)
-            i++
-        }
-
-        // --- Chroma planes (2×2 subsampled) ---
         val chromaW = width / 2
         val uStart = frameSize
-        val vStart = frameSize + chromaW * (height / 2)
+        val vStart = frameSize + frameSize / 4
+
+        // Keep the source at (0,0). Pad only the right and bottom with the same opaque
+        // matte as transparent pixels. A 2x2 block needs no full-size RGB scratch arrays.
         var cy = 0
         while (cy < height / 2) {
             var cx = 0
             while (cx < chromaW) {
-                val x = cx * 2
-                val y = cy * 2
-                val p0 = y * width + x
-                val p1 = p0 + 1
-                val p2 = p0 + width
-                val p3 = p2 + 1
-                val r = (rArr[p0] + rArr[p1] + rArr[p2] + rArr[p3]) shr 2
-                val g = (gArr[p0] + gArr[p1] + gArr[p2] + gArr[p3]) shr 2
-                val b = (bArr[p0] + bArr[p1] + bArr[p2] + bArr[p3]) shr 2
+                var red = 0
+                var green = 0
+                var blue = 0
+                for (i in 0..3) {
+                    val x = cx * 2 + (i and 1)
+                    val y = cy * 2 + (i shr 1)
+                    val color = if (x < sourceWidth && y < sourceHeight) argb[y * sourceWidth + x] else 0
+                    val alpha = color ushr 24
+                    val r = (((color shr 16) and 255) * alpha + bgR * (255 - alpha)) / 255
+                    val g = (((color shr 8) and 255) * alpha + bgG * (255 - alpha)) / 255
+                    val b = ((color and 255) * alpha + bgB * (255 - alpha)) / 255
+                    out[y * width + x] = clampByte(((66 * r + 129 * g + 25 * b + 128) shr 8) + 16)
+                    red += r
+                    green += g
+                    blue += b
+                }
+                val r = red shr 2
+                val g = green shr 2
+                val b = blue shr 2
                 val u = clampByte(((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128)
                 val v = clampByte(((112 * r - 94 * g - 18 * b + 128) shr 8) + 128)
                 when (layout) {

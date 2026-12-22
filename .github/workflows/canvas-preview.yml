@@ -1,8 +1,8 @@
-name: InkFrame workspace archive recovery preview
+name: InkFrame Workspace export preview
 on:
   workflow_dispatch:
   push:
-    branches: [qa/inkframe-archive-workspace-20261221]
+    branches: [qa/inkframe-export-workspace-20261222]
 permissions:
   contents: read
 concurrency:
@@ -41,8 +41,8 @@ jobs:
           key="$RUNNER_TEMP/inkframe-workspace-qa.p12"
           python tools/generate_stable_qa_keystore.py --output "$key" --password "$INKFRAME_KEYSTORE_PASSWORD"
           echo "INKFRAME_KEYSTORE=$key" >> "$GITHUB_ENV"
-          echo "INKFRAME_VERSION_CODE=$((80011))" >> "$GITHUB_ENV"
-          echo "INKFRAME_VERSION_NAME=0.5.12" >> "$GITHUB_ENV"
+          echo "INKFRAME_VERSION_CODE=$((80012))" >> "$GITHUB_ENV"
+          echo "INKFRAME_VERSION_NAME=0.5.13" >> "$GITHUB_ENV"
       - name: Label the isolated preview on the Android launcher
         run: |
           mkdir -p app/src/release/res/values
@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2; do
-            if bash ./gradlew :app:compileReleaseKotlin test :app:assembleRelease :core-model:legacyWebTest --stacktrace --console=plain 2>&1 | tee gradle-check.log; then
+            if bash ./gradlew :app:compileReleaseKotlin test :app:compileDebugAndroidTestKotlin :app:assembleRelease :core-model:legacyWebTest --stacktrace --console=plain 2>&1 | tee gradle-check.log; then
               exit 0
             fi
             if [[ "$attempt" == 1 ]] && grep -Eq 'status code 429|Too Many Requests' gradle-check.log; then
@@ -72,8 +72,8 @@ jobs:
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='com.inkframe.studio.workspace'" "$RUNNER_TEMP/badging.txt"
           code="$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/badging.txt")"
-          test "$code" -eq 80011
-          grep -F "versionName='0.5.12'" "$RUNNER_TEMP/badging.txt"
+          test "$code" -eq 80012
+          grep -F "versionName='0.5.13'" "$RUNNER_TEMP/badging.txt"
           grep -F "application-label:'InkFrame Workspace'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='com.inkframe.studio.SplashActivity'" "$RUNNER_TEMP/badging.txt"
           if grep -F "application-debuggable" "$RUNNER_TEMP/badging.txt"; then exit 1; fi
@@ -117,7 +117,9 @@ jobs:
                       'offCenterPinchKeepsDocumentPointUnderThePen', 'pairedMotionCanCrossSlopBeforeEitherFingerDoes',
                       'canceledTouchPreviewPreservesHeldExposureAndDocumentRedo',
                       'missingImageOrManifestFailsBeforeFirstUpload', 'lateLayerBindingFailureRollsBackProjectClipboardAndRedo',
-                      'interruptedWaitRejectsDelayedPublication'}
+                      'interruptedWaitRejectsDelayedPublication',
+                      'keepsEveryBorderPixelAndPadsRightAndBottomWithMatte', 'gifAndVideoTrackHeldPixelArtScene',
+                      'failureBeforeOrAfterWritingPrivateBytesNeverOpensProvider', 'chooserKindsMatchEncodedBytes'}
           missing = expected.difference(name for _, name in tests)
           if missing:
               raise SystemExit(f'Missing regression tests: {missing}')
@@ -126,7 +128,7 @@ jobs:
           sha256sum InkFrame-Workspace.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: InkFrame-workspace-archive-recovery
+          name: InkFrame-workspace-export
           path: InkFrame-Workspace.apk
           if-no-files-found: error
           retention-days: 1

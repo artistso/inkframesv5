@@ -8,205 +8,196 @@ import android.media.MediaMuxer
 import com.inkframe.core.common.video.YuvConverter
 import com.inkframe.core.model.ExportPlanner.ExportPlan
 import java.io.File
-import java.io.FileDescriptor
 import java.nio.ByteBuffer
 
-/**
- * Encodes an [ExportPlan] to an H.264 **.mp4** using `MediaCodec` (hardware where
- * available) + `MediaMuxer`. Frames arrive as top-down ARGB and are converted to YUV
- * 4:2:0 by the pure [YuvConverter]; the encoder's actual colour-format preference (I420
- * vs NV12) is detected and matched.
- *
- * Timing: each planned frame is held for its `durationMs`, so variable holds / fps
- * overrides / "on twos" all map to correct presentation timestamps. Dimensions are forced
- * even (a YUV 4:2:0 requirement) by cropping one pixel if needed.
- *
- * Must run off the main thread (callers route it through the GL/engine thread, which also
- * supplies frame pixels via `renderFrameToArgb`).
- */
-// The COLOR_FormatYUV420* constants are marked @Deprecated by Android but remain the
-// correct (and only) values to request planar/semi-planar input from MediaCodec — there
-// is no replacement, so the deprecation is suppressed here intentionally.
+/** Encode to a private, seekable file. Only the finished movie goes to the document provider. */
 @Suppress("DEPRECATION")
-class Mp4Encoder private constructor(
+class Mp4Encoder(
     private val plan: ExportPlan,
-    private val muxerFactory: () -> MediaMuxer,
-    private val bitRate: Int,
+    private val outFile: File,
+    private val bitRate: Int = defaultBitRate(plan),
 ) {
-    /** File-path target (private app storage). */
-    constructor(plan: ExportPlan, outFile: File, bitRate: Int = defaultBitRate(plan)) : this(
-        plan = plan,
-        muxerFactory = { MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4) },
-        bitRate = bitRate,
-    )
-
-    /**
-     * SAF target: a [FileDescriptor] obtained from a `content://` Uri. MediaMuxer requires
-     * a *seekable* fd, which `ContentResolver.openFileDescriptor(uri, "rw")` provides
-     * (mode "w" alone is not seekable on all providers).
-     */
-    constructor(plan: ExportPlan, fd: FileDescriptor, bitRate: Int = defaultBitRate(plan)) : this(
-        plan = plan,
-        muxerFactory = { MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4) },
-        bitRate = bitRate,
-    )
-
     fun interface Progress { fun onProgress(done: Int, total: Int) }
 
-    private val width = plan.widthPx and 1.inv()   // force even
-    private val height = plan.heightPx and 1.inv()
+    private data class Target(
+        val name: String, val width: Int, val height: Int, val color: Int, val format: MediaFormat,
+    )
 
-    /**
-     * Renders & encodes the whole plan. [frameRenderer] maps a timeline frame index to
-     * top-down ARGB pixels (already canvas-sized; cropped to even dims here).
-     */
-    fun encode(frameRenderer: (frameIndex: Int) -> IntArray, progress: Progress? = null) {
-        require(width >= 2 && height >= 2) { "Canvas too small for video: ${width}x$height" }
-
+    private fun selectTarget(): Target {
         val mime = MediaFormat.MIMETYPE_VIDEO_AVC
-        val codecName = selectEncoder(mime) ?: error("No H.264 encoder available on this device")
-        val codec = MediaCodec.createByCodecName(codecName)
-
-        val colorFormat = selectColorFormat(codec.codecInfo, mime)
-        val layout = when (colorFormat) {
-            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar -> YuvConverter.Layout.NV12
-            else -> YuvConverter.Layout.I420 // Planar (and flexible) -> I420
-        }
-
-        val format = MediaFormat.createVideoFormat(mime, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, plan.fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        }
-
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        codec.start()
-
-        val muxer = muxerFactory()
-        var trackIndex = -1
-        var muxerStarted = false
-        val bufferInfo = MediaCodec.BufferInfo()
-        val yuv = ByteArray(YuvConverter.bufferSize(width, height))
-
-        var presentationUs = 0L
-        try {
-            plan.frames.forEachIndexed { index, pf ->
-                val argb = cropToEven(frameRenderer(pf.frameIndex))
-                YuvConverter.convert(argb, width, height, layout, yuv)
-
-                queueInput(codec, yuv, presentationUs)
-                presentationUs += pf.durationMs.toLong() * 1000L
-
-                // Drain whatever the encoder has ready so far (non-blocking-ish).
-                trackIndex = drain(codec, muxer, bufferInfo, trackIndex, endOfStream = false) { started ->
-                    muxerStarted = started
+        val choices = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.mapNotNull { info ->
+            if (!info.isEncoder || info.supportedTypes.none { it.equals(mime, true) }) return@mapNotNull null
+            // Some devices advertise several AVC encoders with different block sizes and limits.
+            runCatching {
+                val caps = info.getCapabilitiesForType(mime)
+                val video = checkNotNull(caps.videoCapabilities)
+                val w = YuvConverter.paddedDimension(plan.widthPx, video.widthAlignment,
+                    video.supportedWidths.lower, video.supportedWidths.upper)
+                val h = YuvConverter.paddedDimension(plan.heightPx, video.heightAlignment,
+                    video.supportedHeights.lower, video.supportedHeights.upper)
+                YuvConverter.bufferSize(w, h)
+                check(video.areSizeAndRateSupported(w, h, plan.fps.toDouble()))
+                val color = intArrayOf(PLANAR, SEMI_PLANAR, FLEXIBLE).first { it in caps.colorFormats }
+                val format = MediaFormat.createVideoFormat(mime, w, h).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, color)
+                    setInteger(MediaFormat.KEY_BIT_RATE, video.bitrateRange.clamp(bitRate))
+                    setInteger(MediaFormat.KEY_FRAME_RATE, plan.fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 }
-                progress?.onProgress(index + 1, plan.frameCount)
-            }
-
-            // Signal EOS and flush the remaining output.
-            signalEndOfStream(codec, presentationUs)
-            drain(codec, muxer, bufferInfo, trackIndex, endOfStream = true) { /* already started */ }
-        } finally {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
-            if (muxerStarted) runCatching { muxer.stop() }
-            runCatching { muxer.release() }
+                Target(info.name, w, h, color, format)
+            }.getOrNull()
         }
-    }
-
-    private fun queueInput(codec: MediaCodec, yuv: ByteArray, ptsUs: Long) {
-        val inIndex = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-        if (inIndex < 0) return
-        val buf: ByteBuffer = codec.getInputBuffer(inIndex) ?: return
-        buf.clear()
-        buf.put(yuv)
-        codec.queueInputBuffer(inIndex, 0, yuv.size, ptsUs, 0)
-    }
-
-    private fun signalEndOfStream(codec: MediaCodec, ptsUs: Long) {
-        val inIndex = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US * 4)
-        if (inIndex >= 0) {
-            codec.queueInputBuffer(inIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-        }
-    }
-
-    /** Drains encoded output to the muxer; returns the (possibly new) track index. */
-    private inline fun drain(
-        codec: MediaCodec,
-        muxer: MediaMuxer,
-        info: MediaCodec.BufferInfo,
-        currentTrack: Int,
-        endOfStream: Boolean,
-        onMuxerStarted: (Boolean) -> Unit,
-    ): Int {
-        var track = currentTrack
-        while (true) {
-            val outIndex = codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
-            when {
-                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    if (!endOfStream) return track // nothing ready yet
-                    // else keep looping until EOS arrives
-                }
-                outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    track = muxer.addTrack(codec.outputFormat)
-                    muxer.start()
-                    onMuxerStarted(true)
-                }
-                outIndex >= 0 -> {
-                    val encoded = codec.getOutputBuffer(outIndex)
-                    if (encoded != null && info.size > 0 &&
-                        (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
-                    ) {
-                        encoded.position(info.offset)
-                        encoded.limit(info.offset + info.size)
-                        muxer.writeSampleData(track, encoded, info)
-                    }
-                    codec.releaseOutputBuffer(outIndex, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return track
-                }
-            }
-        }
-    }
-
-    /** Crops a canvas-sized ARGB frame down to the even [width]×[height] if needed. */
-    private fun cropToEven(src: IntArray): IntArray {
-        if (width == plan.widthPx && height == plan.heightPx) return src
-        val out = IntArray(width * height)
-        for (y in 0 until height) {
-            System.arraycopy(src, y * plan.widthPx, out, y * width, width)
-        }
-        return out
-    }
-
-    private fun selectEncoder(mime: String): String? {
-        val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        return list.codecInfos.firstOrNull { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }?.name
-    }
-
-    private fun selectColorFormat(info: MediaCodecInfo, mime: String): Int {
-        val caps = info.getCapabilitiesForType(mime)
-        val preferred = intArrayOf(
-            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar,
-            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar,
-            MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+        return choices.minByOrNull { it.width.toLong() * it.height } ?: error(
+            "This device cannot encode ${plan.widthPx}×${plan.heightPx} at ${plan.fps} fps as MP4. Try PNG sequence.",
         )
-        for (want in preferred) {
-            if (caps.colorFormats.any { it == want }) return want
+    }
+
+    fun encode(frameRenderer: (frameIndex: Int) -> IntArray, progress: Progress? = null) {
+        require(plan.frames.isNotEmpty()) { "No frames to export" }
+        val target = selectTarget()
+        val codec = MediaCodec.createByCodecName(target.name)
+        var started = false
+        try {
+            try {
+                codec.configure(target.format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                codec.start()
+                started = true
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "MP4 cannot start at ${target.width}×${target.height} and ${plan.fps} fps. Try PNG sequence.", e,
+                )
+            }
+            val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            try {
+                writeMovie(codec, muxer, target, frameRenderer, progress)
+                muxer.stop() // A failed finalization must never be reported or copied as a success.
+            } finally {
+                muxer.release()
+            }
+        } finally {
+            if (started) runCatching { codec.stop() }
+            codec.release()
         }
-        // Fall back to the first format the encoder reports.
-        return caps.colorFormats.firstOrNull() ?: MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+    }
+
+    private fun writeMovie(
+        codec: MediaCodec, muxer: MediaMuxer, target: Target,
+        render: (Int) -> IntArray, progress: Progress?,
+    ) {
+        val info = MediaCodec.BufferInfo()
+        val w = target.width
+        val h = target.height
+        val layout = if (target.color == SEMI_PLANAR) YuvConverter.Layout.NV12 else YuvConverter.Layout.I420
+        val yuv = ByteArray(YuvConverter.bufferSize(w, h))
+        var track = -1
+        var samples = 0
+        var ptsUs = 0L
+        var deadline = System.nanoTime() + STALL_NS
+
+        fun drain(flush: Boolean) {
+            while (true) {
+                check(System.nanoTime() - deadline < 0) { "MP4 encoder stalled while draining video" }
+                val index = codec.dequeueOutputBuffer(info, if (flush) WAIT_US else 0L)
+                when {
+                    index == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!flush) return
+                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        check(track == -1) { "MP4 format changed during export" }
+                        track = muxer.addTrack(codec.outputFormat)
+                        muxer.start()
+                    }
+                    index >= 0 -> {
+                        try {
+                            if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                                check(track >= 0) { "Missing MP4 output format" }
+                                val packet = checkNotNull(codec.getOutputBuffer(index))
+                                packet.position(info.offset)
+                                packet.limit(info.offset + info.size)
+                                muxer.writeSampleData(track, packet, info)
+                                samples++
+                            }
+                        } finally {
+                            codec.releaseOutputBuffer(index, false)
+                        }
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            check(flush) { "MP4 ended early" }
+                            return
+                        }
+                    }
+                }
+            }
+        }
+
+        fun input(): Int {
+            deadline = System.nanoTime() + STALL_NS
+            while (true) {
+                val index = codec.dequeueInputBuffer(WAIT_US)
+                if (index >= 0) return index
+                // Backpressure is not permission to skip a frame, including the EOS marker.
+                drain(false)
+            }
+        }
+
+        plan.frames.forEachIndexed { index, frame ->
+            YuvConverter.convert(render(frame.frameIndex), w, h, layout, yuv,
+                backgroundArgb = WHITE_MATTE, sourceWidth = plan.widthPx, sourceHeight = plan.heightPx)
+            val slot = input()
+            if (target.color == FLEXIBLE) {
+                // Flexible YUV does not guarantee tightly packed I420.
+                val planes = checkNotNull(codec.getInputImage(slot)) { "MP4 image planes unavailable" }.planes
+                check(planes.size == 3) { "Unsupported MP4 image layout" }
+                for (i in planes.indices) {
+                    val p = planes[i]
+                    val offset = if (i == 0) 0 else w * h + (i - 1) * (w * h / 4)
+                    copyPlane(yuv, offset, if (i == 0) w else w / 2, if (i == 0) h else h / 2,
+                        p.buffer, p.rowStride, p.pixelStride)
+                }
+            } else {
+                val buffer = checkNotNull(codec.getInputBuffer(slot)) { "MP4 input unavailable" }
+                buffer.clear()
+                check(buffer.remaining() >= yuv.size) { "MP4 buffer too small for ${w}×$h" }
+                buffer.put(yuv)
+            }
+            codec.queueInputBuffer(slot, 0, yuv.size, ptsUs, 0)
+            ptsUs += frame.durationMs * 1000L
+            drain(false)
+            progress?.onProgress(index + 1, plan.frameCount)
+        }
+        codec.queueInputBuffer(input(), 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        drain(true)
+        check(track >= 0 && samples == plan.frameCount) { "Incomplete MP4 ($samples of ${plan.frameCount} frames)" }
+        // MPEG-4 otherwise guesses the last sample duration from the preceding sample.
+        info.set(0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        muxer.writeSampleData(track, ByteBuffer.allocateDirect(1), info)
     }
 
     private companion object {
-        const val DEQUEUE_TIMEOUT_US = 10_000L
+        const val PLANAR = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+        const val SEMI_PLANAR = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar
+        const val FLEXIBLE = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+        const val WHITE_MATTE = -1
+        const val WAIT_US = 10_000L
+        const val STALL_NS = 5_000_000_000L
 
-        /** ~0.18 bits/pixel/frame, clamped to a sensible range. */
-        fun defaultBitRate(plan: ExportPlan): Int {
-            val bpp = 0.18
-            val raw = (plan.widthPx.toLong() * plan.heightPx * plan.fps * bpp).toLong()
-            return raw.coerceIn(2_000_000L, 24_000_000L).toInt()
+        fun defaultBitRate(plan: ExportPlan): Int =
+            (plan.widthPx.toDouble() * plan.heightPx * plan.fps * 0.18).toLong()
+                .coerceIn(2_000_000L, 24_000_000L).toInt()
+    }
+}
+
+internal fun copyPlane(
+    src: ByteArray, offset: Int, w: Int, h: Int, dst: ByteBuffer, rowStride: Int, pixelStride: Int,
+) {
+    val base = dst.position()
+    require(w > 0 && h > 0 && offset >= 0 && w.toLong() * h + offset <= src.size)
+    require(pixelStride > 0 && rowStride > (w - 1L) * pixelStride &&
+        (h - 1L) * rowStride + (w - 1L) * pixelStride < dst.remaining()) { "Unsupported MP4 plane strides" }
+    for (y in 0 until h) {
+        val start = base + y * rowStride
+        if (pixelStride == 1) {
+            dst.position(start)
+            dst.put(src, offset + y * w, w)
+        } else {
+            for (x in 0 until w) dst.put(start + x * pixelStride, src[offset + y * w + x])
         }
     }
 }
