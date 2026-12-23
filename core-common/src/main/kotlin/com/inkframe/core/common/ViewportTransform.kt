@@ -76,7 +76,8 @@ data class ViewportTransform(
         val cvx = curB.x - curA.x
         val cvy = curB.y - curA.y
         val den = pvx * pvx + pvy * pvy
-        if (den < 1e-6f) return this
+        // Coincident fingers produce zero scale, then NaNs in the clamp and inverse.
+        if (den < 1e-6f || cvx * cvx + cvy * cvy < 1e-6f) return this
         // M_a = cv / pv  (complex)
         val mAx = (cvx * pvx + cvy * pvy) / den
         val mAy = (cvy * pvx - cvx * pvy) / den

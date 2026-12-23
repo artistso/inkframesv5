@@ -36,6 +36,9 @@ class PaintEngine(
     var canvasHeight: Int = canvasHeight.coerceAtLeast(1)
         private set
 
+    @Volatile var documentGeneration: Long = 0L
+        private set
+
     private val surfaces = ConcurrentHashMap<Long, GlSurface>()
 
     private val brushRenderer by lazy { BrushRenderer(context) }
@@ -58,11 +61,13 @@ class PaintEngine(
     private var strokeOpacity: Float = 1f
     private var strokePointCount: Int = 0
     private val dirty = DirtyRegion()
+    private val incrementalPreviewDirty = DirtyRegion()
     private val strokeDabs = ArrayList<Dab>()
     private val batchDabs = ArrayList<Dab>(64)
     private val frameDraws = ArrayList<Compositor.LayerDraw>(16)
     private var strokeDirtyVersion: Int = 0
     private var previewDirtyVersion: Int = -1
+    private var previewSeededCelId: Long = -1L
 
     /** Undo/redo history for committed strokes (and future structural edits). */
     val undoStack = UndoStack()
@@ -130,21 +135,59 @@ class PaintEngine(
         cel.writePixels(0, 0, canvasWidth, canvasHeight, transformed)
         // Reuse the exact buffer written above instead of stalling the GPU with a second readPixels.
         transformed.rewind()
-        undoStack.pushAlreadyApplied(
+        pushUndoCommand(
             StrokeCommand(
                 StrokeSnapshot(surfaceId, fullGlRect, before, transformed),
                 restore = ::restorePixels,
                 label = "Transform",
             ),
-        )
-        telemetry.recordTransformCommit(
-            canUndoNow = undoStack.canUndo,
-            canRedoNow = undoStack.canRedo,
-            undoSize = undoStack.undoCount,
-            redoSize = undoStack.redoCount,
+            isTransform = true,
         )
         onHistoryChanged?.invoke()
         return true
+    }
+
+    /**
+     * Pushes an already-applied structural or composite [com.inkframe.core.common.Command] onto
+     * the unified [undoStack] so structural edits (add/delete/merge/duplicate layer) share
+     * one chronological Undo/Redo timeline with pixel strokes. GL thread only.
+     */
+    fun pushAppliedCommand(command: com.inkframe.core.common.Command) {
+        pushUndoCommand(command)
+        onHistoryChanged?.invoke()
+    }
+
+    /**
+     * Composites [upperSurfaceId] onto [lowerSurfaceId] and returns the undoable [StrokeCommand]
+     * without pushing it yet (allowing callers to bundle multi-frame merges + UI layer restoration
+     * into one [CompositeCommand]). Returns `null` if inputs are invalid or [upperSurfaceId] is absent.
+     */
+    fun mergeSurfaceCommand(
+        lowerSurfaceId: Long,
+        upperSurfaceId: Long,
+        lowerOpacity: Float = 1f,
+        lowerBlendOrdinal: Int = 0,
+        upperOpacity: Float = 1f,
+        upperBlendOrdinal: Int = 0,
+    ): StrokeCommand? {
+        if (lowerSurfaceId < 0L || upperSurfaceId < 0L) return null
+        val lower = getOrCreateSurface(lowerSurfaceId)
+        val upper = surfaces[upperSurfaceId] ?: return null
+        val fullGlRect = IntRect(0, 0, canvasWidth, canvasHeight)
+        val before = lower.readPixels(0, 0, canvasWidth, canvasHeight)
+        val merged = compositor.flatten(
+            listOf(
+                Compositor.LayerDraw(lower, lowerOpacity, lowerBlendOrdinal),
+                Compositor.LayerDraw(upper, upperOpacity, upperBlendOrdinal),
+            ),
+        )
+        val after = merged.readPixels(0, 0, canvasWidth, canvasHeight)
+        lower.writePixels(0, 0, canvasWidth, canvasHeight, after)
+        return StrokeCommand(
+            StrokeSnapshot(lowerSurfaceId, fullGlRect, before, after),
+            restore = ::restorePixels,
+            label = "Merge Layer",
+        )
     }
 
     /**
@@ -159,26 +202,15 @@ class PaintEngine(
         upperOpacity: Float = 1f,
         upperBlendOrdinal: Int = 0,
     ) {
-        if (lowerSurfaceId < 0L || upperSurfaceId < 0L) return
-        val lower = getOrCreateSurface(lowerSurfaceId)
-        val upper = surfaces[upperSurfaceId] ?: return
-        val fullGlRect = IntRect(0, 0, canvasWidth, canvasHeight)
-        val before = lower.readPixels(0, 0, canvasWidth, canvasHeight)
-        val merged = compositor.flatten(
-            listOf(
-                Compositor.LayerDraw(lower, lowerOpacity, lowerBlendOrdinal),
-                Compositor.LayerDraw(upper, upperOpacity, upperBlendOrdinal),
-            ),
-        )
-        val after = merged.readPixels(0, 0, canvasWidth, canvasHeight)
-        lower.writePixels(0, 0, canvasWidth, canvasHeight, after)
-        undoStack.pushAlreadyApplied(
-            StrokeCommand(
-                StrokeSnapshot(lowerSurfaceId, fullGlRect, before, after),
-                restore = ::restorePixels,
-                label = "Merge Layer",
-            ),
-        )
+        val cmd = mergeSurfaceCommand(
+            lowerSurfaceId = lowerSurfaceId,
+            upperSurfaceId = upperSurfaceId,
+            lowerOpacity = lowerOpacity,
+            lowerBlendOrdinal = lowerBlendOrdinal,
+            upperOpacity = upperOpacity,
+            upperBlendOrdinal = upperBlendOrdinal,
+        ) ?: return
+        pushUndoCommand(cmd)
         onHistoryChanged?.invoke()
     }
 
@@ -200,6 +232,7 @@ class PaintEngine(
         return GlSurface(canvasWidth, canvasHeight).apply { clear(0f, 0f, 0f, 0f) }.also {
             strokePreview = it
             previewDirtyVersion = -1
+            previewSeededCelId = -1L
         }
     }
 
@@ -216,9 +249,11 @@ class PaintEngine(
         strokeOpacity = brush.opacity
         strokePointCount = 1
         dirty.reset()
+        incrementalPreviewDirty.reset()
         strokeDabs.clear()
         strokeDirtyVersion = 0
         previewDirtyVersion = -1
+        previewSeededCelId = -1L
 
         telemetry.recordStrokeBegin(surfaceId, "${brush.name} ${brush.sizePx.toInt()}px", color.toArgb())
         scratch().clear(0f, 0f, 0f, 0f)   // fresh wet layer
@@ -267,15 +302,9 @@ class PaintEngine(
                 val glRect = topToGlRect(topRect)
                 val before = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
 
-                // Keep the GPU preview path, then replace the committed dirty rectangle with
-                // deterministic CPU-rasterized pixels. This prevents device-specific FBO/blend
-                // failures from accepting input without leaving artwork.
-                brushRenderer.compositeScratchToCel(
-                    target = cel,
-                    scratch = scratch(),
-                    opacity = strokeOpacity,
-                    erase = brush.kind == BrushKind.ERASER,
-                )
+                // Replace the committed dirty rectangle with deterministic CPU-rasterized pixels
+                // directly, eliminating both the redundant full-canvas compositeScratchToCel draw
+                // and the redundant post-write glReadPixels stall.
                 val committed = CpuStrokeRasterizer.commit(
                     baseBottomUpRgba = before,
                     topRect = topRect,
@@ -285,17 +314,24 @@ class PaintEngine(
                     erase = brush.kind == BrushKind.ERASER,
                     dabs = strokeDabs,
                 )
-                cel.writePixels(glRect.x, glRect.y, glRect.w, glRect.h, committed)
-
-                val after = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
-                nonZeroPx = DrawingTelemetry.countNonZeroAlphaPixels(after)
-                val snapshot = StrokeSnapshot(celId, glRect, before, after)
-                // The stroke is already on the cel, so register without re-applying.
-                undoStack.pushAlreadyApplied(
-                    StrokeCommand(snapshot, restore = ::restorePixels),
-                )
-                onHistoryChanged?.invoke()
-                didCommit = true
+                before.rewind()
+                committed.rewind()
+                if (before != committed) {
+                    before.rewind()
+                    committed.rewind()
+                    cel.writePixels(glRect.x, glRect.y, glRect.w, glRect.h, committed)
+                    committed.rewind()
+                    nonZeroPx = DrawingTelemetry.countNonZeroAlphaPixels(committed)
+                    val snapshot = StrokeSnapshot(celId, glRect, before, committed)
+                    pushUndoCommand(
+                        StrokeCommand(snapshot, restore = ::restorePixels),
+                    )
+                    onHistoryChanged?.invoke()
+                    didCommit = true
+                } else {
+                    before.rewind()
+                    nonZeroPx = DrawingTelemetry.countNonZeroAlphaPixels(before)
+                }
             }
         }
         val dabs = strokeDabs.size
@@ -310,6 +346,7 @@ class PaintEngine(
             undoSize = undoStack.undoCount,
             redoSize = undoStack.redoCount,
         )
+        recordUndoTelemetry()
         activeStroke = null
         strokeCel = null
         strokeCelId = -1L
@@ -318,6 +355,8 @@ class PaintEngine(
         strokeDabs.clear()
         strokeDirtyVersion = 0
         previewDirtyVersion = -1
+        previewSeededCelId = -1L
+        incrementalPreviewDirty.reset()
         return didCommit
     }
 
@@ -334,7 +373,9 @@ class PaintEngine(
         strokeDabs.clear()
         strokeDirtyVersion = 0
         previewDirtyVersion = -1
+        previewSeededCelId = -1L
         dirty.reset()
+        incrementalPreviewDirty.reset()
         strokeScratch?.clear(0f, 0f, 0f, 0f)
     }
 
@@ -362,20 +403,18 @@ class PaintEngine(
         val glRect = topToGlRect(rect)
         val before = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
 
-        // Upload only the changed rectangle back to the cel.
-        uploadArgbRegion(cel, argb, rect)
-
-        val after = cel.readPixels(glRect.x, glRect.y, glRect.w, glRect.h)
-        undoStack.pushAlreadyApplied(
+        // Upload only the changed rectangle back to the cel and reuse the buffer for Undo.
+        val after = uploadArgbRegion(cel, argb, rect)
+        after.rewind()
+        pushUndoCommand(
             StrokeCommand(StrokeSnapshot(surfaceId, glRect, before, after), restore = ::restorePixels, label = "Fill"),
         )
-        telemetry.recordUndoState(undoStack.canUndo, undoStack.canRedo, undoStack.undoCount, undoStack.redoCount)
         onHistoryChanged?.invoke()
         return true
     }
 
-    /** Uploads the [rect] sub-region of a top-down ARGB array into [cel] (RGBA, bottom-up). */
-    private fun uploadArgbRegion(cel: GlSurface, argb: IntArray, rect: IntRect) {
+    /** Uploads the [rect] sub-region of a top-down ARGB array into [cel] (RGBA, bottom-up) and returns the uploaded buffer. */
+    private fun uploadArgbRegion(cel: GlSurface, argb: IntArray, rect: IntRect): ByteBuffer {
         val region = IntArray(rect.w * rect.h)
         for (row in 0 until rect.h) {
             val srcBase = (rect.y + row) * canvasWidth + rect.x
@@ -384,6 +423,7 @@ class PaintEngine(
         val buffer = PixelConvert.argbTopDownToRgbaBottomUp(region, rect.w, rect.h)
         // Place at GL bottom-left origin matching topToGlRect.
         cel.writePixels(rect.x, canvasHeight - rect.bottom, rect.w, rect.h, buffer)
+        return buffer
     }
 
     /** Restores a snapshot block to a cel surface (used by undo/redo). GL thread only. */
@@ -404,6 +444,7 @@ class PaintEngine(
         for (i in dabs.indices) {
             val d = dabs[i]
             dirty.addCircle(d.center.x, d.center.y, d.size)
+            incrementalPreviewDirty.addCircle(d.center.x, d.center.y, d.size)
         }
         brushRenderer.stampToScratch(scratch(), brush, strokeColor, dabs, buildUp = brush.buildUp)
         strokeDirtyVersion += 1
@@ -411,10 +452,46 @@ class PaintEngine(
 
     // ---- Undo / redo --------------------------------------------------------
 
+    private fun pushUndoCommand(command: com.inkframe.core.common.Command, isTransform: Boolean = false) {
+        undoStack.pushAlreadyApplied(command)
+        val delta = when (command) {
+            is StrokeCommand -> command.byteSize.toLong()
+            is CompositeCommand -> command.byteSize.toLong()
+            else -> 0L
+        }
+        lastKnownCompressedBytes = (lastKnownCompressedBytes + delta).coerceAtLeast(0L)
+        recordUndoTelemetry(isTransform = isTransform)
+    }
+
+    private fun recordUndoTelemetry(isTransform: Boolean = false) {
+        val bytes = estimateCompressedUndoBytes()
+        if (isTransform) {
+            telemetry.recordTransformCommit(
+                canUndoNow = undoStack.canUndo,
+                canRedoNow = undoStack.canRedo,
+                undoSize = undoStack.undoCount,
+                redoSize = undoStack.redoCount,
+            )
+        }
+        telemetry.recordUndoState(
+            canUndoNow = undoStack.canUndo,
+            canRedoNow = undoStack.canRedo,
+            undoSize = undoStack.undoCount,
+            redoSize = undoStack.redoCount,
+            compressedBytes = bytes,
+        )
+    }
+
+    private fun estimateCompressedUndoBytes(): Long {
+        return if (!undoStack.canUndo && !undoStack.canRedo) 0L else lastKnownCompressedBytes.coerceAtLeast(0L)
+    }
+
+    private var lastKnownCompressedBytes: Long = 0L
+
     fun undo(): Boolean {
         val ok = undoStack.undo()
         if (ok) {
-            telemetry.recordUndoState(undoStack.canUndo, undoStack.canRedo, undoStack.undoCount, undoStack.redoCount)
+            recordUndoTelemetry()
             onHistoryChanged?.invoke()
         }
         return ok
@@ -423,7 +500,7 @@ class PaintEngine(
     fun redo(): Boolean {
         val ok = undoStack.redo()
         if (ok) {
-            telemetry.recordUndoState(undoStack.canUndo, undoStack.canRedo, undoStack.undoCount, undoStack.redoCount)
+            recordUndoTelemetry()
             onHistoryChanged?.invoke()
         }
         return ok
@@ -452,6 +529,7 @@ class PaintEngine(
      * changed, and clears undo history — call before loading or replacing a project.
      */
     fun resetForLoad(newWidth: Int = canvasWidth, newHeight: Int = canvasHeight) {
+        documentGeneration += 1L
         activeStroke = null
         strokeCel = null
         strokeCelId = -1L
@@ -460,7 +538,9 @@ class PaintEngine(
         strokeDabs.clear()
         strokeDirtyVersion = 0
         previewDirtyVersion = -1
+        previewSeededCelId = -1L
         dirty.reset()
+        incrementalPreviewDirty.reset()
         surfaces.values.forEach { it.release() }
         surfaces.clear()
         val w = newWidth.coerceAtLeast(1)
@@ -477,7 +557,8 @@ class PaintEngine(
         }
         telemetry.recordEngineCanvas(canvasWidth, canvasHeight)
         undoStack.clear()
-        telemetry.recordUndoState(false, false, 0, 0)
+        lastKnownCompressedBytes = 0L
+        telemetry.recordUndoState(false, false, 0, 0, compressedBytes = 0L)
         canUndoRedoChanged()
     }
 
@@ -520,21 +601,45 @@ class PaintEngine(
         invCoeffs: FloatArray,
         isCircular: Boolean = false,
     ) {
-        // If a stroke is wet, build a preview (cel + scratch) and substitute it for the
-        // cel being drawn so the artist sees the in-progress stroke without modifying
-        // the real cel yet.
+        // If a stroke is wet, build/update a preview (cel + scratch) and substitute it for
+        // the cel being drawn. Once seeded for the current stroke's cel, subsequent frames
+        // update ONLY the newly-dirtied dab rectangle via GL_SCISSOR_TEST, eliminating full-
+        // canvas FBO tile bandwidth during 120 Hz S Pen movement.
         var previewSurface: GlSurface? = null
         val cel = strokeCel
         val brush = strokeBrush
         if (cel != null && brush != null) {
             val pv = preview()
-            if (previewDirtyVersion != strokeDirtyVersion) {
-                brushRenderer.blit(pv, cel)                       // preview := cel
-                brushRenderer.compositeScratchToCel(              // preview += wet stroke
-                    target = pv, scratch = scratch(),
-                    opacity = strokeOpacity, erase = brush.kind == BrushKind.ERASER,
-                )
+            if (previewSeededCelId != strokeCelId) {
+                brushRenderer.blit(pv, cel)
+                val fullDirtyTop = dirty.toIntRect(canvasWidth, canvasHeight, padding = 2)
+                if (fullDirtyTop != null) {
+                    brushRenderer.compositeScratchToCel(
+                        target = pv,
+                        scratch = scratch(),
+                        opacity = strokeOpacity,
+                        erase = brush.kind == BrushKind.ERASER,
+                        scissorRect = topToGlRect(fullDirtyTop),
+                    )
+                }
+                previewSeededCelId = strokeCelId
                 previewDirtyVersion = strokeDirtyVersion
+                incrementalPreviewDirty.reset()
+            } else if (previewDirtyVersion != strokeDirtyVersion) {
+                val incTop = incrementalPreviewDirty.toIntRect(canvasWidth, canvasHeight, padding = 2)
+                if (incTop != null) {
+                    val glScissor = topToGlRect(incTop)
+                    brushRenderer.blit(pv, cel, scissorRect = glScissor)
+                    brushRenderer.compositeScratchToCel(
+                        target = pv,
+                        scratch = scratch(),
+                        opacity = strokeOpacity,
+                        erase = brush.kind == BrushKind.ERASER,
+                        scissorRect = glScissor,
+                    )
+                }
+                previewDirtyVersion = strokeDirtyVersion
+                incrementalPreviewDirty.reset()
             }
             previewSurface = pv
         }

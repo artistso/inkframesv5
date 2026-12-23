@@ -1,27 +1,24 @@
-# InkFrame Studio 0.5.12 Release Notes
+# InkFrame Studio 0.5.13 Release Notes
 
-**InkFrame Studio · The Glass Horizon** — Energy efficiency, zero-allocation 120 Hz GL hot-path optimizations, ProCraft-inspired GPU hygiene, bug guards, rewritten README, structured milestone ROADMAP, and Play release validator compliance.
+**InkFrame Studio · The Glass Horizon** — Roadmap advancement delivering pointer-ID S Pen palm-lift ownership, held-cel preservation on cancelled/no-op edits, `GL_SCISSOR_TEST` incremental wet-stroke preview updates, input-to-photon latency telemetry, deflate-compressed undo snapshots (~10x–40x RAM savings), and atomic single-step structural layer Undo/Redo.
 
-## What's New & Fixed in 0.5.12
+## What's New & Fixed in 0.5.13
 
-- **Energy Efficiency & Zero-Allocation 120 Hz Draw Loop**:
-  - Hoisted reusable `coalescedSamples` in `CanvasRenderer.drainEvents`, `batchDabs` in `PaintEngine.extendStrokeBatch`, and `frameDraws` in `PaintEngine.composeAndPresent` to eliminate per-frame heap allocations.
-  - Added `strokeDirtyVersion` / `previewDirtyVersion` caching so wet-stroke preview surfaces are re-composited only when new dabs arrive, not on pan/zoom/UI redraws.
-  - Added `Compositor.flatten` fast-paths: skips invisible layers (`alpha <= 0.001`) and returns a single opaque normal untinted layer directly without an extra FBO clear or full-screen composite pass.
-  - Switched `BrushRenderer.stampToScratch` to `GL_STREAM_DRAW` buffer orphaning to avoid implicit pipeline stalls on tile-based mobile GPUs.
-  - Removed redundant temporary `FloatArray` copy during `Compositor` initialization.
-- **GPU Stalls, Hygiene & Defensive Guards**:
-  - Restored `StudioState.prepareActiveCel()` / `PreparedActiveCel.rollback()` (fixing the `v0.5.11` `StudioStatePlaybackTest` CI failure so cancelled strokes cleanly roll back newly reserved blank cels).
-  - Eliminated the redundant second full-canvas `glReadPixels` in `PaintEngine.transformSurface` by rewinding and reusing the already-transformed buffer for undo history.
-  - Explicitly cleared newly allocated `accumA`, `accumB`, `strokeScratch`, and `strokePreview` surfaces (inspired by `bearcraft-studios/procraft` Adreno GLES stale-texture hygiene).
-  - Added defense-in-depth `surfaceId < 0L` guards in `PaintEngine` (`beginStroke`, `floodFill`, `transformSurface`, `mergeSurfaceOnto`, `composeAndPresent`).
-- **Documentation & Release Validator**:
-  - Rewrote `README.md` with features, one-tap `REPORT` verification path, gestures table, architecture map, energy-efficiency design, build/verify commands, and open-source attribution (`bearcraft-studios/procraft`, Krita, MyPaint, OpenToonz, Pencil2D).
-  - Restructured `ROADMAP.md` into clear milestones (`v0.5.x` through `v1.0` plus beta campaign track) with status and acceptance criteria.
-  - Updated `PRIVACY.md` (`fully offline`), `docs/NATIVE_STATUS.md`, and `web/metadata.json` (`0.5.12` / `targetSdk 36`) so `tools/validate-play-release.mjs` passes cleanly.
+- **Pointer-ID S Pen Ownership & Held-Cel Preservation**:
+  - Added `StrokeContact` pointer-ID state machine in `CanvasView`: an S Pen or physical eraser stroke keeps ownership even when a resting palm touches down or lifts first (shifting Android pointer array indices), and consumes post-lift palm events so lifting the pen never triggers an accidental 2-finger Undo or pan.
+  - Preserved feather-light `0.0` S Pen contact pressure (`0.5` fallback applies only to non-pen touch devices) and captured final lift motion samples without zero-pressure drops.
+  - Added `StudioState.prepareStroke()` / `prepareSave()` staging so cancelled strokes, no-op erasers on blank paper, and unchanged flood fills never overwrite held frame exposures or consume Redo history, while immediate post-lift saves still capture newly committed cels.
+  - Deferred single-tap flood fill until `ACTION_UP` so a second finger landing turns cleanly into pinch/pan or 2-finger Undo, and guarded coincident pinch fingers in `ViewportTransform.applyGesture` against zero-scale `NaN`s.
+- **v0.6 Scissor Wet-Stroke Compositing & Input-to-Photon Telemetry**:
+  - Added `GL_SCISSOR_TEST` dirty-rect bounds to `BrushRenderer.blit` and `BrushRenderer.compositeScratchToCel` plus `incrementalPreviewDirty` tracking in `PaintEngine`: once a stroke seeds `preview`, subsequent 120 Hz frames update **only** the newly dirtied dab box instead of blitting the entire canvas.
+  - Eliminated the redundant full-canvas `compositeScratchToCel` draw and redundant post-write `glReadPixels` stall in `PaintEngine.endStroke` and `PaintEngine.floodFill`.
+  - Added `inputLatencyUs`, `peakLatencyUs`, and `undoKiB` readouts to `DrawingTelemetry` and the one-tap `REPORT` dialog.
+- **v0.7 / v0.8 Deflate-Compressed Undo Snapshots & Atomic Layer Undo/Redo**:
+  - Upgraded `StrokeSnapshot` with `Deflater.BEST_SPEED` compression (inspired by `bearcraft-studios/procraft` `canvas_history.rs`), reducing typical stroke undo RAM usage by 10x–40x with bit-exact round-trip inflation.
+  - Added `CompositeCommand` and unified structural layer history on `StudioState`: `addLayer`, `deleteLayer`, `duplicateLayer`, `moveLayerUp/Down/To`, and multi-frame `mergeLayerDown` (pixels + layer list together) are now undoable and redoable in a single step via 2-finger / 3-finger tap.
 
 ## Package Artifacts
 
-- `InkFrame-v0.5.12-signed.aab` — Google Play Store App Bundle (`com.inkframe.studio`, `minSdk 26`, `targetSdk 36`)
-- `InkFrame-v0.5.12-signed.apk` — Direct-install signed Android APK
+- `InkFrame-v0.5.13-signed.aab` — Google Play Store App Bundle (`com.inkframe.studio`, `minSdk 26`, `targetSdk 36`)
+- `InkFrame-v0.5.13-signed.apk` — Direct-install signed Android APK
 - `SHA256SUMS.txt` — SHA-256 verification checksums

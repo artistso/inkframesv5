@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import com.inkframe.core.common.Command
+import com.inkframe.core.common.UndoStack
 import com.inkframe.core.model.BlendMode
 import com.inkframe.core.model.Brush
 import com.inkframe.core.model.CanvasSpec
@@ -20,6 +22,7 @@ import com.inkframe.core.model.RecentColors
 import com.inkframe.core.model.RgbaColor
 import com.inkframe.core.model.Scene
 import com.inkframe.core.model.TimelineOps
+import com.inkframe.engine.gl.CompositeCommand
 import com.inkframe.engine.gl.PaintEngine
 import java.util.concurrent.atomic.AtomicLong
 
@@ -108,6 +111,19 @@ class StudioState : ViewModel() {
 
     // --- Engine wiring & thread-safe render snapshots ------------------------
 
+    private data class Target(val layer: String, val frame: Int)
+    private class Preview(val cel: Cel, var users: Int = 0) {
+        @Volatile var committed = false
+    }
+    private val previews = mutableMapOf<Target, Preview>()
+    private var document = Any()
+
+    /** Fallback history used in pure JVM unit tests when no GL [PaintEngine] is bound. */
+    private val fallbackStructuralHistory = UndoStack()
+
+    /** Dispatches Compose state mutations onto the UI thread when invoked from the GL thread. */
+    var postUiWork: ((() -> Unit) -> Unit)? = null
+
     private val surfaceIds = AtomicLong(1L)
     @Volatile private var engine: PaintEngine? = null
     var onUiInvalidate: (() -> Unit)? = null
@@ -131,9 +147,135 @@ class StudioState : ViewModel() {
     fun bindEngine(e: PaintEngine) {
         engine = e
         e.onHistoryChanged = {
-            canUndo = e.canUndo
-            canRedo = e.canRedo
+            runOnUiThreadOrInline {
+                canUndo = e.canUndo
+                canRedo = e.canRedo
+            }
             onUiInvalidate?.invoke()
+        }
+    }
+
+    private fun runOnUiThreadOrInline(block: () -> Unit) {
+        val dispatcher = postUiWork
+        if (dispatcher != null) dispatcher(block) else block()
+    }
+
+    private fun recordStructuralCommand(command: Command) {
+        val poster = postEngineWork
+        if (poster != null) {
+            poster { eng -> eng.pushAppliedCommand(command) }
+        } else {
+            fallbackStructuralHistory.pushAlreadyApplied(command)
+            canUndo = fallbackStructuralHistory.canUndo
+            canRedo = fallbackStructuralHistory.canRedo
+        }
+    }
+
+    /** Direct undo helper for unit tests when no [CanvasView] / [PaintEngine] is attached. */
+    fun undoStructuralFallback(): Boolean {
+        val ok = fallbackStructuralHistory.undo()
+        canUndo = fallbackStructuralHistory.canUndo
+        canRedo = fallbackStructuralHistory.canRedo
+        return ok
+    }
+
+    /** Direct redo helper for unit tests when no [CanvasView] / [PaintEngine] is attached. */
+    fun redoStructuralFallback(): Boolean {
+        val ok = fallbackStructuralHistory.redo()
+        canUndo = fallbackStructuralHistory.canUndo
+        canRedo = fallbackStructuralHistory.canRedo
+        return ok
+    }
+
+    /**
+     * Stages a wet stroke or fill into the live render snapshot without mutating the document's
+     * committed cels yet. If the stroke/fill is cancelled or changes zero pixels, the held
+     * exposure from an earlier frame stays intact and no blank cel is leaked.
+     */
+    internal fun prepareStroke(): CanvasView.StrokeConfig {
+        val layer = activeLayer
+        if (layer.locked) return CanvasView.StrokeConfig(-1L, brush, color, isLayerLocked = true)
+        val original = layer.cels[currentFrame]
+        val target = Target(layer.id, currentFrame)
+        val session = document
+        val owner = engine
+        val generation = owner?.documentGeneration
+        val preview = if (original == null) {
+            previews.getOrPut(target) {
+                Preview(Cel(surfaceId = surfaceIds.getAndIncrement()))
+            }
+        } else {
+            null
+        }
+        if (preview != null) preview.users++
+        val cel = original ?: checkNotNull(preview).cel
+        refreshRenderSnapshot()
+        var resolved = false
+        return CanvasView.StrokeConfig(
+            targetSurfaceId = cel.surfaceId,
+            brush = brush,
+            color = color,
+            isLayerLocked = false,
+            onPixelsCommitted = { preview?.committed = true },
+        ) finish@{ changed ->
+            if (resolved || document !== session) return@finish false
+            resolved = true
+            val current = scene.layerById(target.layer)
+            val installed = current?.cels?.get(target.frame)
+            val accepted = changed && current != null && target.frame in 0 until scene.frameCount &&
+                (installed?.surfaceId == cel.surfaceId || (preview != null && installed == null))
+            if (preview != null && --preview.users == 0) {
+                previews.remove(target)
+                if (!accepted && installed == null) {
+                    postEngineWork?.invoke { gl ->
+                        if (gl === owner && gl.documentGeneration == generation) {
+                            gl.releaseSurface(cel.surfaceId)
+                        }
+                    }
+                }
+            }
+            if (accepted && (installed == null || !current.visible)) {
+                // Auto-unhide hidden layers only when real pixels were committed.
+                updateLayer(target.layer) { it.copy(visible = true, cels = it.cels + (target.frame to cel)) }
+            } else {
+                refreshRenderSnapshot()
+            }
+            onUiInvalidate?.invoke()
+            accepted
+        }
+    }
+
+    /**
+     * Snapshot on UI, resolve on GL after earlier End/Fill events. A save immediately
+     * after pen lift includes the completed stroke even if its UI callback is still queued.
+     */
+    internal fun prepareSave(source: Project): () -> Project {
+        if (previews.isEmpty() || source !== project) return { source }
+        val pending = previews.toList()
+        return {
+            val ready = pending.filter { it.second.committed }
+            if (ready.isEmpty()) {
+                source
+            } else {
+                source.copy(
+                    scenes = source.scenes.map { sc ->
+                        if (sc !== source.activeScene) {
+                            sc
+                        } else {
+                            sc.copy(
+                                layers = sc.layers.map { layer ->
+                                    val additions = ready.filter { (target, _) ->
+                                        target.layer == layer.id &&
+                                            target.frame in 0 until sc.frameCount &&
+                                            target.frame !in layer.cels
+                                    }.associate { (target, pv) -> target.frame to pv.cel }
+                                    if (additions.isEmpty()) layer else layer.copy(visible = true, cels = layer.cels + additions)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
         }
     }
 
@@ -165,7 +307,7 @@ class StudioState : ViewModel() {
             return PreparedActiveCel(existing.surfaceId, wasCreated = false) {}
         }
         val layerId = layer.id
-        val sid = surfaceIds.getAndIncrement()
+        val sid = previews[Target(layerId, frame)]?.cel?.surfaceId ?: surfaceIds.getAndIncrement()
         updateLayer(layerId) { it.copy(cels = it.cels + (frame to Cel(surfaceId = sid))) }
         refreshRenderSnapshot()
         return PreparedActiveCel(sid, wasCreated = true) {
@@ -202,7 +344,7 @@ class StudioState : ViewModel() {
                 }
                 for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
             }
-            val cel = layer.celAt(currentFrame) ?: continue
+            val cel = previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame) ?: continue
             specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
         }
         return specs
@@ -230,6 +372,11 @@ class StudioState : ViewModel() {
     }
 
     fun replaceProject(loaded: Project) {
+        document = Any()
+        previews.clear()
+        fallbackStructuralHistory.clear()
+        canUndo = false
+        canRedo = false
         // Cel clipboard entries are engine surface references. Any project replacement may
         // reset or recreate the engine, so retaining them would produce phantom paste cels.
         clipboardCel = null
@@ -343,17 +490,69 @@ class StudioState : ViewModel() {
 
     fun adjustCurrentHold(delta: Int) = setCurrentHold(currentHold + delta)
 
+    private fun restoreLayerSnapshot(layers: List<Layer>, nextActiveLayerId: String) {
+        runOnUiThreadOrInline {
+            updateScene { it.copy(layers = layers) }
+            activeLayerId = nextActiveLayerId
+            refreshRenderSnapshot()
+            onUiInvalidate?.invoke()
+        }
+    }
+
+    private fun pushLayerStructureEdit(
+        label: String,
+        beforeLayers: List<Layer>,
+        beforeActiveId: String,
+        afterLayers: List<Layer>,
+        afterActiveId: String,
+    ) {
+        if (beforeLayers == afterLayers && beforeActiveId == afterActiveId) return
+        val session = document
+        recordStructuralCommand(
+            object : Command {
+                override val label: String = label
+                override fun apply() {
+                    if (document === session) restoreLayerSnapshot(afterLayers, afterActiveId)
+                }
+                override fun revert() {
+                    if (document === session) restoreLayerSnapshot(beforeLayers, beforeActiveId)
+                }
+            },
+        )
+    }
+
     fun addLayer(name: String = "Layer ${scene.layers.size + 1}") {
+        val beforeLayers = scene.layers
+        val beforeActive = activeLayerId
         val layer = Layer(name = name)
         updateScene { it.copy(layers = it.layers + layer) }
         activeLayerId = layer.id
+        pushLayerStructureEdit("Add Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
     }
 
     // --- Layer management ----------------------------------------------------
 
-    fun moveLayerUp(id: String) = updateScene { LayerOps.moveUp(it, id) }
-    fun moveLayerDown(id: String) = updateScene { LayerOps.moveDown(it, id) }
-    fun moveLayerTo(id: String, toIndex: Int) = updateScene { LayerOps.moveTo(it, id, toIndex) }
+    fun moveLayerUp(id: String) {
+        val beforeLayers = scene.layers
+        val beforeActive = activeLayerId
+        updateScene { LayerOps.moveUp(it, id) }
+        pushLayerStructureEdit("Move Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
+    }
+
+    fun moveLayerDown(id: String) {
+        val beforeLayers = scene.layers
+        val beforeActive = activeLayerId
+        updateScene { LayerOps.moveDown(it, id) }
+        pushLayerStructureEdit("Move Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
+    }
+
+    fun moveLayerTo(id: String, toIndex: Int) {
+        val beforeLayers = scene.layers
+        val beforeActive = activeLayerId
+        updateScene { LayerOps.moveTo(it, id, toIndex) }
+        pushLayerStructureEdit("Reorder Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
+    }
+
     fun renameLayer(id: String, name: String) = updateScene { LayerOps.rename(it, id, name) }
     fun toggleLayerVisible(id: String) = updateScene { LayerOps.toggleVisible(it, id) }
     fun toggleLayerLocked(id: String) = updateScene { LayerOps.toggleLocked(it, id) }
@@ -362,7 +561,9 @@ class StudioState : ViewModel() {
 
     fun duplicateLayer(id: String) {
         val source = scene.layerById(id) ?: return
-        val clonedPairs = ArrayList< Pair<Long, Long> >()
+        val beforeLayers = scene.layers
+        val beforeActive = activeLayerId
+        val clonedPairs = ArrayList<Pair<Long, Long>>()
         val newCels = source.cels.mapValues { (_, cel) ->
             val dstId = surfaceIds.getAndIncrement()
             clonedPairs.add(cel.surfaceId to dstId)
@@ -380,18 +581,36 @@ class StudioState : ViewModel() {
             sc.copy(layers = mutable)
         }
         activeLayerId = copy.id
-        if (clonedPairs.isNotEmpty()) {
-            postEngineWork?.invoke { eng ->
+        val afterLayers = scene.layers
+        val afterActive = activeLayerId
+        val session = document
+        val structureCmd = object : Command {
+            override val label: String = "Duplicate Layer"
+            override fun apply() {
+                if (document === session) restoreLayerSnapshot(afterLayers, afterActive)
+            }
+            override fun revert() {
+                if (document === session) restoreLayerSnapshot(beforeLayers, beforeActive)
+            }
+        }
+        val poster = postEngineWork
+        if (poster != null) {
+            poster { eng ->
                 for ((srcId, dstId) in clonedPairs) {
                     eng.cloneSurface(srcId, dstId)
                 }
+                eng.pushAppliedCommand(structureCmd)
             }
+        } else {
+            recordStructuralCommand(structureCmd)
         }
     }
 
     fun mergeLayerDown(id: String): Boolean {
         val idx = LayerOps.indexOf(scene, id)
         if (idx <= 0) return false
+        val beforeLayers = scene.layers
+        val beforeActive = activeLayerId
         val upper = scene.layers[idx]
         val lower = scene.layers[idx - 1]
         val mergeOps = ArrayList<Pair<Long, Long>>()
@@ -410,10 +629,24 @@ class StudioState : ViewModel() {
             sc.copy(layers = remaining)
         }
         activeLayerId = updatedLower.id
-        if (mergeOps.isNotEmpty()) {
-            postEngineWork?.invoke { eng ->
+        val afterLayers = scene.layers
+        val afterActive = activeLayerId
+        val session = document
+        val structureCmd = object : Command {
+            override val label: String = "Merge Layer"
+            override fun apply() {
+                if (document === session) restoreLayerSnapshot(afterLayers, afterActive)
+            }
+            override fun revert() {
+                if (document === session) restoreLayerSnapshot(beforeLayers, beforeActive)
+            }
+        }
+        val poster = postEngineWork
+        if (poster != null) {
+            poster { eng ->
+                val subCommands = ArrayList<Command>(mergeOps.size + 1)
                 for ((lowerSid, upperSid) in mergeOps) {
-                    eng.mergeSurfaceOnto(
+                    val pixelCmd = eng.mergeSurfaceCommand(
                         lowerSurfaceId = lowerSid,
                         upperSurfaceId = upperSid,
                         lowerOpacity = 1f,
@@ -421,16 +654,26 @@ class StudioState : ViewModel() {
                         upperOpacity = upper.opacity,
                         upperBlendOrdinal = upper.blendMode.ordinal,
                     )
+                    if (pixelCmd != null) subCommands.add(pixelCmd)
                 }
+                subCommands.add(structureCmd)
+                eng.pushAppliedCommand(CompositeCommand(subCommands, label = "Merge Layer"))
             }
+        } else {
+            recordStructuralCommand(structureCmd)
         }
         return true
     }
 
     fun deleteLayer(id: String) {
+        if (scene.layers.size <= 1) return
+        val beforeLayers = scene.layers
+        val beforeActive = activeLayerId
         val nextActive = LayerOps.activeAfterDelete(scene, id, activeLayerId)
         updateScene { LayerOps.delete(it, id) }
         activeLayerId = nextActive
+        // GPU surfaces of the deleted layer are kept alive so 2-finger Undo restores artwork immediately.
+        pushLayerStructureEdit("Delete Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
     }
 
     fun updateBrush(transform: (Brush) -> Brush) {

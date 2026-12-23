@@ -1,7 +1,7 @@
 # InkFrame native Android status
 
 Status: **binding current repository status**  
-Last reviewed: 2026-12-22
+Last reviewed: 2026-12-23
 
 InkFrame Android development is now a **native Kotlin / Jetpack Compose / OpenGL ES** application.
 
@@ -12,7 +12,7 @@ The Android application must not be described as a WebView wrapper, a browser ru
 - Production package: `com.inkframe.studio`
 - QA package: `com.inkframe.studio.qa`
 - Native metadata source: `gradle/inkframe-app.properties`
-- Current native version line: `0.5.12`
+- Current native version line: `0.5.13`
 - Current Android target SDK: API 36
 - Minimum Android version: API 26
 - Application shell: Kotlin + Jetpack Compose

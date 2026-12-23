@@ -107,7 +107,7 @@ class CanvasRenderer(
     override fun onDrawFrame(gl: GL10?) {
         val e = engine ?: return
         val startNs = System.nanoTime()
-        drainEvents(e)
+        val latestInputTimeMs = drainEvents(e)
         val specs = sceneProvider()
         val background = backgroundColorProvider()
         // Always re-bind the default window framebuffer before clearing; drainEvents() binds
@@ -128,11 +128,22 @@ class CanvasRenderer(
         )
         val durationUs = ((System.nanoTime() - startNs) / 1_000L).coerceAtLeast(1L)
         telemetry.recordFrame(specs.size, durationUs)
+        if (latestInputTimeMs > 0L) {
+            val nowUptimeMs = android.os.SystemClock.uptimeMillis()
+            val latencyMs = nowUptimeMs - latestInputTimeMs
+            if (latencyMs in 0L..1_000L) {
+                telemetry.recordInputLatencyUs((latencyMs * 1_000L).coerceAtLeast(durationUs))
+            }
+        }
         pollGlError("onDrawFrame")
     }
 
-    private fun drainEvents(e: PaintEngine) {
+    private fun drainEvents(e: PaintEngine): Long {
         coalescedSamples.clear()
+        var latestEventTimeMs = 0L
+        fun noteSample(sample: InputSample) {
+            if (sample.timeMs > latestEventTimeMs) latestEventTimeMs = sample.timeMs
+        }
         fun flushCoalescedSamples() {
             if (coalescedSamples.isNotEmpty()) {
                 e.extendStrokeBatch(coalescedSamples)
@@ -144,10 +155,17 @@ class CanvasRenderer(
             val ev = events.poll() ?: break
             didMutateGl = true
             when (ev) {
-                is EngineEvent.Extend -> coalescedSamples.add(ev.sample)
-                is EngineEvent.ExtendBatch -> coalescedSamples.addAll(ev.samples)
+                is EngineEvent.Extend -> {
+                    noteSample(ev.sample)
+                    coalescedSamples.add(ev.sample)
+                }
+                is EngineEvent.ExtendBatch -> {
+                    for (i in ev.samples.indices) noteSample(ev.samples[i])
+                    coalescedSamples.addAll(ev.samples)
+                }
                 is EngineEvent.Begin -> {
                     flushCoalescedSamples()
+                    noteSample(ev.sample)
                     e.beginStroke(ev.surfaceId, ev.brush, ev.color, ev.sample)
                 }
                 is EngineEvent.End -> {
@@ -170,6 +188,7 @@ class CanvasRenderer(
         }
         flushCoalescedSamples()
         if (didMutateGl) pollGlError("drainEvents")
+        return latestEventTimeMs
     }
 
     private fun pollGlError(op: String) {

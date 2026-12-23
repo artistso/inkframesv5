@@ -147,5 +147,11 @@ class ViewportTransformTest {
         // Both fingers at same point -> zero-length vector -> no-op.
         val same = Vec2(5f, 5f)
         assertEquals(t, t.applyGesture(same, same, Vec2(9f, 9f), Vec2(9f, 9f)))
+
+        // Separated previous fingers pinching onto identical current coordinates must not produce 0 scale / NaN.
+        val pinchedToZero = t.applyGesture(Vec2(10f, 10f), Vec2(30f, 10f), same, same)
+        assertEquals(t, pinchedToZero)
+        val clamped = pinchedToZero.withScaleClamped(0.1f, 16f, 5f, 5f)
+        assertTrue(clamped.inverseCoeffs().none { it.isNaN() })
     }
 }

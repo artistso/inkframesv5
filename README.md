@@ -51,7 +51,7 @@ InkFrame Studio is currently in **closed beta**. Physical S Pen verification on 
 Install via ADB:
 
 ```bash
-adb install -r InkFrame-v0.5.12-signed.apk
+adb install -r InkFrame-v0.5.13-signed.apk
 ```
 
 ### One-tap drawing verification (`REPORT`)
@@ -61,9 +61,9 @@ After drawing a stroke on the tablet, tap the top-left `REPORT` pill and check:
 - `committed >= 1`
 - `pts > 0`
 - `nonZeroPx > 0`
-- `canUndo = true`
+- `canUndo = true` (`undoKiB` reports compressed undo RAM)
 - `gl = NONE` and `engine = NONE`
-- `frameUs` within the 120 Hz budget (`8333 µs`)
+- `frameUs` within the 120 Hz budget (`8333 µs`), plus `inputLatencyUs` / `peakLatencyUs`
 
 ---
 
@@ -73,7 +73,7 @@ After drawing a stroke on the tablet, tap the top-left `REPORT` pill and check:
 |---|---|
 | S Pen / 1-finger drag | Draw (or erase with S Pen barrel/tail eraser) |
 | 2-finger pinch / drag / twist | Simultaneous zoom, pan, and 360° canvas rotation |
-| 2-finger tap | Undo |
+| 2-finger tap | Undo (strokes, fills, transforms, and layer add/delete/duplicate/reorder/merge) |
 | 3-finger tap | Redo |
 | Drag child puck off spiral | Pin independently on screen (persisted) |
 | Drag pinned puck near parent | Re-attach to golden spiral |
@@ -122,9 +122,10 @@ Designed for sustained drawing on tablet batteries within an **8.33 ms (120 Hz)*
 
 - **Render-on-demand (`RENDERMODE_WHEN_DIRTY`)**: zero GPU draw frames while the artist is thinking or idle.
 - **Zero-allocation draw drain**: `CanvasRenderer` and `PaintEngine` reuse sample batches, dab lists, and compositor `LayerDraw` lists across frames.
-- **Dirty-version preview caching**: wet-stroke `preview` surface is re-composited only when new dabs arrive, not on pure pan/zoom/UI redraws.
+- **Incremental `GL_SCISSOR_TEST` wet-stroke preview**: once seeded for the active cel, 120 Hz preview updates blit and composite **only** the newly dirtied dab box rather than the full canvas.
+- **Deflate-compressed undo snapshots**: `StrokeSnapshot` packs RGBA8 dirty rectangles with `Deflater.BEST_SPEED` (~10x–40x smaller RAM footprint, sub-ms inflate).
 - **Fast-path compositing**: `Compositor.flatten` skips invisible layers (`alpha <= 0.001`) and returns a single opaque normal untinted layer directly without an extra FBO clear or fragment shader pass.
-- **Reduced GPU→CPU stalls**: `transformSurface` reuses its already-computed transformed buffer for undo history instead of issuing a second full-canvas `glReadPixels`.
+- **Zero post-write GPU→CPU stalls**: `endStroke`, `floodFill`, and `transformSurface` reuse their already-computed buffers for undo history instead of issuing a second `glReadPixels`.
 - **VBO buffer orphaning**: `BrushRenderer.stampToScratch` uses `GL_STREAM_DRAW` orphaning to avoid implicit pipeline stalls on tile-based mobile GPUs.
 - **Shader-based copies**: preserves shader blits over `glCopyTexSubImage2D` to avoid copy-after-draw bugs on PowerVR/Adreno GLES drivers.
 

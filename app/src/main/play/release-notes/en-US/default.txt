@@ -1,4 +1,4 @@
-InkFrame Studio 0.5.12 — Energy Efficiency, Hot-Path Optimization & Docs:
-• Zero-allocation GL draw drain, reusable sample/dab/layer lists & wet-stroke preview caching for lower battery draw at 120 Hz
-• Compositor single-layer fast-path, invisible-layer skip, VBO orphaning & reduced GPU readback stalls in transformSurface
-• Adreno GLES stale-texture hygiene, invalid surfaceId guards, rewritten README, structured ROADMAP & Play validator fixes
+InkFrame Studio 0.5.13 — S Pen Palm-Lift Ownership, Scissor GL, Compressed Undo & Layer Undo:
+• Pointer-ID S Pen/eraser ownership across palm lift, held-cel preservation on cancelled/no-op strokes & coincident-pinch NaN guard
+• Incremental GL_SCISSOR_TEST wet-stroke preview updates, zero post-write glReadPixels stalls & input-to-photon latency in REPORT
+• Deflate-compressed undo snapshots (10x–40x less RAM) + atomic 1-step Undo/Redo for add, delete, duplicate, reorder & merge layers

@@ -133,15 +133,7 @@ internal fun ClosedBetaStage(
                             canvasHeight = state.project.canvas.heightPx,
                             sceneProvider = { state.drawSpecsSnapshot },
                             backgroundColorProvider = { state.backgroundColorSnapshot },
-                            strokeConfig = {
-                                val locked = state.activeLayer.locked
-                                CanvasView.StrokeConfig(
-                                    targetSurfaceId = if (locked) -1L else state.ensureActiveCel(),
-                                    brush = state.brush,
-                                    color = state.color,
-                                    isLayerLocked = locked,
-                                )
-                            },
+                            strokeConfig = state::prepareStroke,
                             onEngineReady = state::bindEngine,
                         ).also { view ->
                             hostView = view
@@ -151,12 +143,14 @@ internal fun ClosedBetaStage(
                             view.onRequestDisallowIntercept = { disallow -> disallowIntercept(disallow) }
                             view.onCanvasTouchBegan = onCanvasTouchBegan
                             view.onLockedLayerTouch = onLockedLayerTouch
+                            state.postUiWork = { block -> view.post(block) }
                             state.onUiInvalidate = { view.post { view.requestRender() } }
                             state.postEngineWork = { block -> view.runOnEngine(block) }
                             view.onViewportChanged = { scale, rotationRad ->
                                 view.post { state.setViewportMetrics(scale, rotationRad) }
                             }
                             view.onContextRestored = { view.requestRender() }
+                            view.prepareSave = state::prepareSave
                             view.onArtworkChanged = onArtworkChanged
                             view.onColorSampled = { sampled ->
                                 state.eyedropperActive = false

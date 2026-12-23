@@ -80,4 +80,43 @@ class StudioStateLayerAndVisibilityTest {
         assertEquals(1024, loaded.canvas.widthPx)
         assertEquals(listOf("header:1024x768", "decode:$sid"), events)
     }
+
+    @Test
+    fun structuralLayerOperationsAreUndoableAndRedoableInOneStep() {
+        val state = StudioState()
+        val baseId = state.activeLayerId
+
+        // 1. Add layer + undo + redo
+        state.addLayer("Sketch")
+        val sketchId = state.activeLayerId
+        assertEquals(2, state.scene.layers.size)
+        assertTrue(state.canUndo)
+        assertTrue(state.undoStructuralFallback())
+        assertEquals(1, state.scene.layers.size)
+        assertEquals(baseId, state.activeLayerId)
+        assertTrue(state.canRedo)
+        assertTrue(state.redoStructuralFallback())
+        assertEquals(2, state.scene.layers.size)
+        assertEquals(sketchId, state.activeLayerId)
+
+        // 2. Reorder + undo
+        state.moveLayerTo(sketchId, 0)
+        assertEquals(sketchId, state.scene.layers.first().id)
+        assertTrue(state.undoStructuralFallback())
+        assertEquals(baseId, state.scene.layers.first().id)
+
+        // 3. Delete layer + undo restores layer & active selection
+        state.deleteLayer(sketchId)
+        assertEquals(1, state.scene.layers.size)
+        assertTrue(state.undoStructuralFallback())
+        assertEquals(2, state.scene.layers.size)
+        assertEquals(sketchId, state.activeLayerId)
+
+        // 4. Merge layer down + undo restores both layers
+        assertTrue(state.mergeLayerDown(sketchId))
+        assertEquals(1, state.scene.layers.size)
+        assertTrue(state.undoStructuralFallback())
+        assertEquals(2, state.scene.layers.size)
+        assertEquals(sketchId, state.activeLayerId)
+    }
 }

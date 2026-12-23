@@ -6,6 +6,18 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+## [0.5.13] — 2026-12-23
+
+### Added & Optimized — Roadmap Advancement (v0.5.x + v0.6 + v0.7 + v0.8 slices)
+- **Pointer-ID S Pen ownership across palm touch & lift (`StrokeContact`)**: S Pen tip and physical eraser contacts own their pointer ID (never array index `0`), surviving palm lift-first array shifts and consuming post-lift palm motion so lifting the pen never triggers accidental 2-finger Undo or viewport pan. Preserves `0.0` feather-light pen pressure and captures lift-event endpoints.
+- **Held-cel preservation & lift-time save staging (`StudioState.prepareStroke` / `prepareSave`)**: Wet strokes and fills stage into live render previews and publish to the document only when pixels actually change. Cancelled strokes, erasers on blank paper, and unchanged fills preserve held frame exposures without leaking blank cels or consuming Redo.
+- **Incremental `GL_SCISSOR_TEST` wet-stroke preview compositing**: Once a stroke seeds `preview`, subsequent 120 Hz frames update only the newly dirtied dab box (`incrementalPreviewDirty`) via `glScissor` in `BrushRenderer.blit` and `compositeScratchToCel`, cutting mobile tile-GPU fillrate during fast drawing.
+- **Zero post-write `glReadPixels` stalls on stroke/fill commit**: `PaintEngine.endStroke` and `PaintEngine.floodFill` skip no-effect commits and reuse the already-computed pixel buffers for undo history instead of stalling the GPU with a second readback.
+- **Input-to-photon latency & compressed undo telemetry**: `CanvasRenderer` and `DrawingTelemetry` track `inputLatencyUs`, `peakLatencyUs`, and `undoKiB` directly inside the one-tap `REPORT` readout.
+- **Deflate-compressed undo snapshots (`StrokeSnapshot`)**: Compresses dirty-rect RGBA8 undo snapshots with `Deflater.BEST_SPEED` (inspired by `bearcraft-studios/procraft` `canvas_history.rs`), reducing typical stroke undo RAM usage by ~10x–40x with bit-exact round-trip inflation.
+- **Atomic single-step structural layer Undo/Redo (`CompositeCommand`)**: `addLayer`, `deleteLayer`, `duplicateLayer`, `moveLayerUp/Down/To`, and multi-frame `mergeLayerDown` (pixels + layer list together) share the unified Undo/Redo timeline.
+- **Navigation guards**: Guarded coincident current pinch fingers in `ViewportTransform.applyGesture` against zero-scale `NaN`s and gated two-finger pan on `MultiFingerTapDetector.canContinuePan` beyond touch slop.
+
 ## [0.5.12] — 2026-12-22
 
 ### Performance, Energy Efficiency & GPU Hygiene

@@ -2,6 +2,7 @@ package com.inkframe.engine.gl
 
 import android.content.Context
 import android.opengl.GLES30
+import com.inkframe.core.common.IntRect
 import com.inkframe.core.model.Brush
 import java.nio.FloatBuffer
 
@@ -138,8 +139,18 @@ class BrushRenderer(context: Context) {
      * [opacity]. When [erase] is true the scratch coverage is subtracted from the
      * target's alpha (eraser); otherwise it is painted source-over.
      */
-    fun compositeScratchToCel(target: GlSurface, scratch: GlSurface, opacity: Float, erase: Boolean) {
+    fun compositeScratchToCel(
+        target: GlSurface,
+        scratch: GlSurface,
+        opacity: Float,
+        erase: Boolean,
+        scissorRect: IntRect? = null,
+    ) {
         target.bind()
+        if (scissorRect != null) {
+            GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+            GLES30.glScissor(scissorRect.x, scissorRect.y, scissorRect.w, scissorRect.h)
+        }
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
         if (erase) {
@@ -160,15 +171,24 @@ class BrushRenderer(context: Context) {
         GLES30.glUniform1i(oStroke, 0)
         GLES30.glUniform1f(oOpacity, opacity.coerceIn(0f, 1f))
         drawQuad(overlayProgram)
+        if (scissorRect != null) {
+            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
     /**
      * Copies [src]'s pixels into [dst], replacing them (blend disabled). Used to seed a
      * stroke preview surface from the untouched cel before overlaying the wet stroke.
+     * When [scissorRect] is non-null (in GL bottom-left coordinates), only that sub-region
+     * is updated so tile-based mobile GPUs skip untouched canvas tiles.
      */
-    fun blit(dst: GlSurface, src: GlSurface) {
+    fun blit(dst: GlSurface, src: GlSurface, scissorRect: IntRect? = null) {
         dst.bind()
+        if (scissorRect != null) {
+            GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+            GLES30.glScissor(scissorRect.x, scissorRect.y, scissorRect.w, scissorRect.h)
+        }
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glUseProgram(overlayProgram)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -176,6 +196,9 @@ class BrushRenderer(context: Context) {
         GLES30.glUniform1i(oStroke, 0)
         GLES30.glUniform1f(oOpacity, 1f)
         drawQuad(overlayProgram)
+        if (scissorRect != null) {
+            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
     }
 
