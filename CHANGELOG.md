@@ -9,7 +9,7 @@ semantic versioning once it reaches a public release.
 ### Fixed — Drawing
 - The eraser now honours brush opacity when the stroke is committed. Before, a half-opacity eraser removed everything.
 - Soft and translucent strokes no longer look too dark until the pen lifts. The live preview (`stroke_preview.frag`) uses the same straight-alpha formula as the committed pixels and includes colour alpha.
-- Undoing the first stroke on a held frame also removes the drawing it created, so the held artwork shows again.
+- Undoing the first stroke on a held frame also removes the drawing it created, so the held artwork shows again. Undo still wins if it arrives before the UI finish callback installs that cel.
 - Undoing and redoing "add layer, then draw" brings the drawing back. The redone layer used to come back empty.
 - One failed edit no longer stops all rendering. The render thread recovers, and stops only after three failed frames in a row.
 
@@ -42,7 +42,7 @@ semantic versioning once it reaches a public release.
 
 ### Changed — Report and documentation
 - `REPORT` adds `noChange`, `p95FrameUs` and `p95LatencyUs`, so every attempted stroke has an outcome and one slow frame does not hide typical performance. `undoKiB` now falls when history is dropped.
-- Rewrote `README.md` for artists and contributors, and restructured `ROADMAP.md` around one active milestone with measurable exit checks.
+- `README.md` and `ROADMAP.md` keep the 0.5.14 closed-beta wording, feature list, and milestone direction.
 
 ## [0.5.14] — 2026-12-23
 

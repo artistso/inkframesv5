@@ -77,6 +77,26 @@ class StudioStateHistoryTest {
     }
 
     @Test
+    fun undoBeforeFinishDoesNotInstallAHeldFrameCel() {
+        val state = state()
+        val held = state.ensureActiveCel()
+        state.insertFrame()
+        val stroke = state.prepareStroke()
+        stroke.onPixelsCommitted()
+        val command = state.placeCelCommand(
+            state.activeLayerId,
+            state.currentFrame,
+            Cel(surfaceId = stroke.targetSurfaceId),
+        )
+
+        command.revert()
+        assertFalse(stroke.finish(true))
+        assertEquals(held, state.drawSpecsSnapshot.last().surfaceId)
+        assertFalse(state.hasCelAtCurrentFrame)
+        assertFalse(state.prepareSave(state.project)().activeScene!!.layers.first().cels.containsKey(state.currentFrame))
+    }
+
+    @Test
     fun oldHistoryCannotChangeAReplacedProject() {
         val state = state()
         val command = state.placeCelCommand(state.activeLayerId, 0, Cel(surfaceId = 5L))

@@ -125,6 +125,8 @@ class StudioState : ViewModel() {
     private data class Target(val layer: String, val frame: Int)
     private class Preview(val cel: Cel, var users: Int = 0) {
         @Volatile var committed = false
+        /** Set when Undo removes this stroke's new cel before the UI finish callback runs. */
+        @Volatile var undone = false
     }
     private val previews = mutableMapOf<Target, Preview>()
     private var document = Any()
@@ -239,6 +241,7 @@ class StudioState : ViewModel() {
             val current = scene.layerById(target.layer)
             val installed = current?.cels?.get(target.frame)
             val accepted = changed && current != null && target.frame in 0 until scene.frameCount &&
+                preview?.undone != true &&
                 (installed?.surfaceId == cel.surfaceId || (preview != null && installed == null))
             if (preview != null && --preview.users == 0) {
                 previews.remove(target)
@@ -269,7 +272,7 @@ class StudioState : ViewModel() {
         if (previews.isEmpty() || source !== project) return { source }
         val pending = previews.toList()
         return {
-            val ready = pending.filter { it.second.committed }
+            val ready = pending.filter { it.second.committed && !it.second.undone }
             if (ready.isEmpty()) {
                 source
             } else {
@@ -576,6 +579,8 @@ class StudioState : ViewModel() {
     /** The timeline half of a stroke that had to create its own cel. */
     internal fun placeCelCommand(layerId: String, frame: Int, cel: Cel): Command {
         val session = document
+        fun previewForCel(): Preview? =
+            previews[Target(layerId, frame)]?.takeIf { it.cel.surfaceId == cel.surfaceId }
         fun edit(transform: (Layer) -> Layer) = runOnUiThreadOrInline {
             if (document === session) {
                 updateLayer(layerId, transform)
@@ -585,11 +590,15 @@ class StudioState : ViewModel() {
         return object : Command {
             override val label: String = "Place Cel"
             override fun apply() = edit { layer ->
+                previewForCel()?.undone = false
                 if (frame in layer.cels) layer else layer.copy(cels = layer.cels + (frame to cel))
             }
 
             // Removing the cel, not just its pixels, lets an earlier held drawing show again.
+            // Undo can arrive after the GL commit and before finish() installs the cel, so the
+            // preview is marked even when the layer does not hold that cel yet.
             override fun revert() = edit { layer ->
+                previewForCel()?.undone = true
                 if (layer.cels[frame]?.surfaceId == cel.surfaceId) layer.copy(cels = layer.cels - frame) else layer
             }
         }
