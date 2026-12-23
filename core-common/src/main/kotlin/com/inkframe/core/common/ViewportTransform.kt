@@ -99,6 +99,10 @@ data class ViewportTransform(
         return preCompose(k, 0f, pivotX - k * pivotX, pivotY - k * pivotY)
     }
 
+    /** Keep the same artwork point at the centre after a manual pan, zoom or rotation. */
+    fun resized(oldWidth: Float, oldHeight: Float, width: Float, height: Float): ViewportTransform =
+        pan((width - oldWidth) * 0.5f, (height - oldHeight) * 0.5f)
+
     companion object {
         val IDENTITY = ViewportTransform(1f, 0f, 0f, 0f)
 

@@ -125,11 +125,15 @@ class CanvasView(
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
+        val oldW = viewW
+        val oldH = viewH
         viewW = w.toFloat()
         viewH = h.toFloat()
         if (!viewportInitialized || !userModifiedViewport) {
             viewportInitialized = true
             viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+        } else if (oldW > 1f && oldH > 1f) {
+            viewport = viewport.resized(oldW, oldH, viewW, viewH)
         }
         glThread?.shutdown()
         glThread = GlRenderThread(surface, w, h).also {
@@ -140,11 +144,15 @@ class CanvasView(
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
+        val oldW = viewW
+        val oldH = viewH
         viewW = w.toFloat()
         viewH = h.toFloat()
         if (!viewportInitialized || !userModifiedViewport) {
             viewportInitialized = true
             viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+        } else if (oldW > 1f && oldH > 1f) {
+            viewport = viewport.resized(oldW, oldH, viewW, viewH)
         }
         glThread?.onSizeChanged(w, h)
     }
@@ -556,11 +564,16 @@ class CanvasView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        val oldW = viewW
+        val oldH = viewH
         viewW = w.toFloat().coerceAtLeast(1f)
         viewH = h.toFloat().coerceAtLeast(1f)
         if (!viewportInitialized || !userModifiedViewport) {
             viewportInitialized = true
             viewport = ViewportTransform.fit(canvasW, canvasH, viewW, viewH)
+            requestRender()
+        } else if (oldW > 1f && oldH > 1f && (oldW != viewW || oldH != viewH)) {
+            viewport = viewport.resized(oldW, oldH, viewW, viewH)
             requestRender()
         }
     }

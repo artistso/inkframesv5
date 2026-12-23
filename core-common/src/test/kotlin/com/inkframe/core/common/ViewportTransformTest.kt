@@ -154,4 +154,16 @@ class ViewportTransformTest {
         val clamped = pinchedToZero.withScaleClamped(0.1f, 16f, 5f, 5f)
         assertTrue(clamped.inverseCoeffs().none { it.isNaN() })
     }
+
+    @Test
+    fun resized_keepsTheSameArtworkPointAtTheViewCentre() {
+        val zoomed = ViewportTransform.fit(100f, 100f, 400f, 200f)
+            .pan(40f, -18f)
+            .applyGesture(Vec2(200f, 100f), Vec2(260f, 100f), Vec2(200f, 100f), Vec2(240f, 40f))
+        val before = zoomed.viewToCanvas(Vec2(200f, 100f))
+        val after = zoomed.resized(400f, 200f, 500f, 260f)
+        assertVec(before, after.viewToCanvas(Vec2(250f, 130f)))
+        assertEquals(zoomed.scale, after.scale, eps)
+        assertEquals(zoomed.rotation, after.rotation, eps)
+    }
 }

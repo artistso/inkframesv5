@@ -75,4 +75,21 @@ class TimelineDragTest {
     fun frameAt_rejectsNonPositiveCellWidth() {
         TimelineDrag.frameAt(0f, 8, 0f, gap)
     }
+
+    @Test
+    fun windowStart_pagesLongTimelinesAndKeepsTheLastFrameVisible() {
+        assertEquals(0, TimelineDrag.windowStart(0, 24, 120))
+        assertEquals(0, TimelineDrag.windowStart(119, 121, 120))
+        assertEquals(1, TimelineDrag.windowStart(120, 121, 120))
+        assertEquals(80, TimelineDrag.windowStart(200, 200, 120))
+    }
+
+    @Test
+    fun dropTargets_cancelOutsideTheDestinationRadius() {
+        val centres = listOf(0f to 0f, 40f to 0f, 80f to 0f)
+        val targets = TimelineDrag.DropTargets(centres, existing = 3, radiusPx = 16f)
+        assertEquals(1, targets.target(source = 0, dx = 40f, dy = 0f))
+        assertNull(targets.target(source = 0, dx = 20f, dy = 0f))
+        assertNull(targets.target(source = 0, dx = 0f, dy = 0f))
+    }
 }

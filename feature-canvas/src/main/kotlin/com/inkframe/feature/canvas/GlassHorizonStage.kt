@@ -56,9 +56,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.inkframe.core.model.GlassCommandPolicy
 import com.inkframe.core.model.PlaybackOps
+import com.inkframe.core.model.TimelineDrag
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -531,8 +531,11 @@ internal fun ClosedBetaFrameBoard(
 ) {
     val density = LocalDensity.current
     val capacity = 120
+    val frameCount = state.scene.frameCount
+    val firstFrame = TimelineDrag.windowStart(state.currentFrame, frameCount, capacity)
+    val visible = (frameCount - firstFrame).coerceIn(0, capacity)
     val slotCount = GlassCommandPolicy.visibleSlots(
-        frameCount = state.scene.frameCount,
+        frameCount = visible,
         minimumWhenExpanded = 24,
         capacity = capacity,
         showAllRings = showAllRings,
@@ -540,14 +543,23 @@ internal fun ClosedBetaFrameBoard(
     val slotPoints = remember(slotCount, width, height, circular) {
         List(slotCount) { idx -> betaPerimeterPoint(idx, slotCount, width, height, circular) }
     }
+    val dropRadiusPx = with(density) { 20.dp.toPx() }
+    val dropTargets = remember(slotPoints, density, visible, firstFrame, frameCount, dropRadiusPx) {
+        TimelineDrag.DropTargets(
+            slotPoints.map { (x, y) -> with(density) { x.toPx() to y.toPx() } },
+            existing = visible,
+            radiusPx = dropRadiusPx,
+        )
+    }
     var draggingIndex by remember { mutableIntStateOf(-1) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
 
     Box(modifier.size(width, height)) {
-        repeat(slotCount) { index ->
-            val point = slotPoints[index]
-            val existing = index < state.scene.frameCount
-            val next = index == state.scene.frameCount && state.scene.frameCount < capacity
+        repeat(slotCount) { slot ->
+            val point = slotPoints[slot]
+            val index = firstFrame + slot
+            val existing = slot < visible
+            val next = index == frameCount && frameCount < capacity && firstFrame + visible >= frameCount
             val current = existing && index == state.currentFrame
             val filled = existing && state.activeLayer.cels.containsKey(index)
             val isDragged = draggingIndex == index
@@ -580,37 +592,24 @@ internal fun ClosedBetaFrameBoard(
                     .prismaticTapFeedback(rippleController, maxRadiusDp = 56.dp)
                     .then(
                         if (existing) {
-                            Modifier.pointerInput(index, state.scene.frameCount, slotPoints) {
+                            Modifier.pointerInput(index, slot, state.scene.frameCount, slotPoints, firstFrame) {
                                 detectDragGestures(
                                     onDragStart = {
+                                        if (state.isPlaying) state.stop()
                                         draggingIndex = index
                                         dragDelta = Offset.Zero
                                     },
                                     onDragEnd = {
-                                        val originX = with(density) { point.first.toPx() }
-                                        val originY = with(density) { point.second.toPx() }
-                                        val dropX = originX + dragDelta.x
-                                        val dropY = originY + dragDelta.y
-                                        val maxCandidate = (state.scene.frameCount).coerceAtMost(slotPoints.lastIndex)
-                                        var bestIdx = index
-                                        var bestDist = Float.POSITIVE_INFINITY
-                                        for (candidate in 0..maxCandidate) {
-                                            val cp = slotPoints[candidate]
-                                            val cx = with(density) { cp.first.toPx() }
-                                            val cy = with(density) { cp.second.toPx() }
-                                            val dist = hypot((dropX - cx).toDouble(), (dropY - cy).toDouble()).toFloat()
-                                            if (dist < bestDist) {
-                                                bestDist = dist
-                                                bestIdx = candidate
-                                            }
-                                        }
+                                        val dropSlot = dropTargets.slotWithinRadius(slot, dragDelta.x, dragDelta.y)
                                         draggingIndex = -1
                                         dragDelta = Offset.Zero
-                                        if (bestIdx == state.scene.frameCount && state.scene.frameCount < capacity) {
+                                        if (dropSlot == null) return@detectDragGestures
+                                        val dropFrame = firstFrame + dropSlot
+                                        if (dropFrame == state.scene.frameCount && state.scene.frameCount < capacity) {
                                             // Dropping any frame onto the '+' slot duplicates that frame!
                                             onDuplicateFrameAt(index)
-                                        } else if (bestIdx < state.scene.frameCount && bestIdx != index) {
-                                            onMoveFrame(index, bestIdx)
+                                        } else if (dropSlot < visible && dropFrame != index) {
+                                            onMoveFrame(index, dropFrame)
                                         }
                                     },
                                     onDragCancel = {
@@ -649,6 +648,19 @@ internal fun ClosedBetaFrameBoard(
                 }
             }
         }
+        Text(
+            text = if (frameCount > capacity) {
+                "${state.currentFrame + 1} / $frameCount · ${firstFrame + 1}–${firstFrame + visible}"
+            } else {
+                "${state.currentFrame + 1} / $frameCount"
+            },
+            color = Color.White,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .offset(y = 22.dp),
+        )
     }
 }
 
@@ -808,6 +820,7 @@ internal fun FloatingGlassTimeline(
                     .pointerInput(frameCount, totalTicks, holds, trackWidthPx) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            if (state.isPlaying) state.stop()
                             onFrame(frameForX(down.position.x))
                             drag(down.id) { change ->
                                 onFrame(frameForX(change.position.x))
