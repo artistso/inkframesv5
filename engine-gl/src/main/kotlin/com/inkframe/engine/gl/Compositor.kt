@@ -158,6 +158,8 @@ class Compositor(context: Context, width: Int, height: Int) {
                 flattenKey.changedTexture == damagedSurface.textureId &&
                 flattenKey.changedPreviousStamp == damageSinceStamp
         }
+        // Forget the old result until this one is complete, in case a pass throws.
+        lastResult = null
         // Outside the scissor every pass keeps its earlier output. The layer count is the
         // same, so the ping-pong ends on the same target and that output is still correct.
         if (scissor != null) {
