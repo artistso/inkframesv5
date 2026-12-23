@@ -5,8 +5,9 @@ import java.nio.ByteOrder
 
 /**
  * Shared conversions between GL pixel buffers (RGBA8, bottom-up) and Android-style
- * top-down ARGB int arrays. Centralised so the export path and the save/load path use
- * exactly the same orientation logic.
+ * top-down pixels. Centralised so the export path and the save/load path use exactly the
+ * same orientation logic. Rows move in bulk because per-byte direct-buffer calls dominate
+ * the cost on full-canvas images.
  */
 object PixelConvert {
 
@@ -33,25 +34,53 @@ object PixelConvert {
 
     /**
      * Inverse of [rgbaBottomUpToArgbTopDown]: top-down ARGB int array -> GL bottom-up
-     * RGBA8 direct buffer (ready for `glTexSubImage2D`). Used when restoring surfaces
-     * after GL-context loss.
+     * RGBA8 direct buffer (ready for `glTexSubImage2D`).
      */
     fun argbTopDownToRgbaBottomUp(argb: IntArray, width: Int, height: Int): ByteBuffer {
-        val buffer = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
-        for (y in 0 until height) {
-            // GL row 0 is the bottom; emit source rows in reverse.
-            val srcRow = height - 1 - y
-            var src = srcRow * width
+        val rowBytes = width * 4
+        val buffer = ByteBuffer.allocateDirect(rowBytes * height).order(ByteOrder.nativeOrder())
+        val row = ByteArray(rowBytes)
+        for (y in height - 1 downTo 0) { // GL row 0 is the bottom
+            var src = y * width
+            var p = 0
             for (x in 0 until width) {
-                val c = argb[src]
-                buffer.put(((c shr 16) and 0xFF).toByte()) // R
-                buffer.put(((c shr 8) and 0xFF).toByte())  // G
-                buffer.put((c and 0xFF).toByte())          // B
-                buffer.put(((c shr 24) and 0xFF).toByte()) // A
-                src++
+                val c = argb[src++]
+                row[p] = (c shr 16).toByte()     // R
+                row[p + 1] = (c shr 8).toByte()  // G
+                row[p + 2] = c.toByte()          // B
+                row[p + 3] = (c ushr 24).toByte() // A
+                p += 4
             }
+            buffer.put(row, 0, rowBytes)
         }
         buffer.position(0)
         return buffer
+    }
+
+    /**
+     * Copies the block ([x], [y], [w], [h]) out of a tightly packed RGBA image [srcWidth]
+     * pixels wide, optionally reversing row order. Coordinates are in [src]'s own row order.
+     */
+    fun copyRgbaBlock(
+        src: ByteBuffer,
+        srcWidth: Int,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        flipRows: Boolean = false,
+    ): ByteBuffer {
+        val rowBytes = w * 4
+        val out = ByteBuffer.allocateDirect(rowBytes * h).order(ByteOrder.nativeOrder())
+        val view = src.duplicate()
+        val row = ByteArray(rowBytes)
+        for (i in 0 until h) {
+            val srcRow = if (flipRows) y + h - 1 - i else y + i
+            view.position((srcRow * srcWidth + x) * 4)
+            view.get(row, 0, rowBytes)
+            out.put(row, 0, rowBytes)
+        }
+        out.position(0)
+        return out
     }
 }

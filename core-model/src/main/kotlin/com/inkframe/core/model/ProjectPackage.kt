@@ -2,6 +2,7 @@ package com.inkframe.core.model
 
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -53,7 +54,9 @@ object ProjectPackage {
         zip.write(ProjectCodec.toJsonString(project, pretty = true).toByteArray(Charsets.UTF_8))
         zip.closeEntry()
 
-        // 2) cels/<surfaceId>.png
+        // 2) cels/<surfaceId>.png. PNG data is already deflated, so compressing it again
+        // costs CPU time and battery for almost no size reduction.
+        zip.setLevel(Deflater.NO_COMPRESSION)
         for (surfaceId in referencedSurfaceIds(project).sorted()) {
             val bytes = io.encode(surfaceId) ?: continue
             zip.putNextEntry(ZipEntry("$CELS_DIR$surfaceId.png"))

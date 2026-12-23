@@ -48,6 +48,19 @@ class StrokeCommandCompressionTest {
     }
 
     @Test
+    fun strokeOverDetailedArtworkStoresOnlyTheDifference() {
+        val before = ByteArray(128 * 128 * 4).also { kotlin.random.Random(7).nextBytes(it) }
+        val after = before.copyOf()
+        for (i in 9_000 until 9_400) after[i] = (after[i] + 40).toByte()
+        val snap = StrokeSnapshot(1L, IntRect(0, 0, 128, 128), ByteBuffer.wrap(before), ByteBuffer.wrap(after))
+
+        // Noise cannot be compressed, so nearly all of the cost must be the one full image.
+        assertTrue("retained ${snap.compressedByteSize}", snap.compressedByteSize < before.size + 1_500)
+        assertArrayEquals(before, ByteArray(before.size).also { snap.before.get(it) })
+        assertArrayEquals(after, ByteArray(after.size).also { snap.after.get(it) })
+    }
+
+    @Test
     fun smallDirtyRectFallsBackToRawTagAndRoundTripsBitExact() {
         val rect = IntRect(10, 12, 4, 4) // 64 bytes < 256 threshold
         val rawBefore = ByteArray(64) { (it * 3).toByte() }

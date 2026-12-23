@@ -1,12 +1,16 @@
 package com.inkframe.feature.canvas
 
 import android.graphics.Bitmap
+import com.inkframe.core.common.ExportMatte
 import com.inkframe.core.common.gif.GifEncoder
 import com.inkframe.core.model.ExportPlanner
 import com.inkframe.core.model.ExportPlanner.ExportPlan
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -40,6 +44,7 @@ object ExportManager {
             GifEncoder(buffered, plan.widthPx, plan.heightPx, loop = plan.loop).use { gif ->
                 plan.frames.forEachIndexed { i, pf ->
                     val argb = frameRenderer(pf.frameIndex)
+                    matte(plan, argb, ExportMatte.Mode.BINARY_ALPHA)
                     gif.addFrame(argb, pf.gifDelayCs)
                     progress?.onProgress(i + 1, plan.frameCount)
                 }
@@ -58,7 +63,7 @@ object ExportManager {
         progress: Progress? = null,
     ) {
         Mp4Encoder(plan, file).encode(
-            frameRenderer = frameRenderer,
+            frameRenderer = { frame -> frameRenderer(frame).also { matte(plan, it, ExportMatte.Mode.OPAQUE) } },
             progress = { done, total -> progress?.onProgress(done, total) },
         )
     }
@@ -71,7 +76,7 @@ object ExportManager {
         progress: Progress? = null,
     ) {
         Mp4Encoder(plan, fd).encode(
-            frameRenderer = frameRenderer,
+            frameRenderer = { frame -> frameRenderer(frame).also { matte(plan, it, ExportMatte.Mode.OPAQUE) } },
             progress = { done, total -> progress?.onProgress(done, total) },
         )
     }
@@ -91,23 +96,35 @@ object ExportManager {
         val expandedTotal = plan.pngSequenceFrameCount
         var ordinal = 0
         ZipOutputStream(BufferedOutputStream(out)).use { zip ->
+            zip.setLevel(Deflater.NO_COMPRESSION) // PNG data is already deflated
             for (pf in plan.frames) {
-                val argb = frameRenderer(pf.frameIndex)
-                val bmp = Bitmap.createBitmap(plan.widthPx, plan.heightPx, Bitmap.Config.ARGB_8888)
-                try {
-                    bmp.setPixels(argb, 0, plan.widthPx, 0, 0, plan.widthPx, plan.heightPx)
-                    repeat(pf.exposureTicks) {
-                        val name = ExportPlanner.frameFileName(prefix, ordinal, expandedTotal)
-                        zip.putNextEntry(ZipEntry(name))
-                        bmp.compress(Bitmap.CompressFormat.PNG, 100, zip)
-                        zip.closeEntry()
-                        ordinal += 1
-                        progress?.onProgress(ordinal, expandedTotal)
-                    }
-                } finally {
-                    bmp.recycle()
+                // A held frame is the same image on every tick, so encode it once.
+                val png = encodePng(plan, frameRenderer(pf.frameIndex))
+                repeat(pf.exposureTicks) {
+                    zip.putNextEntry(ZipEntry(ExportPlanner.frameFileName(prefix, ordinal, expandedTotal)))
+                    zip.write(png)
+                    zip.closeEntry()
+                    ordinal += 1
+                    progress?.onProgress(ordinal, expandedTotal)
                 }
             }
         }
     }
+
+    private fun encodePng(plan: ExportPlan, argb: IntArray): ByteArray {
+        matte(plan, argb, ExportMatte.Mode.KEEP_ALPHA)
+        val bmp = Bitmap.createBitmap(plan.widthPx, plan.heightPx, Bitmap.Config.ARGB_8888)
+        try {
+            bmp.isPremultiplied = false // keep exact colour in translucent pixels
+            bmp.setPixels(argb, 0, plan.widthPx, 0, 0, plan.widthPx, plan.heightPx)
+            val out = ByteArrayOutputStream()
+            if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("PNG encoding failed")
+            return out.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private fun matte(plan: ExportPlan, argb: IntArray, mode: ExportMatte.Mode) =
+        ExportMatte.apply(argb, plan.widthPx, plan.heightPx, mode, plan.paperArgb, plan.circular)
 }

@@ -73,6 +73,17 @@ class StudioState : ViewModel() {
         private set
 
     var statusMessage by mutableStateOf<String?>(null)
+
+    /** Something the artist asked for did not happen. Shown briefly, unlike [statusMessage]. */
+    var problemMessage by mutableStateOf<String?>(null)
+        private set
+
+    fun reportProblem(message: String) {
+        statusMessage = message
+        problemMessage = message
+    }
+
+    fun dismissProblem() { problemMessage = null }
     private var _isBusy by mutableStateOf(false)
     val isBusy: Boolean get() = _isBusy
 
@@ -216,7 +227,12 @@ class StudioState : ViewModel() {
             brush = brush,
             color = color,
             isLayerLocked = false,
-            onPixelsCommitted = { preview?.committed = true },
+            onPixelsCommitted = {
+                if (preview != null && !preview.committed) {
+                    preview.committed = true
+                    owner?.extendLastCommand(placeCelCommand(target.layer, target.frame, cel))
+                }
+            },
         ) finish@{ changed ->
             if (resolved || document !== session) return@finish false
             resolved = true
@@ -417,7 +433,7 @@ class StudioState : ViewModel() {
         val range = PlaybackOps.clampRange(scene.playbackRange, scene.frameCount)
         if (PlaybackOps.length(range) <= 1) {
             isPlaying = false
-            statusMessage = "ADD AT LEAST 2 FRAMES TO PLAY"
+            reportProblem("ADD AT LEAST 2 FRAMES TO PLAY")
             return
         }
         celTransformActive = false
@@ -432,10 +448,14 @@ class StudioState : ViewModel() {
         playbackTicksRemaining = currentHold
     }
 
-    /** Milliseconds per timing tick at the project frame rate. */
-    val frameDurationMs: Long get() = PlaybackOps.frameDurationMs(project.canvas.fps)
+    /** Advances [ticks] timing ticks at once, so a late frame is skipped instead of delaying the rest. */
+    fun advancePlayback(ticks: Int = 1) {
+        repeat(ticks) { if (isPlaying || ticks == 1) advanceOneTick() }
+        revealFrameLayer()
+        refreshRenderSnapshot()
+    }
 
-    fun advancePlayback() {
+    private fun advanceOneTick() {
         val tick = PlaybackOps.nextTick(
             current = currentFrame,
             range = scene.playbackRange,
@@ -445,9 +465,7 @@ class StudioState : ViewModel() {
         )
         currentFrame = tick.frame
         playbackTicksRemaining = tick.ticksRemaining.coerceAtLeast(1)
-        revealFrameLayer()
         if (!tick.stillPlaying) isPlaying = false
-        refreshRenderSnapshot()
     }
 
     // --- Playback range, FPS, loop and holds ---------------------------------
@@ -483,75 +501,118 @@ class StudioState : ViewModel() {
     }
 
     fun setCurrentHold(hold: Int) {
-        updateScene { TimelineOps.setHold(it, currentFrame, hold) }
+        undoable("Set Hold") { updateScene { TimelineOps.setHold(it, currentFrame, hold) } }
         playbackTicksRemaining = currentHold
         statusMessage = "HOLD · $currentHold"
     }
 
     fun adjustCurrentHold(delta: Int) = setCurrentHold(currentHold + delta)
 
-    private fun restoreLayerSnapshot(layers: List<Layer>, nextActiveLayerId: String) {
-        runOnUiThreadOrInline {
-            updateScene { it.copy(layers = layers) }
-            activeLayerId = nextActiveLayerId
-            refreshRenderSnapshot()
-            onUiInvalidate?.invoke()
+    // --- Undoable structure --------------------------------------------------
+
+    /** Everything a structural Undo step restores. */
+    private class SceneState(val scene: Scene, val activeLayerId: String, val currentFrame: Int)
+
+    private fun captureScene() = SceneState(scene, activeLayerId, currentFrame)
+
+    private fun restoreScene(target: SceneState) {
+        updateScene { current ->
+            target.scene.copy(
+                loop = current.loop,
+                // These settings are not undoable, so stepping through history keeps them.
+                layers = target.scene.layers.map { layer ->
+                    val now = current.layerById(layer.id) ?: return@map layer
+                    layer.copy(
+                        name = now.name,
+                        opacity = now.opacity,
+                        visible = now.visible,
+                        locked = now.locked,
+                        blendMode = now.blendMode,
+                    )
+                },
+            )
+        }
+        activeLayerId = target.activeLayerId
+        currentFrame = target.currentFrame.coerceIn(0, scene.frameCount - 1)
+        playbackTicksRemaining = currentHold
+        refreshRenderSnapshot()
+        onUiInvalidate?.invoke()
+    }
+
+    /**
+     * Swaps the live scene with the remembered one on every undo and redo. Remembering the live
+     * scene at that moment, not at the time of the edit, keeps cels that later strokes placed,
+     * so redoing "add layer, draw" brings the drawing back too.
+     */
+    private fun sceneSwapCommand(name: String, before: SceneState): Command {
+        val session = document
+        return object : Command {
+            private var other = before
+            override val label: String = name
+            override fun apply() = swap()
+            override fun revert() = swap()
+
+            private fun swap() = runOnUiThreadOrInline {
+                if (document === session) {
+                    val live = captureScene()
+                    restoreScene(other)
+                    other = live
+                }
+            }
         }
     }
 
-    private fun pushLayerStructureEdit(
-        label: String,
-        beforeLayers: List<Layer>,
-        beforeActiveId: String,
-        afterLayers: List<Layer>,
-        afterActiveId: String,
-    ) {
-        if (beforeLayers == afterLayers && beforeActiveId == afterActiveId) return
-        val session = document
-        recordStructuralCommand(
-            object : Command {
-                override val label: String = label
-                override fun apply() {
-                    if (document === session) restoreLayerSnapshot(afterLayers, afterActiveId)
-                }
-                override fun revert() {
-                    if (document === session) restoreLayerSnapshot(beforeLayers, beforeActiveId)
-                }
-            },
-        )
+    /** Runs a synchronous scene edit and records it as one Undo step if it changed anything. */
+    private inline fun undoable(name: String, edit: () -> Unit) {
+        val before = captureScene()
+        edit()
+        // The edit may move the playhead or selection after its last scene update.
+        refreshRenderSnapshot()
+        if (scene != before.scene || activeLayerId != before.activeLayerId) {
+            recordStructuralCommand(sceneSwapCommand(name, before))
+        }
     }
 
-    fun addLayer(name: String = "Layer ${scene.layers.size + 1}") {
-        val beforeLayers = scene.layers
-        val beforeActive = activeLayerId
+    /** The timeline half of a stroke that had to create its own cel. */
+    internal fun placeCelCommand(layerId: String, frame: Int, cel: Cel): Command {
+        val session = document
+        fun edit(transform: (Layer) -> Layer) = runOnUiThreadOrInline {
+            if (document === session) {
+                updateLayer(layerId, transform)
+                onUiInvalidate?.invoke()
+            }
+        }
+        return object : Command {
+            override val label: String = "Place Cel"
+            override fun apply() = edit { layer ->
+                if (frame in layer.cels) layer else layer.copy(cels = layer.cels + (frame to cel))
+            }
+
+            // Removing the cel, not just its pixels, lets an earlier held drawing show again.
+            override fun revert() = edit { layer ->
+                if (layer.cels[frame]?.surfaceId == cel.surfaceId) layer.copy(cels = layer.cels - frame) else layer
+            }
+        }
+    }
+
+    private fun refuseIfLocked(vararg layers: Layer): Boolean {
+        val locked = layers.firstOrNull { it.locked } ?: return false
+        reportProblem("${locked.name.uppercase()} IS LOCKED")
+        return true
+    }
+
+    fun addLayer(name: String = "Layer ${scene.layers.size + 1}") = undoable("Add Layer") {
         val layer = Layer(name = name)
         updateScene { it.copy(layers = it.layers + layer) }
         activeLayerId = layer.id
-        pushLayerStructureEdit("Add Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
     }
 
     // --- Layer management ----------------------------------------------------
 
-    fun moveLayerUp(id: String) {
-        val beforeLayers = scene.layers
-        val beforeActive = activeLayerId
-        updateScene { LayerOps.moveUp(it, id) }
-        pushLayerStructureEdit("Move Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
-    }
-
-    fun moveLayerDown(id: String) {
-        val beforeLayers = scene.layers
-        val beforeActive = activeLayerId
-        updateScene { LayerOps.moveDown(it, id) }
-        pushLayerStructureEdit("Move Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
-    }
-
-    fun moveLayerTo(id: String, toIndex: Int) {
-        val beforeLayers = scene.layers
-        val beforeActive = activeLayerId
-        updateScene { LayerOps.moveTo(it, id, toIndex) }
-        pushLayerStructureEdit("Reorder Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
-    }
+    fun moveLayerUp(id: String) = undoable("Move Layer") { updateScene { LayerOps.moveUp(it, id) } }
+    fun moveLayerDown(id: String) = undoable("Move Layer") { updateScene { LayerOps.moveDown(it, id) } }
+    fun moveLayerTo(id: String, toIndex: Int) =
+        undoable("Reorder Layer") { updateScene { LayerOps.moveTo(it, id, toIndex) } }
 
     fun renameLayer(id: String, name: String) = updateScene { LayerOps.rename(it, id, name) }
     fun toggleLayerVisible(id: String) = updateScene { LayerOps.toggleVisible(it, id) }
@@ -561,8 +622,7 @@ class StudioState : ViewModel() {
 
     fun duplicateLayer(id: String) {
         val source = scene.layerById(id) ?: return
-        val beforeLayers = scene.layers
-        val beforeActive = activeLayerId
+        val before = captureScene()
         val clonedPairs = ArrayList<Pair<Long, Long>>()
         val newCels = source.cels.mapValues { (_, cel) ->
             val dstId = surfaceIds.getAndIncrement()
@@ -581,18 +641,8 @@ class StudioState : ViewModel() {
             sc.copy(layers = mutable)
         }
         activeLayerId = copy.id
-        val afterLayers = scene.layers
-        val afterActive = activeLayerId
-        val session = document
-        val structureCmd = object : Command {
-            override val label: String = "Duplicate Layer"
-            override fun apply() {
-                if (document === session) restoreLayerSnapshot(afterLayers, afterActive)
-            }
-            override fun revert() {
-                if (document === session) restoreLayerSnapshot(beforeLayers, beforeActive)
-            }
-        }
+        refreshRenderSnapshot()
+        val structureCmd = sceneSwapCommand("Duplicate Layer", before)
         val poster = postEngineWork
         if (poster != null) {
             poster { eng ->
@@ -609,10 +659,10 @@ class StudioState : ViewModel() {
     fun mergeLayerDown(id: String): Boolean {
         val idx = LayerOps.indexOf(scene, id)
         if (idx <= 0) return false
-        val beforeLayers = scene.layers
-        val beforeActive = activeLayerId
         val upper = scene.layers[idx]
         val lower = scene.layers[idx - 1]
+        if (refuseIfLocked(upper, lower)) return false
+        val before = captureScene()
         val mergeOps = ArrayList<Pair<Long, Long>>()
         var updatedLowerCels = lower.cels
         for ((frame, upperCel) in upper.cels) {
@@ -629,18 +679,8 @@ class StudioState : ViewModel() {
             sc.copy(layers = remaining)
         }
         activeLayerId = updatedLower.id
-        val afterLayers = scene.layers
-        val afterActive = activeLayerId
-        val session = document
-        val structureCmd = object : Command {
-            override val label: String = "Merge Layer"
-            override fun apply() {
-                if (document === session) restoreLayerSnapshot(afterLayers, afterActive)
-            }
-            override fun revert() {
-                if (document === session) restoreLayerSnapshot(beforeLayers, beforeActive)
-            }
-        }
+        refreshRenderSnapshot()
+        val structureCmd = sceneSwapCommand("Merge Layer", before)
         val poster = postEngineWork
         if (poster != null) {
             poster { eng ->
@@ -666,14 +706,14 @@ class StudioState : ViewModel() {
     }
 
     fun deleteLayer(id: String) {
-        if (scene.layers.size <= 1) return
-        val beforeLayers = scene.layers
-        val beforeActive = activeLayerId
-        val nextActive = LayerOps.activeAfterDelete(scene, id, activeLayerId)
-        updateScene { LayerOps.delete(it, id) }
-        activeLayerId = nextActive
-        // GPU surfaces of the deleted layer are kept alive so 2-finger Undo restores artwork immediately.
-        pushLayerStructureEdit("Delete Layer", beforeLayers, beforeActive, scene.layers, activeLayerId)
+        val layer = scene.layerById(id) ?: return
+        if (scene.layers.size <= 1 || refuseIfLocked(layer)) return
+        // GPU surfaces of the deleted layer are kept alive so Undo restores artwork immediately.
+        undoable("Delete Layer") {
+            val nextActive = LayerOps.activeAfterDelete(scene, id, activeLayerId)
+            updateScene { LayerOps.delete(it, id) }
+            activeLayerId = nextActive
+        }
     }
 
     fun updateBrush(transform: (Brush) -> Brush) {
@@ -694,61 +734,84 @@ class StudioState : ViewModel() {
     fun hasCelAt(frame: Int): Boolean = activeLayer.cels.containsKey(frame)
 
     fun moveCel(from: Int, to: Int) {
-        if (from == to) return
-        if (!activeLayer.cels.containsKey(from)) return
+        if (from == to || !activeLayer.cels.containsKey(from) || refuseIfLocked(activeLayer)) return
         val dest = to.coerceIn(0, scene.frameCount - 1)
-        updateLayer(activeLayerId) { TimelineOps.moveCel(it, from, dest) }
-        currentFrame = dest
-        playbackTicksRemaining = currentHold
+        undoable("Move Cel") {
+            updateLayer(activeLayerId) { TimelineOps.moveCel(it, from, dest) }
+            currentFrame = dest
+            playbackTicksRemaining = currentHold
+        }
     }
 
     fun clearCelAtCurrentFrame() {
-        updateLayer(activeLayerId) { TimelineOps.clearCel(it, currentFrame) }
+        if (refuseIfLocked(activeLayer)) return
+        undoable("Clear Cel") { updateLayer(activeLayerId) { TimelineOps.clearCel(it, currentFrame) } }
     }
 
     fun copyCel() {
-        val cel = TimelineOps.explicitCel(activeLayer, currentFrame)
-        clipboardCel = cel
-        if (cel != null) clipboardHold = currentHold
+        copyToClipboard(TimelineOps.explicitCel(activeLayer, currentFrame))
     }
 
     fun cutCel() {
         val cel = TimelineOps.explicitCel(activeLayer, currentFrame) ?: return
-        clipboardCel = cel
-        clipboardHold = currentHold
-        updateLayer(activeLayerId) { TimelineOps.clearCel(it, currentFrame) }
+        if (refuseIfLocked(activeLayer)) return
+        copyToClipboard(cel)
+        undoable("Cut Cel") { updateLayer(activeLayerId) { TimelineOps.clearCel(it, currentFrame) } }
+    }
+
+    /**
+     * The clipboard owns a private copy of the pixels. Sharing the live surface would paste
+     * whatever was drawn after the copy, instead of what the artist copied.
+     */
+    private fun copyToClipboard(cel: Cel?) {
+        val previous = clipboardCel
+        if (cel == null) {
+            clipboardCel = null
+        } else {
+            val copyId = surfaceIds.getAndIncrement()
+            postEngineWork?.invoke { engine -> engine.cloneSurface(cel.surfaceId, copyId) }
+            clipboardCel = Cel(surfaceId = copyId, transform = cel.transform)
+            clipboardHold = currentHold
+        }
+        if (previous != null) postEngineWork?.invoke { engine -> engine.releaseSurface(previous.surfaceId) }
     }
 
     fun duplicateCelToNextFrame() {
         val src = TimelineOps.explicitCel(activeLayer, currentFrame)
+        if (src != null && refuseIfLocked(activeLayer)) return
         val sourceHold = currentHold
         val to = currentFrame + 1
-        if (to >= scene.frameCount) {
-            updateScene { currentScene ->
-                val inserted = TimelineOps.insertFrames(currentScene, currentScene.frameCount, to - currentScene.frameCount + 1)
-                inserted.copy(playbackRange = PlaybackOps.fullRange(inserted.frameCount))
+        undoable("Duplicate Frame") {
+            if (to >= scene.frameCount) {
+                updateScene { currentScene ->
+                    val inserted = TimelineOps.insertFrames(currentScene, currentScene.frameCount, to - currentScene.frameCount + 1)
+                    inserted.copy(playbackRange = PlaybackOps.fullRange(inserted.frameCount))
+                }
             }
+            updateScene { TimelineOps.setHold(it, to, sourceHold) }
+            if (src != null) {
+                val newId = surfaceIds.getAndIncrement()
+                updateLayer(activeLayerId) { TimelineOps.duplicateCel(it, currentFrame, to, newId) }
+                postEngineWork?.invoke { engine -> engine.cloneSurface(src.surfaceId, newId) }
+            }
+            currentFrame = to
+            playbackTicksRemaining = currentHold
         }
-        updateScene { TimelineOps.setHold(it, to, sourceHold) }
-        if (src != null) {
-            val newId = surfaceIds.getAndIncrement()
-            updateLayer(activeLayerId) { TimelineOps.duplicateCel(it, currentFrame, to, newId) }
-            postEngineWork?.invoke { engine -> engine.cloneSurface(src.surfaceId, newId) }
-        }
-        currentFrame = to
-        playbackTicksRemaining = currentHold
     }
 
     fun pasteCel() {
         val clip = clipboardCel ?: return
+        if (refuseIfLocked(activeLayer)) return
         val newId = surfaceIds.getAndIncrement()
-        updateLayer(activeLayerId) { TimelineOps.pasteCel(it, currentFrame, clip, newId) }
-        updateScene { TimelineOps.setHold(it, currentFrame, clipboardHold) }
-        playbackTicksRemaining = currentHold
+        undoable("Paste Cel") {
+            updateLayer(activeLayerId) { TimelineOps.pasteCel(it, currentFrame, clip, newId) }
+            updateScene { TimelineOps.setHold(it, currentFrame, clipboardHold) }
+            playbackTicksRemaining = currentHold
+        }
         postEngineWork?.invoke { engine -> engine.cloneSurface(clip.surfaceId, newId) }
     }
 
-    fun insertFrame() {
+    fun insertFrame() = undoable("Insert Frame") {
         val insertionFrame = (currentFrame + 1).coerceAtMost(scene.frameCount)
         updateScene { currentScene ->
             val inserted = TimelineOps.insertFrames(currentScene, insertionFrame, 1)
@@ -759,34 +822,36 @@ class StudioState : ViewModel() {
         isPlaying = false
     }
 
-    fun removeFrame() {
+    fun removeFrame() = undoable("Remove Frame") {
         updateScene { TimelineOps.removeFrames(it, currentFrame, 1) }
         currentFrame = currentFrame.coerceIn(0, scene.frameCount - 1)
         playbackTicksRemaining = currentHold
     }
 
     fun extendExposure(holdFrames: Int = 1) {
-        updateScene { TimelineOps.extendExposure(it, currentFrame, holdFrames) }
+        undoable("Extend Hold") { updateScene { TimelineOps.extendExposure(it, currentFrame, holdFrames) } }
         playbackTicksRemaining = currentHold
         statusMessage = "HOLD · $currentHold"
     }
 
     fun applyAllHolds(hold: Int) {
-        updateScene { TimelineOps.setAllHolds(it, hold) }
+        undoable("Set All Holds") { updateScene { TimelineOps.setAllHolds(it, hold) } }
         playbackTicksRemaining = currentHold
         statusMessage = if (hold == 2) "TIMING · ON TWOS" else "TIMING · ALL HOLD $hold"
     }
 
     fun reverseScene() {
-        updateScene { TimelineOps.reverseFrames(it) }
-        currentFrame = (scene.frameCount - 1 - currentFrame).coerceIn(0, scene.frameCount - 1)
+        undoable("Reverse Frames") {
+            updateScene { TimelineOps.reverseFrames(it) }
+            currentFrame = (scene.frameCount - 1 - currentFrame).coerceIn(0, scene.frameCount - 1)
+        }
         playbackTicksRemaining = currentHold
         statusMessage = "TIMING · REVERSED"
     }
 
     fun pingPongScene() {
         val before = scene.frameCount
-        updateScene { TimelineOps.pingPong(it) }
+        undoable("Ping-Pong") { updateScene { TimelineOps.pingPong(it) } }
         playbackTicksRemaining = currentHold
         statusMessage = if (scene.frameCount > before) {
             "TIMING · PING-PONG (${scene.frameCount} FRAMES)"
@@ -801,10 +866,11 @@ class StudioState : ViewModel() {
         val src = from.coerceIn(0, n - 1)
         val dst = to.coerceIn(0, n - 1)
         if (src == dst) return
-        updateScene { TimelineOps.moveFrame(it, src, dst) }
-        currentFrame = dst
-        playbackTicksRemaining = currentHold
-        refreshRenderSnapshot()
+        undoable("Move Frame") {
+            updateScene { TimelineOps.moveFrame(it, src, dst) }
+            currentFrame = dst
+            playbackTicksRemaining = currentHold
+        }
     }
 
     fun updateLayer(id: String, transform: (Layer) -> Layer) {

@@ -1,5 +1,6 @@
 package com.inkframe.engine.gl
 
+import com.inkframe.core.common.SampleWindow
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -15,6 +16,8 @@ data class DrawingReportSnapshot(
     val strokesAttempted: Int = 0,
     val strokesCommitted: Int = 0,
     val strokesCancelled: Int = 0,
+    /** Strokes that finished normally but altered no pixel (off-canvas, erasing nothing). */
+    val strokesWithoutChange: Int = 0,
     val lastStrokePoints: Int = 0,
     val lastStrokeDabs: Int = 0,
     val lastStrokeDirtyRect: String = "none",
@@ -38,6 +41,9 @@ data class DrawingReportSnapshot(
     val lastFrameRenderUs: Long = 0L,
     val lastInputLatencyUs: Long = 0L,
     val peakInputLatencyUs: Long = 0L,
+    /** 95th percentile over the most recent frames, which one slow first frame cannot skew. */
+    val p95FrameRenderUs: Long = 0L,
+    val p95InputLatencyUs: Long = 0L,
     val undoCompressedBytes: Long = 0L,
     val engineCanvasSize: String = "uninitialized",
     val transformsCommitted: Int = 0,
@@ -47,13 +53,13 @@ data class DrawingReportSnapshot(
     val lastEngineError: String = "NONE",
 ) {
     fun formatForReport(): String = buildString {
-        appendLine("Strokes: committed=$strokesCommitted attempted=$strokesAttempted cancelled=$strokesCancelled transforms=$transformsCommitted")
+        appendLine("Strokes: committed=$strokesCommitted attempted=$strokesAttempted cancelled=$strokesCancelled noChange=$strokesWithoutChange transforms=$transformsCommitted")
         appendLine("Last stroke: pts=$lastStrokePoints dabs=$lastStrokeDabs nonZeroPx=$lastStrokeNonZeroPixels rect=$lastStrokeDirtyRect cel=$lastStrokeSurfaceId")
         appendLine("Last brush: $lastStrokeBrush color=$lastStrokeColorHex tool=$lastStrokeTool")
         appendLine("Undo/Redo: canUndo=$canUndo (depth=$undoDepth) canRedo=$canRedo (depth=$redoDepth) undoKiB=${undoCompressedBytes / 1024L}")
         appendLine("Touch: down=$touchDownCount move=$touchMoveCount up=$touchUpCount cancel=$touchCancelCount ptrDown=$touchPointerDownCount")
         appendLine("Last point: $lastTouchViewToCanvas")
-        appendLine("Render: frames=$framesRendered specs=$lastSpecsCount frameUs=$lastFrameRenderUs inputLatencyUs=$lastInputLatencyUs peakLatencyUs=$peakInputLatencyUs engineCanvas=$engineCanvasSize")
+        appendLine("Render: frames=$framesRendered specs=$lastSpecsCount frameUs=$lastFrameRenderUs p95FrameUs=$p95FrameRenderUs inputLatencyUs=$lastInputLatencyUs p95LatencyUs=$p95InputLatencyUs peakLatencyUs=$peakInputLatencyUs engineCanvas=$engineCanvasSize")
         appendLine("GL: $glRenderer | $glVersion")
         append("Errors: gl=$lastGlError engine=$lastEngineError")
     }
@@ -66,6 +72,7 @@ class DrawingTelemetry {
     private val strokesAttempted = AtomicInteger(0)
     private val strokesCommitted = AtomicInteger(0)
     private val strokesCancelled = AtomicInteger(0)
+    private val strokesWithoutChange = AtomicInteger(0)
     private val lastStrokePoints = AtomicInteger(0)
     private val lastStrokeDabs = AtomicInteger(0)
     private val lastStrokeDirtyRect = AtomicReference("none")
@@ -84,13 +91,17 @@ class DrawingTelemetry {
     private val touchUpCount = AtomicInteger(0)
     private val touchCancelCount = AtomicInteger(0)
     private val touchPointerDownCount = AtomicInteger(0)
-    private val lastTouchViewToCanvas = AtomicReference("none")
+    // Two packed points instead of a String: formatting one per 240 Hz sample fed the GC.
+    private val lastTouchView = AtomicLong(NO_POINT)
+    private val lastTouchCanvas = AtomicLong(NO_POINT)
 
     private val framesRendered = AtomicLong(0L)
     private val lastSpecsCount = AtomicInteger(0)
     private val lastFrameRenderUs = AtomicLong(0L)
     private val lastInputLatencyUs = AtomicLong(0L)
     private val peakInputLatencyUs = AtomicLong(0L)
+    private val frameWindow = SampleWindow()
+    private val latencyWindow = SampleWindow()
     private val undoCompressedBytes = AtomicLong(0L)
     private val engineCanvasSize = AtomicReference("uninitialized")
     private val transformsCommitted = AtomicInteger(0)
@@ -102,16 +113,24 @@ class DrawingTelemetry {
     fun recordTouchDown(viewX: Float, viewY: Float, canvasX: Float, canvasY: Float, tool: String) {
         touchDownCount.incrementAndGet()
         lastStrokeTool.set(tool)
-        lastTouchViewToCanvas.set(
-            "(${viewX.toInt()},${viewY.toInt()}) -> (${canvasX.toInt()},${canvasY.toInt()})",
-        )
+        recordLastPoint(viewX, viewY, canvasX, canvasY)
     }
 
     fun recordTouchMove(viewX: Float, viewY: Float, canvasX: Float, canvasY: Float) {
         touchMoveCount.incrementAndGet()
-        lastTouchViewToCanvas.set(
-            "(${viewX.toInt()},${viewY.toInt()}) -> (${canvasX.toInt()},${canvasY.toInt()})",
-        )
+        recordLastPoint(viewX, viewY, canvasX, canvasY)
+    }
+
+    private fun recordLastPoint(viewX: Float, viewY: Float, canvasX: Float, canvasY: Float) {
+        lastTouchView.set(packPoint(viewX, viewY))
+        lastTouchCanvas.set(packPoint(canvasX, canvasY))
+    }
+
+    private fun formatLastPoint(): String {
+        val view = lastTouchView.get()
+        val canvas = lastTouchCanvas.get()
+        if (view == NO_POINT || canvas == NO_POINT) return "none"
+        return "(${(view shr 32).toInt()},${view.toInt()}) -> (${(canvas shr 32).toInt()},${canvas.toInt()})"
     }
 
     fun recordTouchUp() { touchUpCount.incrementAndGet() }
@@ -136,7 +155,7 @@ class DrawingTelemetry {
         undoSize: Int,
         redoSize: Int,
     ) {
-        if (committed) strokesCommitted.incrementAndGet()
+        if (committed) strokesCommitted.incrementAndGet() else strokesWithoutChange.incrementAndGet()
         lastStrokePoints.set(points)
         lastStrokeDabs.set(dabs)
         lastStrokeDirtyRect.set(dirtyRect)
@@ -177,6 +196,7 @@ class DrawingTelemetry {
     fun recordInputLatencyUs(latencyUs: Long) {
         if (latencyUs <= 0L) return
         lastInputLatencyUs.set(latencyUs)
+        latencyWindow.add(latencyUs)
         while (true) {
             val prev = peakInputLatencyUs.get()
             if (latencyUs <= prev || peakInputLatencyUs.compareAndSet(prev, latencyUs)) break
@@ -195,7 +215,10 @@ class DrawingTelemetry {
     fun recordFrame(specsCount: Int, renderDurationUs: Long = 0L) {
         framesRendered.incrementAndGet()
         lastSpecsCount.set(specsCount)
-        if (renderDurationUs > 0L) lastFrameRenderUs.set(renderDurationUs)
+        if (renderDurationUs > 0L) {
+            lastFrameRenderUs.set(renderDurationUs)
+            frameWindow.add(renderDurationUs)
+        }
     }
 
     fun recordGlError(op: String, code: Int) {
@@ -212,6 +235,7 @@ class DrawingTelemetry {
         strokesAttempted = strokesAttempted.get(),
         strokesCommitted = strokesCommitted.get(),
         strokesCancelled = strokesCancelled.get(),
+        strokesWithoutChange = strokesWithoutChange.get(),
         lastStrokePoints = lastStrokePoints.get(),
         lastStrokeDabs = lastStrokeDabs.get(),
         lastStrokeDirtyRect = lastStrokeDirtyRect.get(),
@@ -229,12 +253,14 @@ class DrawingTelemetry {
         touchUpCount = touchUpCount.get(),
         touchCancelCount = touchCancelCount.get(),
         touchPointerDownCount = touchPointerDownCount.get(),
-        lastTouchViewToCanvas = lastTouchViewToCanvas.get(),
+        lastTouchViewToCanvas = formatLastPoint(),
         framesRendered = framesRendered.get(),
         lastSpecsCount = lastSpecsCount.get(),
         lastFrameRenderUs = lastFrameRenderUs.get(),
         lastInputLatencyUs = lastInputLatencyUs.get(),
         peakInputLatencyUs = peakInputLatencyUs.get(),
+        p95FrameRenderUs = frameWindow.percentile(95),
+        p95InputLatencyUs = latencyWindow.percentile(95),
         undoCompressedBytes = undoCompressedBytes.get(),
         engineCanvasSize = engineCanvasSize.get(),
         transformsCommitted = transformsCommitted.get(),
@@ -245,14 +271,18 @@ class DrawingTelemetry {
     )
 
     companion object {
+        private const val NO_POINT = Long.MIN_VALUE
+
+        private fun packPoint(x: Float, y: Float): Long =
+            (x.toInt().toLong() shl 32) or (y.toInt().toLong() and 0xFFFFFFFFL)
+
         /** Counts RGBA pixels whose alpha byte is non-zero in a tightly packed RGBA buffer. */
         fun countNonZeroAlphaPixels(rgba: ByteBuffer): Int {
             val dup = rgba.duplicate().apply { position(0) }
             val totalPixels = dup.remaining() / 4
             var count = 0
             for (i in 0 until totalPixels) {
-                val alpha = dup.get(i * 4 + 3).toInt() and 0xFF
-                if (alpha > 0) count++
+                if (dup.get(i * 4 + 3).toInt() != 0) count++
             }
             return count
         }

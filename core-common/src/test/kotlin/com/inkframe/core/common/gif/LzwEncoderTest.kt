@@ -117,4 +117,12 @@ class LzwEncoderTest {
 
     @Test(expected = IllegalArgumentException::class)
     fun rejectsBadMinCodeSize() { LzwEncoder(1) }
+
+    @Test
+    fun everyShortLengthRoundTrips() {
+        // Sweeps the stream end across each code-width boundary.
+        val rnd = java.util.Random(3)
+        val data = ByteArray(700) { rnd.nextInt(4).toByte() }
+        for (n in 1..data.size) roundTrip(2, data.copyOf(n))
+    }
 }

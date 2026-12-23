@@ -178,15 +178,18 @@ class CanvasView(
     }
 
     fun undo() {
-        renderer.post(CanvasRenderer.EngineEvent.Undo)
-        onArtworkChanged?.invoke()
+        renderer.post(CanvasRenderer.EngineEvent.Undo(::notifyHistoryStep))
         requestRender()
     }
 
     fun redo() {
-        renderer.post(CanvasRenderer.EngineEvent.Redo)
-        onArtworkChanged?.invoke()
+        renderer.post(CanvasRenderer.EngineEvent.Redo(::notifyHistoryStep))
         requestRender()
+    }
+
+    /** GL thread: an empty history changes nothing, so it must not schedule an autosave. */
+    private fun notifyHistoryStep(applied: Boolean) {
+        if (applied) post { onArtworkChanged?.invoke() }
     }
 
     /**
@@ -376,11 +379,12 @@ class CanvasView(
         onProgress: ((Int, Int) -> Unit)? = null,
         onResult: (Result<File>) -> Unit,
     ) {
+        val drawLists = resolveDrawLists(plan, drawListFor)
         runOnEngine { engine ->
             val result = runCatching {
                 file.parentFile?.mkdirs()
                 val frameFn: (Int) -> IntArray = { frameIndex ->
-                    engine.renderFrameToArgb(drawListFor(frameIndex))
+                    engine.renderFrameToArgb(drawLists.getValue(frameIndex))
                 }
                 val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
                 when (format) {
@@ -398,6 +402,16 @@ class CanvasView(
             onResult(result)
         }
     }
+
+    /**
+     * Resolves every frame's layers on the calling (UI) thread, so an export shows the document
+     * as it was when it started and the GL thread never reads Compose state.
+     */
+    private fun resolveDrawLists(
+        plan: ExportPlanner.ExportPlan,
+        drawListFor: (Int) -> List<PaintEngine.LayerDrawSpec>,
+    ): Map<Int, List<PaintEngine.LayerDrawSpec>> =
+        plan.frames.associate { it.frameIndex to drawListFor(it.frameIndex) }
 
     fun saveProjectTo(project: Project, out: OutputStream, onResult: (Result<Unit>) -> Unit) {
         val snapshot = prepareSave(project)
@@ -440,10 +454,11 @@ class CanvasView(
         onProgress: ((Int, Int) -> Unit)? = null,
         onResult: (Result<Unit>) -> Unit,
     ) {
+        val drawLists = resolveDrawLists(plan, drawListFor)
         runOnEngine { engine ->
             val result = runCatching {
                 val frameFn: (Int) -> IntArray = { frameIndex ->
-                    engine.renderFrameToArgb(drawListFor(frameIndex))
+                    engine.renderFrameToArgb(drawLists.getValue(frameIndex))
                 }
                 val progress = onProgress?.let { cb -> ExportManager.Progress { d, t -> cb(d, t) } }
                 when (format) {
@@ -967,11 +982,8 @@ class CanvasView(
                 val config = chooseEglConfig(display)
                 val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
                 context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0)
-                if (context == EGL14.EGL_NO_CONTEXT) {
-                    val es2Attribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
-                    context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, es2Attribs, 0)
-                }
-                check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
+                // Every shader is GLSL ES 3.00, so an ES 2 context could never draw anything.
+                check(context != EGL14.EGL_NO_CONTEXT) { "OpenGL ES 3.0 is not available" }
 
                 val surfAttribs = intArrayOf(EGL14.EGL_NONE)
                 eglSurface = EGL14.eglCreateWindowSurface(display, config, surfaceTexture, surfAttribs, 0)
@@ -980,6 +992,7 @@ class CanvasView(
 
                 renderer.onSurfaceCreated(null, null)
 
+                var failedFrames = 0
                 while (true) {
                     var w = 1
                     var h = 1
@@ -1009,8 +1022,19 @@ class CanvasView(
                     if (doResize) {
                         renderer.onSurfaceChanged(null, w, h)
                     }
-                    renderer.onDrawFrame(null)
-                    EGL14.eglSwapBuffers(display, eglSurface)
+                    try {
+                        renderer.onDrawFrame(null)
+                        failedFrames = 0
+                    } catch (e: Exception) {
+                        // One failed edit must not end rendering for the session. Its event has
+                        // already left the queue, so the next frame continues with the rest.
+                        telemetry.recordEngineError(e)
+                        if (++failedFrames >= MAX_FAILED_FRAMES) throw e
+                        requestRender()
+                    }
+                    if (!EGL14.eglSwapBuffers(display, eglSurface) && !stopped) {
+                        telemetry.recordGlError("eglSwapBuffers", EGL14.eglGetError())
+                    }
 
                     if (doFlushOnly && stopped) break
                 }
@@ -1037,25 +1061,18 @@ class CanvasView(
                 EGL14.EGL_GREEN_SIZE, 8,
                 EGL14.EGL_BLUE_SIZE, 8,
                 EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT or EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+                EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
                 EGL14.EGL_NONE,
             )
-            if (EGL14.eglChooseConfig(display, es3Attribs, 0, configs, 0, 1, numConfig, 0) && numConfig[0] > 0) {
-                return requireNotNull(configs[0])
-            }
-            val es2Attribs = intArrayOf(
-                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-                EGL14.EGL_RED_SIZE, 8,
-                EGL14.EGL_GREEN_SIZE, 8,
-                EGL14.EGL_BLUE_SIZE, 8,
-                EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                EGL14.EGL_NONE,
-            )
-            check(EGL14.eglChooseConfig(display, es2Attribs, 0, configs, 0, 1, numConfig, 0) && numConfig[0] > 0) {
-                "No suitable RGBA8888 EGLConfig found"
+            check(EGL14.eglChooseConfig(display, es3Attribs, 0, configs, 0, 1, numConfig, 0) && numConfig[0] > 0) {
+                "No suitable RGBA8888 OpenGL ES 3 EGLConfig found"
             }
             return requireNotNull(configs[0])
         }
+    }
+
+    private companion object {
+        /** Consecutive frames that may throw before the render thread gives up. */
+        const val MAX_FAILED_FRAMES = 3
     }
 }

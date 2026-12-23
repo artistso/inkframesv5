@@ -40,6 +40,8 @@ object MedianCutQuantizer {
                 if (b < bMin) bMin = b; if (b > bMax) bMax = b
             }
         }
+        /** A box holding one repeated colour gains nothing from another split. */
+        val isSplittable: Boolean get() = size > 1 && (rMax > rMin || gMax > gMin || bMax > bMin)
         fun longestAxis(): Int {
             val dr = rMax - rMin; val dg = gMax - gMin; val db = bMax - bMin
             return when { dr >= dg && dr >= db -> 0; dg >= db -> 1; else -> 2 }
@@ -73,15 +75,18 @@ object MedianCutQuantizer {
         val colorBudget = (maxColors - reserved).coerceAtLeast(1)
 
         val work = opaque.copyOf(n)
+        val sortScratch = IntArray(n)
         val boxes = ArrayList<Box>()
         if (n > 0) {
             Box(work, 0, n).also { it.shrink(); boxes.add(it) }
-            // Split the box with the largest pixel population along its longest axis.
+            // Split the most populated box that still holds more than one colour. Flat areas
+            // (paper, solid fills) therefore cost one palette slot instead of absorbing most
+            // of them, which leaves the palette for the colours that vary.
             while (boxes.size < colorBudget) {
-                val box = boxes.filter { it.size > 1 }.maxByOrNull { it.size } ?: break
+                val box = boxes.filter { it.isSplittable }.maxByOrNull { it.size } ?: break
                 val axis = box.longestAxis()
-                sortRange(box.pixels, box.start, box.end, axis)
-                val mid = box.start + box.size / 2
+                sortRange(box.pixels, box.start, box.end, axis, sortScratch)
+                val mid = splitPoint(box, axis)
                 val left = Box(box.pixels, box.start, mid)
                 val right = Box(box.pixels, mid, box.end)
                 left.shrink(); right.shrink()
@@ -112,12 +117,22 @@ object MedianCutQuantizer {
         val palette = paletteList.toIntArray()
 
         // Map every original pixel to nearest palette entry (or the transparent slot).
+        // Artwork repeats colours heavily, so a direct-mapped cache answers most lookups
+        // without rescanning up to 256 palette entries per pixel.
         val indices = ByteArray(argb.size)
+        val cacheKeys = IntArray(CACHE_SIZE) // rgb + 1, 0 = empty
+        val cacheIndex = ByteArray(CACHE_SIZE)
         for (i in argb.indices) {
             indices[i] = if (isTransparent[i]) {
                 transparentIndex.toByte()
             } else {
-                nearest(palette, reserved, argb[i] and 0xFFFFFF).toByte()
+                val rgb = argb[i] and 0xFFFFFF
+                val slot = (rgb * CACHE_MULTIPLIER) ushr CACHE_SHIFT
+                if (cacheKeys[slot] != rgb + 1) {
+                    cacheKeys[slot] = rgb + 1
+                    cacheIndex[slot] = nearest(palette, reserved, rgb).toByte()
+                }
+                cacheIndex[slot]
             }
         }
         return Result(palette, indices, transparentIndex)
@@ -138,11 +153,40 @@ object MedianCutQuantizer {
         return best
     }
 
-    /** Sorts a sub-range by one RGB channel (small ranges typical). */
-    private fun sortRange(a: IntArray, start: Int, end: Int, axis: Int) {
+    /**
+     * Median position in a range sorted on [axis], moved to the nearest channel boundary so
+     * one repeated colour value is never divided between both halves.
+     */
+    private fun splitPoint(box: Box, axis: Int): Int {
         val shift = when (axis) { 0 -> 16; 1 -> 8; else -> 0 }
-        val sub = a.copyOfRange(start, end).toTypedArray()
-        sub.sortBy { (it shr shift) and 0xFF }
-        for (i in sub.indices) a[start + i] = sub[i]
+        val px = box.pixels
+        val mid = box.start + box.size / 2
+        fun isBoundary(at: Int) = ((px[at - 1] shr shift) and 0xFF) != ((px[at] shr shift) and 0xFF)
+        var lo = mid
+        var hi = mid
+        while (lo > box.start || hi < box.end) {
+            if (hi > box.start && hi < box.end && isBoundary(hi)) return hi
+            if (lo > box.start && lo < box.end && isBoundary(lo)) return lo
+            lo--; hi++
+        }
+        return mid
     }
+
+    /** Stable counting sort of a sub-range by one 8-bit RGB channel, using [scratch]. */
+    private fun sortRange(a: IntArray, start: Int, end: Int, axis: Int, scratch: IntArray) {
+        val shift = when (axis) { 0 -> 16; 1 -> 8; else -> 0 }
+        val offsets = IntArray(257)
+        for (i in start until end) offsets[((a[i] shr shift) and 0xFF) + 1]++
+        for (v in 0 until 256) offsets[v + 1] += offsets[v]
+        for (i in start until end) {
+            val c = a[i]
+            scratch[offsets[(c shr shift) and 0xFF]++] = c
+        }
+        System.arraycopy(scratch, 0, a, start, end - start)
+    }
+
+    private const val CACHE_BITS = 12
+    private const val CACHE_SIZE = 1 shl CACHE_BITS
+    private const val CACHE_SHIFT = 32 - CACHE_BITS
+    private const val CACHE_MULTIPLIER = -1640531535
 }

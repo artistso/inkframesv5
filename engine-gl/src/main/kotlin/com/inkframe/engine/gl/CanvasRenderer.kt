@@ -54,8 +54,9 @@ class CanvasRenderer(
         data class Extend(val sample: InputSample) : EngineEvent
         data class ExtendBatch(val samples: List<InputSample>) : EngineEvent
         data class End(val onComplete: ((Boolean) -> Unit)? = null) : EngineEvent
-        data object Undo : EngineEvent
-        data object Redo : EngineEvent
+        /** [onComplete] receives true only when a history step was actually applied. */
+        data class Undo(val onComplete: ((Boolean) -> Unit)? = null) : EngineEvent
+        data class Redo(val onComplete: ((Boolean) -> Unit)? = null) : EngineEvent
         data class Run(val block: (PaintEngine) -> Unit) : EngineEvent
     }
 
@@ -86,6 +87,7 @@ class CanvasRenderer(
             onContextRestored()
         }
         hadContext = true
+        e.prewarm()
         // Always notify the host so it can (re)bind callbacks to the new engine instance.
         onEngineReady(e)
         pollGlError("onSurfaceCreated")
@@ -107,6 +109,8 @@ class CanvasRenderer(
     override fun onDrawFrame(gl: GL10?) {
         val e = engine ?: return
         val startNs = System.nanoTime()
+        // A pass that threw midway last frame may have left clipping on.
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
         val latestInputTimeMs = drainEvents(e)
         val specs = sceneProvider()
         val background = backgroundColorProvider()
@@ -172,13 +176,15 @@ class CanvasRenderer(
                     flushCoalescedSamples()
                     ev.onComplete?.invoke(e.endStroke())
                 }
-                EngineEvent.Undo -> {
+                is EngineEvent.Undo -> {
                     flushCoalescedSamples()
-                    e.undo()
+                    val applied = e.undo()
+                    ev.onComplete?.invoke(applied)
                 }
-                EngineEvent.Redo -> {
+                is EngineEvent.Redo -> {
                     flushCoalescedSamples()
-                    e.redo()
+                    val applied = e.redo()
+                    ev.onComplete?.invoke(applied)
                 }
                 is EngineEvent.Run -> {
                     flushCoalescedSamples()

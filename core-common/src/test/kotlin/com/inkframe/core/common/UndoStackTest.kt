@@ -92,4 +92,35 @@ class UndoStackTest {
         assertFalse(s.canUndo)
         assertFalse(s.canRedo)
     }
+
+    private class SizedCommand(override val retainedBytes: Long, override val label: String = "sized") : Command {
+        override fun apply() = Unit
+        override fun revert() = Unit
+    }
+
+    @Test
+    fun byteBudget_dropsOldestButAlwaysKeepsTheNewest() {
+        val s = UndoStack(capacity = 100, maxBytes = 100L)
+        repeat(5) { s.pushAlreadyApplied(SizedCommand(40L)) }
+        assertEquals(2, s.undoCount)
+        assertEquals(80L, s.retainedBytes)
+
+        s.pushAlreadyApplied(SizedCommand(500L, "huge"))
+        assertEquals(1, s.undoCount)
+        assertEquals("huge", s.undoLabel)
+        assertEquals(500L, s.retainedBytes)
+    }
+
+    @Test
+    fun retainedBytes_dropsWhenRedoBranchIsDiscarded() {
+        val s = UndoStack()
+        s.pushAlreadyApplied(SizedCommand(10L))
+        s.pushAlreadyApplied(SizedCommand(20L))
+        s.undo()
+        assertEquals("undone work is still held for redo", 30L, s.retainedBytes)
+        s.pushAlreadyApplied(SizedCommand(5L))
+        assertEquals(15L, s.retainedBytes)
+        s.clear()
+        assertEquals(0L, s.retainedBytes)
+    }
 }

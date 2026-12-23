@@ -2,6 +2,8 @@ package com.inkframe.feature.canvas
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
@@ -45,6 +47,7 @@ import com.inkframe.core.model.DefaultBrushes
 import com.inkframe.core.model.ExportPlanner
 import com.inkframe.core.model.GlassCommandPolicy
 import com.inkframe.core.model.MediaTypes
+import com.inkframe.core.model.PlaybackClock
 import com.inkframe.core.model.PlaybackOps
 import com.inkframe.core.model.RenderedFrameNavigation
 import com.inkframe.core.model.RgbaColor
@@ -53,6 +56,7 @@ import com.inkframe.core.model.importing.WebArchiveImporter
 import com.inkframe.core.model.web.LayerIdGenerator
 import com.inkframe.core.model.web.WebArchiveCodec
 import java.io.ByteArrayInputStream
+import java.io.OutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,6 +133,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 canvasView?.requestRender()
             },
             onStatus = { message -> state.statusMessage = message },
+            onProblem = state::reportProblem,
         )
     }
 
@@ -142,20 +147,26 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val view = canvasView
         if (uri != null && view != null) {
             val snapshot = state.project
-            val out = runCatching { resolver.openOutputStream(uri) }.getOrNull()
+            val out = runCatching { resolver.openForReplacement(uri) }.getOrNull()
             if (out != null) {
                 state.setBusy(true)
                 view.saveProjectTo(snapshot, out) { result ->
                     view.post {
                         state.setBusy(false)
-                        state.statusMessage = result.fold(
-                            onSuccess = { "SAVED ${snapshot.name.uppercase()}" },
-                            onFailure = { "SAVE FAILED · ${it.message ?: "ERROR"}" },
+                        result.fold(
+                            onSuccess = { state.statusMessage = "SAVED ${snapshot.name.uppercase()}" },
+                            onFailure = { state.reportProblem("SAVE FAILED · ${it.message ?: "ERROR"}") },
                         )
                     }
                 }
+            } else {
+                state.reportProblem("SAVE FAILED · FILE COULD NOT BE OPENED")
             }
         }
+    }
+
+    fun reportOpenFailure(error: Throwable) {
+        state.reportProblem("OPEN FAILED · ${error.message ?: "UNREADABLE FILE"}")
     }
 
     fun openNativeArchive(view: CanvasView, bytes: ByteArray, frameActiveLayers: List<String>?) {
@@ -167,7 +178,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     state.replaceProject(loaded)
                     if (frameActiveLayers != null) state.bindFrameActiveLayers(frameActiveLayers)
                     view.requestRender()
-                }
+                }.onFailure(::reportOpenFailure)
             }
         }
     }
@@ -195,11 +206,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                                 state.replaceProject(loaded)
                                 state.bindFrameActiveLayers(imported.activeLayerIds)
                                 view.requestRender()
-                            }
+                            }.onFailure(::reportOpenFailure)
                         }
                     }
                 },
-                onFailure = { state.setBusy(false) },
+                onFailure = { error ->
+                    state.setBusy(false)
+                    reportOpenFailure(error)
+                },
             )
         }
     }
@@ -207,30 +221,46 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val view = canvasView
         if (uri != null && view != null) {
-            val input = runCatching { resolver.openInputStream(uri) }.getOrNull() ?: return@rememberLauncherForActivityResult
-            val bytes = runCatching { input.use { ArchiveSniffer.readBounded(it) } }.getOrNull() ?: return@rememberLauncherForActivityResult
+            val bytes = runCatching {
+                checkNotNull(resolver.openInputStream(uri)) { "FILE COULD NOT BE OPENED" }
+                    .use { ArchiveSniffer.readBounded(it) }
+            }.getOrElse { error ->
+                reportOpenFailure(error)
+                return@rememberLauncherForActivityResult
+            }
             when (ArchiveSniffer.sniff(bytes)) {
                 ArchiveSniffer.Kind.WEB_JSON -> openWebArchive(view, bytes)
                 ArchiveSniffer.Kind.NATIVE_ZIP -> openNativeArchive(view, bytes, frameActiveLayers = null)
-                ArchiveSniffer.Kind.UNKNOWN -> Unit
+                ArchiveSniffer.Kind.UNKNOWN -> {
+                    state.reportProblem("OPEN FAILED · NOT AN INKFRAME PROJECT")
+                }
             }
         }
     }
 
-    fun runExport(format: ExportManager.ExportFormat, uri: android.net.Uri) {
+    fun runExport(format: ExportManager.ExportFormat, uri: Uri) {
         val view = canvasView ?: return
         val plan = ExportPlanner.plan(state.scene, state.project.canvas, ExportPlanner.Range.PLAYBACK)
         state.setBusy(true)
-        val completed: (Result<Unit>) -> Unit = {
+        val completed: (Result<Unit>) -> Unit = { result ->
             view.post {
                 state.setBusy(false)
-                glintPulse = true
+                result.fold(
+                    onSuccess = {
+                        state.statusMessage = "EXPORTED ${plan.frameCount} FRAMES"
+                        glintPulse = true
+                    },
+                    onFailure = { state.reportProblem("EXPORT FAILED · ${it.message ?: "UNKNOWN ERROR"}") },
+                )
             }
         }
         when (format) {
             ExportManager.ExportFormat.MP4 -> {
-                val pfd = runCatching { resolver.openFileDescriptor(uri, "rw") }.getOrNull() ?: run {
+                val pfd = runCatching { resolver.openFileDescriptor(uri, "rwt") }
+                    .recoverCatching { resolver.openFileDescriptor(uri, "rw") }
+                    .getOrNull() ?: run {
                     state.setBusy(false)
+                    state.reportProblem("EXPORT FAILED · FILE COULD NOT BE OPENED")
                     return
                 }
                 view.exportAnimationTo(
@@ -245,8 +275,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 }
             }
             ExportManager.ExportFormat.GIF, ExportManager.ExportFormat.PNG_SEQUENCE -> {
-                val out = runCatching { resolver.openOutputStream(uri) }.getOrNull() ?: run {
+                val out = runCatching { resolver.openForReplacement(uri) }.getOrNull() ?: run {
                     state.setBusy(false)
+                    state.reportProblem("EXPORT FAILED · FILE COULD NOT BE OPENED")
                     return
                 }
                 view.exportAnimationTo(
@@ -320,11 +351,15 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         reportCopied = true
     }
 
-    LaunchedEffect(state.isPlaying, canvasView) {
+    LaunchedEffect(state.isPlaying, state.project.canvas.fps, canvasView) {
+        if (!state.isPlaying) return@LaunchedEffect
+        val clock = PlaybackClock(state.project.canvas.fps, System.nanoTime())
         while (state.isPlaying) {
-            delay(state.frameDurationMs)
+            delay(clock.delayMs(System.nanoTime()))
             if (!state.isPlaying) break
-            state.advancePlayback()
+            val ticks = clock.takeDueTicks(System.nanoTime())
+            if (ticks == 0) continue
+            state.advancePlayback(ticks)
             canvasView?.requestRender()
         }
     }
@@ -1373,7 +1408,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     gallery.saveProject(state.project, view) { result ->
                         view.post {
                             state.setBusy(false)
-                            result.onSuccess { refreshGallery() }
+                            result.onSuccess { refreshGallery() }.onFailure {
+                                state.reportProblem("SAVE FAILED · ${it.message ?: "ERROR"}")
+                            }
                         }
                     }
                 }
@@ -1397,7 +1434,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                             result.onSuccess { loaded ->
                                 state.replaceProject(loaded)
                                 view.requestRender()
-                            }
+                            }.onFailure(::reportOpenFailure)
                         }
                     }
                 }
@@ -1443,6 +1480,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         )
     }
 
+    state.problemMessage?.let { message ->
+        GlassProblemNotice(message = message, palette = palette, onTimeout = state::dismissProblem)
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1463,3 +1504,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 }
+
+/**
+ * Opens [uri] to be overwritten. Plain "w" does not truncate on Android 10 and later, so
+ * replacing a longer file would leave its old tail behind and corrupt the archive. Some
+ * providers do not support "wt", so fall back instead of failing.
+ */
+private fun ContentResolver.openForReplacement(uri: Uri): OutputStream? =
+    runCatching { openOutputStream(uri, "wt") }.recoverCatching { openOutputStream(uri, "w") }.getOrThrow()
