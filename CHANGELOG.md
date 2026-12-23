@@ -6,7 +6,14 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Canvas and timeline
+- Resizing a zoomed or rotated view keeps the same artwork point centred.
+- Frame drops cancel outside the destination radius.
+- The frame board pages past 120 frames and shows absolute frame numbers.
+- Scrubbing the timeline pauses playback.
+
 ### Fixed — Playback and onion skin
+
 - Manual seek, drawing, document edits, and backgrounding pause playback.
 - Onion ghosts hide during playback and return on pause. The current drawing is never ghosted.
 
