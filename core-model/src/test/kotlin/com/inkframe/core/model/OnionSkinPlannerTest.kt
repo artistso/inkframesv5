@@ -102,4 +102,22 @@ class OnionSkinPlannerTest {
     fun rejectsRangeAboveMax() {
         OnionSkinSettings(framesBefore = OnionSkinSettings.MAX_RANGE + 1)
     }
+
+    @Test
+    fun currentSurfaceIsNeverGhosted() {
+        val s = OnionSkinSettings(framesBefore = 1, framesAfter = 1)
+        val held = OnionSkinPlanner.plan(5, s, currentSurfaceId = 50L) { 50L }
+        assertTrue(held.isEmpty())
+    }
+
+    @Test
+    fun repeatedNeighbourSurfacesKeepTheNearestGhost() {
+        val s = OnionSkinSettings(framesBefore = 2, framesAfter = 0)
+        val g = OnionSkinPlanner.plan(5, s, currentSurfaceId = 50L) { frame ->
+            if (frame == 3 || frame == 4) 40L else null
+        }
+        assertEquals(1, g.size)
+        assertEquals(-1, g.single().offset)
+        assertEquals(40L, g.single().surfaceId)
+    }
 }
