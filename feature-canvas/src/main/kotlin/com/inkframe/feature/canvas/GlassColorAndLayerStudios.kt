@@ -348,6 +348,7 @@ internal fun GlassLayerStudioDialog(
     onToggleLocked: (String) -> Unit,
     onMoveLayerTo: (id: String, toIndex: Int) -> Unit,
     onOpacityChange: (String, Float) -> Unit,
+    onOpacityChangeFinished: () -> Unit = {},
     onBlendModeChange: (String, BlendMode) -> Unit,
     onClearCel: () -> Unit,
     onDismiss: () -> Unit,
@@ -451,6 +452,7 @@ internal fun GlassLayerStudioDialog(
                     Slider(
                         value = active.opacity,
                         onValueChange = { op -> onOpacityChange(active.id, op) },
+                        onValueChangeFinished = onOpacityChangeFinished,
                         valueRange = 0.05f..1f,
                     )
                     Row(

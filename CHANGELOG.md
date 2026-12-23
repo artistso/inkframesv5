@@ -6,7 +6,12 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Document history
+- Undo and Redo now cover FPS, playback range, loop, canvas shape, and layer rename, lock, visibility, opacity, and blend.
+- An opacity slider drag records one undo step.
+
 ### Fixed — Artwork safety
+
 - Clear, cut, delete frame, delete layer, and merge now ask before changing artwork.
 - Paste and duplicate ask before replacing an authored cel.
 - A locked layer keeps its authored cels when a frame is deleted.

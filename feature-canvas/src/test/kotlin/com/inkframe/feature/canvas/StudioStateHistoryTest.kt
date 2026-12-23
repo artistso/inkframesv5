@@ -47,16 +47,20 @@ class StudioStateHistoryTest {
     }
 
     @Test
-    fun undoKeepsLayerSettingsThatAreNotPartOfHistory() {
+    fun undoRestoresLayerSettingsInHistoryOrder() {
         val state = state()
         val base = state.activeLayerId
         state.addLayer("Ink")
         state.setLayerOpacity(base, 0.4f)
         state.renameLayer(base, "Rough")
 
-        state.undoStructuralFallback()
-        assertEquals(0.4f, state.scene.layers.single().opacity, 0f)
-        assertEquals("Rough", state.scene.layers.single().name)
+        assertTrue(state.undoStructuralFallback())
+        assertEquals("Layer 1", state.scene.layers.first().name)
+        assertEquals(0.4f, state.scene.layers.first().opacity, 0f)
+        assertTrue(state.undoStructuralFallback())
+        assertEquals(1f, state.scene.layers.first().opacity, 0f)
+        assertTrue(state.undoStructuralFallback())
+        assertEquals(1, state.scene.layers.size)
     }
 
     @Test

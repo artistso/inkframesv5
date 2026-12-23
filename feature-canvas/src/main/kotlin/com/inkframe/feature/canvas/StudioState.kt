@@ -332,7 +332,8 @@ class StudioState : ViewModel() {
         val frame = currentFrame
         // Never allow an artist to draw invisible strokes onto an accidentally hidden layer.
         if (!layer.visible) {
-            toggleLayerVisible(layer.id)
+            // Auto-unhide is part of drawing, not a separate undoable visibility edit.
+            updateScene { LayerOps.toggleVisible(it, layer.id) }
             layer = activeLayer
         }
         val existing = layer.cels[frame]
@@ -489,28 +490,34 @@ class StudioState : ViewModel() {
 
     // --- Playback range, FPS, loop and holds ---------------------------------
 
-    fun setInPointToCurrent() = updateScene {
-        it.copy(playbackRange = PlaybackOps.setInPoint(it.playbackRange, currentFrame, it.frameCount))
+    fun setInPointToCurrent() = undoable("Set In Point") {
+        updateScene {
+            it.copy(playbackRange = PlaybackOps.setInPoint(it.playbackRange, currentFrame, it.frameCount))
+        }
     }
 
-    fun setOutPointToCurrent() = updateScene {
-        it.copy(playbackRange = PlaybackOps.setOutPoint(it.playbackRange, currentFrame, it.frameCount))
+    fun setOutPointToCurrent() = undoable("Set Out Point") {
+        updateScene {
+            it.copy(playbackRange = PlaybackOps.setOutPoint(it.playbackRange, currentFrame, it.frameCount))
+        }
     }
 
-    fun clearPlaybackRange() = updateScene {
-        it.copy(playbackRange = PlaybackOps.fullRange(it.frameCount))
+    fun clearPlaybackRange() = undoable("Clear Playback Range") {
+        updateScene {
+            it.copy(playbackRange = PlaybackOps.fullRange(it.frameCount))
+        }
     }
 
-    fun toggleLoop() = updateScene { it.copy(loop = !it.loop) }
+    fun toggleLoop() = undoable("Toggle Loop") { updateScene { it.copy(loop = !it.loop) } }
 
-    fun setFps(fps: Int) {
+    fun setFps(fps: Int) = undoable("Set FPS") {
         project = project.copy(
             canvas = project.canvas.copy(fps = PlaybackOps.clampFps(fps)),
             modifiedAtEpochMs = System.currentTimeMillis(),
         )
     }
 
-    fun toggleCircularCanvas() {
+    fun toggleCircularCanvas() = undoable("Canvas Shape") {
         val next = !project.canvas.isCircular
         project = project.copy(
             canvas = project.canvas.copy(isCircular = next),
@@ -529,28 +536,29 @@ class StudioState : ViewModel() {
 
     // --- Undoable structure --------------------------------------------------
 
-    /** Everything a structural Undo step restores. */
-    private class SceneState(val scene: Scene, val activeLayerId: String, val currentFrame: Int)
+    /** Everything a structural Undo step restores, including canvas and layer settings. */
+    private data class DocumentState(
+        val scene: Scene,
+        val fps: Int,
+        val circular: Boolean,
+        val activeLayerId: String,
+        val currentFrame: Int,
+    )
 
-    private fun captureScene() = SceneState(scene, activeLayerId, currentFrame)
+    private fun captureScene() = DocumentState(
+        scene = scene,
+        fps = project.canvas.fps,
+        circular = project.canvas.isCircular,
+        activeLayerId = activeLayerId,
+        currentFrame = currentFrame,
+    )
 
-    private fun restoreScene(target: SceneState) {
-        updateScene { current ->
-            target.scene.copy(
-                loop = current.loop,
-                // These settings are not undoable, so stepping through history keeps them.
-                layers = target.scene.layers.map { layer ->
-                    val now = current.layerById(layer.id) ?: return@map layer
-                    layer.copy(
-                        name = now.name,
-                        opacity = now.opacity,
-                        visible = now.visible,
-                        locked = now.locked,
-                        blendMode = now.blendMode,
-                    )
-                },
-            )
-        }
+    private fun restoreScene(target: DocumentState) {
+        project = project.copy(
+            canvas = project.canvas.copy(fps = target.fps, isCircular = target.circular),
+            scenes = project.scenes.map { if (it.id == scene.id) target.scene else it },
+            modifiedAtEpochMs = System.currentTimeMillis(),
+        )
         activeLayerId = target.activeLayerId
         currentFrame = target.currentFrame.coerceIn(0, scene.frameCount - 1)
         playbackTicksRemaining = currentHold
@@ -563,7 +571,7 @@ class StudioState : ViewModel() {
      * scene at that moment, not at the time of the edit, keeps cels that later strokes placed,
      * so redoing "add layer, draw" brings the drawing back too.
      */
-    private fun sceneSwapCommand(name: String, before: SceneState): Command {
+    private fun sceneSwapCommand(name: String, before: DocumentState): Command {
         val session = document
         return object : Command {
             private var other = before
@@ -587,8 +595,23 @@ class StudioState : ViewModel() {
         edit()
         // The edit may move the playhead or selection after its last scene update.
         refreshRenderSnapshot()
-        if (scene != before.scene || activeLayerId != before.activeLayerId) {
+        if (captureScene() != before) {
             recordStructuralCommand(sceneSwapCommand(name, before))
+        }
+    }
+
+    private var opacityGestureBefore: DocumentState? = null
+
+    fun beginLayerOpacityGesture() {
+        if (opacityGestureBefore == null) opacityGestureBefore = captureScene()
+    }
+
+    fun endLayerOpacityGesture() {
+        val before = opacityGestureBefore ?: return
+        opacityGestureBefore = null
+        refreshRenderSnapshot()
+        if (captureScene() != before) {
+            recordStructuralCommand(sceneSwapCommand("Layer Opacity", before))
         }
     }
 
@@ -720,11 +743,25 @@ class StudioState : ViewModel() {
     fun moveLayerTo(id: String, toIndex: Int) =
         undoable("Reorder Layer") { updateScene { LayerOps.moveTo(it, id, toIndex) } }
 
-    fun renameLayer(id: String, name: String) = updateScene { LayerOps.rename(it, id, name) }
-    fun toggleLayerVisible(id: String) = updateScene { LayerOps.toggleVisible(it, id) }
-    fun toggleLayerLocked(id: String) = updateScene { LayerOps.toggleLocked(it, id) }
-    fun setLayerOpacity(id: String, opacity: Float) = updateScene { LayerOps.setOpacity(it, id, opacity) }
-    fun setLayerBlendMode(id: String, mode: BlendMode) = updateScene { LayerOps.setBlendMode(it, id, mode) }
+    fun renameLayer(id: String, name: String) = undoable("Rename Layer") {
+        updateScene { LayerOps.rename(it, id, name) }
+    }
+    fun toggleLayerVisible(id: String) = undoable("Layer Visibility") {
+        updateScene { LayerOps.toggleVisible(it, id) }
+    }
+    fun toggleLayerLocked(id: String) = undoable("Layer Lock") {
+        updateScene { LayerOps.toggleLocked(it, id) }
+    }
+    fun setLayerOpacity(id: String, opacity: Float) {
+        if (opacityGestureBefore != null) {
+            updateScene { LayerOps.setOpacity(it, id, opacity) }
+        } else {
+            undoable("Layer Opacity") { updateScene { LayerOps.setOpacity(it, id, opacity) } }
+        }
+    }
+    fun setLayerBlendMode(id: String, mode: BlendMode) = undoable("Layer Blend") {
+        updateScene { LayerOps.setBlendMode(it, id, mode) }
+    }
 
     fun duplicateLayer(id: String) {
         val source = scene.layerById(id) ?: return

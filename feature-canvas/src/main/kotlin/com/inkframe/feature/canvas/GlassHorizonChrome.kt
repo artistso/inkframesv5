@@ -80,6 +80,7 @@ internal data class BetaAction(
     val color: Color? = null,
     val dropColor: RgbaColor? = null,
     val onScrubDelta: ((Float) -> Unit)? = null,
+    val onScrubEnd: (() -> Unit)? = null,
     val onLongClick: (() -> Unit)? = null,
     val onClick: () -> Unit,
 ) {
@@ -508,7 +509,7 @@ internal fun ClosedBetaKid(
                 )
                 .clip(CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 88.dp)
-                .pointerInput(baseOffsetPx, detached, action.dropColor, action.onScrubDelta) {
+                .pointerInput(baseOffsetPx, detached, action.dropColor, action.onScrubDelta, action.onScrubEnd) {
                     detectDragGestures(
                         onDragStart = {
                             dragging = true
@@ -528,6 +529,7 @@ internal fun ClosedBetaKid(
 
                             if (scrubber != null && !detached) {
                                 // Value-scrubbable puck (Size / Opacity) adjusted live during drag
+                                action.onScrubEnd?.invoke()
                             } else if (dropColor != null && moved > 18f && onColorDrop?.invoke(dropRootPt, dropColor) == true) {
                                 // ColorDrop landed on the paper: flood-filled + emit chromatic splash!
                                 rippleController.emit(dropRootPt, maxRadiusPx = 220f, durationMs = 560L)
@@ -541,6 +543,7 @@ internal fun ClosedBetaKid(
                             dragging = false
                             dragDeltaX = 0f
                             dragDeltaY = 0f
+                            action.onScrubEnd?.invoke()
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
