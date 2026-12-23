@@ -7,6 +7,7 @@ semantic versioning once it reaches a public release.
 ## [Unreleased]
 
 ### Fixed — Drawing
+- Circular canvas mode again ignores strokes, fills, colour drops, and eyedropper samples outside the inscribed ellipse.
 - The eraser now honours brush opacity when the stroke is committed. Before, a half-opacity eraser removed everything.
 - Soft and translucent strokes no longer look too dark until the pen lifts. The live preview (`stroke_preview.frag`) uses the same straight-alpha formula as the committed pixels and includes colour alpha.
 - Undoing the first stroke on a held frame also removes the drawing it created, so the held artwork shows again. Undo still wins if it arrives before the UI finish callback installs that cel.

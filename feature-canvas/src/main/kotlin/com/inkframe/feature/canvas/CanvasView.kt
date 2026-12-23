@@ -12,6 +12,7 @@ import android.opengl.EGLSurface
 import android.util.AtomicFile
 import android.view.MotionEvent
 import android.view.TextureView
+import com.inkframe.core.common.CircularCanvasMask
 import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.ViewportTransform
 import com.inkframe.core.model.Brush
@@ -165,11 +166,20 @@ class CanvasView(
         }
     }
 
+    @Volatile private var circularMask = false
+
     fun setCircularMask(circular: Boolean) {
+        circularMask = circular
         if (renderer.isCircular != circular) {
             renderer.isCircular = circular
             requestRender()
         }
+    }
+
+    /** Circular documents ignore strokes, fills, and samples outside the inscribed ellipse. */
+    private fun canvasPointAllowed(vx: Float, vy: Float): Boolean {
+        val canvas = toCanvas(vx, vy)
+        return CircularCanvasMask.acceptsInput(canvas.x, canvas.y, canvasW, canvasH, circularMask)
     }
 
     fun runOnEngine(block: (PaintEngine) -> Unit) {
@@ -237,11 +247,10 @@ class CanvasView(
         val localX = rootX - (loc[0] - rootLoc[0])
         val localY = rootY - (loc[1] - rootLoc[1])
         if (localX < 0f || localY < 0f || localX > viewW || localY > viewH) return false
+        if (!canvasPointAllowed(localX, localY)) return false
         val canvasPt = toCanvas(localX, localY)
-        if (canvasPt.x < 0f || canvasPt.y < 0f) return false
         val px = canvasPt.x.toInt()
         val py = canvasPt.y.toInt()
-        if (px < 0 || py < 0 || px >= canvasW.toInt() || py >= canvasH.toInt()) return false
         val cfg = strokeConfig()
         if (cfg.isLayerLocked) {
             onLockedLayerTouch?.invoke()
@@ -259,6 +268,7 @@ class CanvasView(
     }
 
     private fun floodFillAtView(vx: Float, vy: Float, cfg: StrokeConfig) {
+        if (!canvasPointAllowed(vx, vy)) return
         val canvas = toCanvas(vx, vy)
         val px = canvas.x.toInt()
         val py = canvas.y.toInt()
@@ -277,6 +287,7 @@ class CanvasView(
     }
 
     private fun sampleColorAtView(vx: Float, vy: Float) {
+        if (!canvasPointAllowed(vx, vy)) return
         val canvas = toCanvas(vx, vy)
         val px = canvas.x.toInt()
         val py = canvas.y.toInt()
@@ -715,7 +726,11 @@ class CanvasView(
                 val vy = event.getY(owner)
                 val cPos = toCanvas(vx, vy)
                 if (!lift) telemetry.recordTouchMove(vx, vy, cPos.x, cPos.y)
-                val samples = collectSamplesForOwner(owner, lift)
+                val samples = collectSamplesForOwner(owner, lift).filter { sample ->
+                    CircularCanvasMask.acceptsInput(
+                        sample.pos.x, sample.pos.y, canvasW, canvasH, circularMask,
+                    )
+                }
                 if (samples.size == 1) {
                     renderer.post(CanvasRenderer.EngineEvent.Extend(samples[0]))
                 } else if (samples.size > 1) {
@@ -776,9 +791,13 @@ class CanvasView(
                         mode = Mode.IDLE
                         clearDrawTracking()
                         // Defer flood-fill until ACTION_UP so a second finger landing can still pan/undo cleanly.
-                        if (cPos.x >= 0f && cPos.y >= 0f && cPos.x < canvasW && cPos.y < canvasH) {
+                        if (canvasPointAllowed(vx, vy)) {
                             pendingFill = Vec2(vx, vy)
                         }
+                    }
+                    circularMask && !canvasPointAllowed(vx, vy) -> {
+                        mode = Mode.IDLE
+                        clearDrawTracking()
                     }
                     else -> {
                         val cfg = strokeConfig()
