@@ -237,6 +237,68 @@ class StudioStatePlaybackTest {
         assertEquals("ink", state.activeLayerId)
     }
 
+    @Test
+    fun manualSeekDrawingAndEditsPausePlayback() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        state.togglePlay()
+        assertTrue(state.isPlaying)
+        state.setFrame(1)
+        assertFalse(state.isPlaying)
+
+        state.setFrame(0)
+        state.togglePlay()
+        assertTrue(state.isPlaying)
+        state.prepareStroke()
+        assertFalse(state.isPlaying)
+
+        state.togglePlay()
+        assertTrue(state.isPlaying)
+        state.insertFrame()
+        assertFalse(state.isPlaying)
+    }
+
+    @Test
+    fun playbackHidesOnionGhostsAndPauseRestoresThem() {
+        val state = StudioState()
+        val layer = Layer(
+            id = "layer",
+            name = "Layer",
+            cels = mapOf(0 to Cel(surfaceId = 10L), 1 to Cel(surfaceId = 11L), 2 to Cel(surfaceId = 12L)),
+        )
+        val scene = Scene(
+            id = "scene",
+            name = "Scene",
+            frameCount = 3,
+            layers = listOf(layer),
+            holds = listOf(1, 1, 1),
+        )
+        state.replaceProject(
+            Project(
+                id = "project",
+                name = "Project",
+                canvas = CanvasSpec(32, 32, 12),
+                scenes = listOf(scene),
+                activeSceneId = scene.id,
+            ),
+        )
+        state.onionSkin = state.onionSkin.copy(enabled = true, framesBefore = 1, framesAfter = 1)
+        state.setFrame(1)
+        val paused = state.buildDrawList().map { it.surfaceId }
+        assertTrue(paused.contains(10L))
+        assertTrue(paused.contains(11L))
+        assertTrue(paused.contains(12L))
+
+        state.togglePlay()
+        val playing = state.buildDrawList().map { it.surfaceId }
+        assertEquals(listOf(11L), playing)
+
+        state.stop()
+        val restored = state.buildDrawList().map { it.surfaceId }
+        assertTrue(restored.contains(10L))
+        assertTrue(restored.contains(12L))
+    }
+
     private fun twoFrameProject(): Project {
         val layer = Layer(
             id = "layer",

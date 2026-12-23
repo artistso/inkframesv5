@@ -221,6 +221,7 @@ class StudioState : ViewModel() {
      * exposure from an earlier frame stays intact and no blank cel is leaked.
      */
     internal fun prepareStroke(): CanvasView.StrokeConfig {
+        if (isPlaying) stop()
         val layer = activeLayer
         if (layer.locked) return CanvasView.StrokeConfig(-1L, brush, color, isLayerLocked = true)
         val original = layer.cels[currentFrame]
@@ -373,8 +374,9 @@ class StudioState : ViewModel() {
         val specs = ArrayList<PaintEngine.LayerDrawSpec>()
         for (layer in scene.layers) {
             if (!layer.visible) continue
-            if (layer.id == activeLayerId) {
-                val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin) { frame ->
+            if (!isPlaying && layer.id == activeLayerId) {
+                val currentSurface = (previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame))?.surfaceId
+                val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin, currentSurface) { frame ->
                     layer.cels[frame]?.surfaceId
                 }
                 for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
@@ -434,6 +436,7 @@ class StudioState : ViewModel() {
     }
 
     fun setFrame(frame: Int) {
+        if (isPlaying) stop()
         currentFrame = frame.coerceIn(0, scene.frameCount - 1)
         playbackTicksRemaining = currentHold
         revealFrameLayer()
@@ -466,6 +469,7 @@ class StudioState : ViewModel() {
     fun stop() {
         isPlaying = false
         playbackTicksRemaining = currentHold
+        refreshRenderSnapshot()
     }
 
     /** Advances [ticks] timing ticks at once, so a late frame is skipped instead of delaying the rest. */
@@ -591,6 +595,7 @@ class StudioState : ViewModel() {
 
     /** Runs a synchronous scene edit and records it as one Undo step if it changed anything. */
     private inline fun undoable(name: String, edit: () -> Unit) {
+        if (isPlaying) stop()
         val before = captureScene()
         edit()
         // The edit may move the playhead or selection after its last scene update.

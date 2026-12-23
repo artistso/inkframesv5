@@ -1505,6 +1505,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    state.stop()
                     recoveryController.saveNow()
                     canvasView?.onPause()
                 }

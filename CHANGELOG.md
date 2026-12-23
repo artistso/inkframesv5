@@ -6,7 +6,12 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Playback and onion skin
+- Manual seek, drawing, document edits, and backgrounding pause playback.
+- Onion ghosts hide during playback and return on pause. The current drawing is never ghosted.
+
 ### Fixed — Document history
+
 - Undo and Redo now cover FPS, playback range, loop, canvas shape, and layer rename, lock, visibility, opacity, and blend.
 - An opacity slider drag records one undo step.
 

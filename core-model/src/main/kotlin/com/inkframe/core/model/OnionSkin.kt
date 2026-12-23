@@ -62,6 +62,13 @@ object OnionSkinPlanner {
         currentFrame: Int,
         settings: OnionSkinSettings,
         surfaceAt: (frame: Int) -> Long?,
+    ): List<OnionGhost> = plan(currentFrame, settings, surfaceAt(currentFrame), surfaceAt)
+
+    fun plan(
+        currentFrame: Int,
+        settings: OnionSkinSettings,
+        currentSurfaceId: Long?,
+        surfaceAt: (frame: Int) -> Long?,
     ): List<OnionGhost> {
         if (!settings.enabled) return emptyList()
         val ghosts = ArrayList<OnionGhost>()
@@ -88,8 +95,12 @@ object OnionSkinPlanner {
             )
         }
 
-        // Stack farthest first (largest |offset|), nearest last (drawn on top).
-        return ghosts.sortedByDescending { kotlin.math.abs(it.offset) }
+        // Held or repeated cels can share the current surface. Keep the nearest ghost of
+        // each surface, and never ghost the drawing already on screen.
+        return ghosts.filter { it.surfaceId != currentSurfaceId }
+            .sortedBy { kotlin.math.abs(it.offset) }
+            .distinctBy { it.surfaceId }
+            .sortedByDescending { kotlin.math.abs(it.offset) }
     }
 
     /**
