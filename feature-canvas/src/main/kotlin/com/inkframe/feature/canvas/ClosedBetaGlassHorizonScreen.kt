@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.inkframe.core.model.ArtworkEdit
 import com.inkframe.core.model.BlendMode
 import com.inkframe.core.model.DefaultBrushes
 import com.inkframe.core.model.ExportPlanner
@@ -535,7 +536,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             },
             onDuplicateFrameAt = { from ->
                 state.setFrame(from)
-                state.duplicateCelToNextFrame()
+                state.requestArtworkEdit(ArtworkEdit.DUPLICATE_CEL)
                 canvasView?.requestRender()
             },
             onResizeStageDelta = { dwPx, dhPx, proportional ->
@@ -809,7 +810,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         canvasView?.requestRender()
                     },
                     BetaAction(id = "clear", label = "CLEAR", icon = ActionIconKind.CLEAR_SWEEP) {
-                        state.clearCelAtCurrentFrame()
+                        state.requestArtworkEdit(ArtworkEdit.CLEAR_CEL)
                         canvasView?.requestRender()
                     },
                     BetaAction(id = "undo", label = "UNDO", icon = ActionIconKind.UNDO, selected = state.canUndo) {
@@ -852,7 +853,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     ) { togglePlayback() },
                     BetaAction(id = "add", label = "ADD", icon = ActionIconKind.PLUS) { navigate.insert() },
                     BetaAction(id = "dup", label = "DUPLICATE", icon = ActionIconKind.DUPLICATE) {
-                        state.duplicateCelToNextFrame()
+                        state.requestArtworkEdit(ArtworkEdit.DUPLICATE_CEL)
                         canvasView?.requestRender()
                     },
                     BetaAction(
@@ -880,14 +881,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     },
                     BetaAction(id = "copy", label = "COPY", icon = ActionIconKind.COPY) { state.copyCel() },
                     BetaAction(id = "paste", label = "PASTE", icon = ActionIconKind.PASTE, selected = state.canPaste) {
-                        state.pasteCel()
+                        state.requestArtworkEdit(ArtworkEdit.PASTE_CEL)
                         canvasView?.requestRender()
                     },
                     BetaAction(id = "loop", label = "LOOP", icon = ActionIconKind.LOOP, selected = state.scene.loop) {
                         state.toggleLoop()
                     },
                     BetaAction(id = "del", label = "DELETE", icon = ActionIconKind.DELETE) {
-                        state.removeFrame()
+                        state.requestArtworkEdit(ArtworkEdit.DELETE_FRAME)
                         canvasView?.requestRender()
                     },
                 ),
@@ -962,12 +963,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         canvasView?.requestRender()
                     },
                     BetaAction(id = "merge", label = "MERGE", icon = ActionIconKind.MERGE_DOWN) {
-                        if (state.mergeLayerDown(state.activeLayerId)) {
-                            canvasView?.requestRender()
-                        }
+                        state.requestArtworkEdit(ArtworkEdit.MERGE_LAYER)
+                        canvasView?.requestRender()
                     },
                     BetaAction(id = "del", label = "DELETE", icon = ActionIconKind.DELETE) {
-                        state.deleteLayer(state.activeLayerId)
+                        state.requestArtworkEdit(ArtworkEdit.DELETE_LAYER)
                         canvasView?.requestRender()
                     },
                 ),
@@ -1339,12 +1339,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 canvasView?.requestRender()
             },
             onMergeDown = { id ->
-                if (state.mergeLayerDown(id)) {
-                    canvasView?.requestRender()
-                }
+                state.requestArtworkEdit(ArtworkEdit.MERGE_LAYER, id)
+                canvasView?.requestRender()
             },
             onDeleteLayer = { id ->
-                state.deleteLayer(id)
+                state.requestArtworkEdit(ArtworkEdit.DELETE_LAYER, id)
                 canvasView?.requestRender()
             },
             onToggleVisible = { id ->
@@ -1365,7 +1364,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 canvasView?.requestRender()
             },
             onClearCel = {
-                state.clearCelAtCurrentFrame()
+                state.requestArtworkEdit(ArtworkEdit.CLEAR_CEL)
                 canvasView?.requestRender()
             },
             onDismiss = { state.showLayerStudio = false },
@@ -1477,6 +1476,19 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 saveLauncher.launch(MediaTypes.suggestedFileName(state.project.name, MediaTypes.DocumentKind.PROJECT))
             },
             onDismiss = { showHelp = false },
+        )
+    }
+
+    state.pendingArtworkConfirm?.let { pending ->
+        GlassArtworkConfirmDialog(
+            palette = palette,
+            description = pending.description,
+            actionLabel = pending.actionLabel,
+            onConfirm = {
+                state.confirmArtworkEdit()
+                canvasView?.requestRender()
+            },
+            onDismiss = state::cancelArtworkEdit,
         )
     }
 

@@ -6,6 +6,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import com.inkframe.core.common.Command
 import com.inkframe.core.common.UndoStack
+import com.inkframe.core.model.ArtworkEdit
+import com.inkframe.core.model.ArtworkEditDecision
+import com.inkframe.core.model.ArtworkEditPolicy
 import com.inkframe.core.model.BlendMode
 import com.inkframe.core.model.Brush
 import com.inkframe.core.model.CanvasSpec
@@ -73,6 +76,18 @@ class StudioState : ViewModel() {
         private set
 
     var statusMessage by mutableStateOf<String?>(null)
+
+    var pendingArtworkConfirm by mutableStateOf<PendingArtworkConfirm?>(null)
+        private set
+
+    data class PendingArtworkConfirm(
+        val kind: ArtworkEdit,
+        val layerId: String,
+        val frame: Int,
+        val description: String,
+        val actionLabel: String,
+        val documentToken: Any,
+    )
 
     /** Something the artist asked for did not happen. Shown briefly, unlike [statusMessage]. */
     var problemMessage by mutableStateOf<String?>(null)
@@ -400,6 +415,7 @@ class StudioState : ViewModel() {
         // reset or recreate the engine, so retaining them would produce phantom paste cels.
         clipboardCel = null
         clipboardHold = Scene.MIN_HOLD
+        pendingArtworkConfirm = null
         celTransformActive = false
         frameActiveLayerIds = emptyList()
         project = loaded
@@ -608,6 +624,87 @@ class StudioState : ViewModel() {
         val locked = layers.firstOrNull { it.locked } ?: return false
         reportProblem("${locked.name.uppercase()} IS LOCKED")
         return true
+    }
+
+    fun artworkEditDecision(kind: ArtworkEdit, layerId: String = activeLayerId): ArtworkEditDecision =
+        ArtworkEditPolicy.decide(kind, scene, layerId, currentFrame, canPaste)
+
+    /**
+     * Asks before a destructive edit. Ready actions run immediately. Confirm actions wait
+     * for [confirmArtworkEdit]. The document, layer and frame are rechecked on confirm.
+     */
+    fun requestArtworkEdit(kind: ArtworkEdit, layerId: String = activeLayerId): Boolean {
+        return when (val decision = artworkEditDecision(kind, layerId)) {
+            ArtworkEditDecision.Ready -> performArtworkEdit(kind, layerId)
+            is ArtworkEditDecision.Blocked -> {
+                reportProblem(decision.reason.uppercase())
+                false
+            }
+            is ArtworkEditDecision.Confirm -> {
+                pendingArtworkConfirm = PendingArtworkConfirm(
+                    kind = kind,
+                    layerId = layerId,
+                    frame = currentFrame,
+                    description = decision.description,
+                    actionLabel = decision.actionLabel,
+                    documentToken = document,
+                )
+                false
+            }
+        }
+    }
+
+    fun confirmArtworkEdit(): Boolean {
+        val pending = pendingArtworkConfirm ?: return false
+        pendingArtworkConfirm = null
+        if (document !== pending.documentToken ||
+            currentFrame != pending.frame ||
+            scene.layerById(pending.layerId) == null
+        ) {
+            reportProblem("THE DOCUMENT CHANGED · CONFIRM AGAIN")
+            return false
+        }
+        return when (val decision = artworkEditDecision(pending.kind, pending.layerId)) {
+            ArtworkEditDecision.Ready, is ArtworkEditDecision.Confirm ->
+                performArtworkEdit(pending.kind, pending.layerId)
+            is ArtworkEditDecision.Blocked -> {
+                reportProblem(decision.reason.uppercase())
+                false
+            }
+        }
+    }
+
+    fun cancelArtworkEdit() {
+        pendingArtworkConfirm = null
+    }
+
+    private fun performArtworkEdit(kind: ArtworkEdit, layerId: String): Boolean = when (kind) {
+        ArtworkEdit.CLEAR_CEL -> {
+            clearCelAtCurrentFrame()
+            true
+        }
+        ArtworkEdit.CUT_CEL -> {
+            cutCel()
+            true
+        }
+        ArtworkEdit.DELETE_FRAME -> {
+            removeFrame()
+            scene.frameCount >= 1
+        }
+        ArtworkEdit.DELETE_LAYER -> {
+            val before = scene.layers.size
+            deleteLayer(layerId)
+            scene.layers.size < before
+        }
+        ArtworkEdit.MERGE_LAYER -> mergeLayerDown(layerId)
+        ArtworkEdit.DUPLICATE_CEL -> {
+            duplicateCelToNextFrame()
+            true
+        }
+        ArtworkEdit.PASTE_CEL -> {
+            pasteCel()
+            canPaste
+        }
     }
 
     fun addLayer(name: String = "Layer ${scene.layers.size + 1}") = undoable("Add Layer") {
@@ -831,10 +928,18 @@ class StudioState : ViewModel() {
         isPlaying = false
     }
 
-    fun removeFrame() = undoable("Remove Frame") {
-        updateScene { TimelineOps.removeFrames(it, currentFrame, 1) }
-        currentFrame = currentFrame.coerceIn(0, scene.frameCount - 1)
-        playbackTicksRemaining = currentHold
+    fun removeFrame() {
+        if (scene.frameCount <= 1) return
+        val protected = scene.layers.firstOrNull { it.locked && it.cels.containsKey(currentFrame) }
+        if (protected != null) {
+            reportProblem("UNLOCK ${protected.name.uppercase()} BEFORE DELETING THIS FRAME")
+            return
+        }
+        undoable("Remove Frame") {
+            updateScene { TimelineOps.removeFrames(it, currentFrame, 1) }
+            currentFrame = currentFrame.coerceIn(0, scene.frameCount - 1)
+            playbackTicksRemaining = currentHold
+        }
     }
 
     fun extendExposure(holdFrames: Int = 1) {

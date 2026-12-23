@@ -6,7 +6,14 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Artwork safety
+- Clear, cut, delete frame, delete layer, and merge now ask before changing artwork.
+- Paste and duplicate ask before replacing an authored cel.
+- A locked layer keeps its authored cels when a frame is deleted.
+- Drawing on a hidden active layer still unhides that layer, matching the current studio.
+
 ### Fixed — Saving and recovery
+
 - Autosave keeps the previous recovery archive. If the newest file is unreadable, restore falls back to that prior generation instead of discarding the session.
 
 ### Fixed — Drawing

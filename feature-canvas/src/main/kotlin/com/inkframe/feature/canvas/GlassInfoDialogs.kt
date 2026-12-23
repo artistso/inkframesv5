@@ -145,6 +145,32 @@ internal fun GlassReportDialog(
 }
 
 @Composable
+internal fun GlassArtworkConfirmDialog(
+    palette: BetaPalette,
+    description: String,
+    actionLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    GlassModalShell(
+        title = "CONFIRM EDIT",
+        subtitle = "ARTWORK SAFETY",
+        palette = palette,
+        onDismiss = onDismiss,
+    ) {
+        InfoBlock(
+            heading = "THIS CHANGES ARTWORK",
+            body = description,
+            palette = palette,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ModalPill(actionLabel, palette, selected = true, onClick = onConfirm)
+            ModalPill("CANCEL", palette, selected = false, onClick = onDismiss)
+        }
+    }
+}
+
+@Composable
 private fun GlassModalShell(
     title: String,
     subtitle: String,
