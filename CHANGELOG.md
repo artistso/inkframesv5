@@ -6,6 +6,9 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Saving and recovery
+- Autosave keeps the previous recovery archive. If the newest file is unreadable, restore falls back to that prior generation instead of discarding the session.
+
 ### Fixed — Drawing
 - Circular canvas mode again ignores strokes, fills, colour drops, and eyedropper samples outside the inscribed ellipse.
 - The eraser now honours brush opacity when the stroke is committed. Before, a half-opacity eraser removed everything.

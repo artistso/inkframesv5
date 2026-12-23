@@ -350,6 +350,7 @@ class CanvasView(
                     val buffered = BufferedOutputStream(stream)
                     ProjectPackage.write(snapshot(), engine.celImageIO(), buffered)
                     buffered.flush()
+                    stream.fd.sync()
                     atomicFile.finishWrite(checkNotNull(stream))
                 } catch (error: Throwable) {
                     stream?.let { output -> runCatching { atomicFile.failWrite(output) } }
