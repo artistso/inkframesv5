@@ -59,7 +59,6 @@ import com.inkframe.core.model.PlaybackOps
 import com.inkframe.core.model.TimelineDrag
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
