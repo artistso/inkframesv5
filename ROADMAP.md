@@ -1,118 +1,147 @@
 # InkFrame Studio Roadmap
 
-Status date: 2026-07-18  
-Current native development line: `0.5.0-native-mainline1`  
-Current public historical baseline: `0.4.0`
+Status date: 2026-12-22  
+Current development line: `0.5.x` (Closed Beta — native Kotlin / Jetpack Compose / OpenGL ES)  
+Canonical runtime status: [`docs/NATIVE_STATUS.md`](docs/NATIVE_STATUS.md)  
+Binding visual contract: [`docs/GLASS_HORIZON_VISUAL_CONTRACT.md`](docs/GLASS_HORIZON_VISUAL_CONTRACT.md)
 
-This document is the canonical development roadmap. Runtime status is defined by [`docs/NATIVE_STATUS.md`](docs/NATIVE_STATUS.md). The binding visual target for the Kotlin port is [`docs/GLASS_HORIZON_VISUAL_CONTRACT.md`](docs/GLASS_HORIZON_VISUAL_CONTRACT.md).
+> InkFrame for Android is a native Kotlin / Jetpack Compose / OpenGL ES application. The historical web app is retained only as a Glass Horizon reference and is not packaged or executed by Android.
 
-## Current product direction
+---
 
-InkFrame for Android is now a **native Kotlin / Jetpack Compose / OpenGL ES** application.
+## Milestones overview
 
-The historical web implementation remains in the repository only as a Glass Horizon visual and interaction reference. It is not the Android runtime and must not be packaged into Android APKs.
+| Milestone | Theme | Status |
+|---|---|---|
+| **v0.5.x** | Drawing proof, Glass Horizon UX, stability & tablet test | **In progress** (awaiting physical tablet `REPORT` verification) |
+| **v0.6** | Ultra-low latency & energy efficiency (front-buffer, prediction, dirty-rect GL) | Planned |
+| **v0.7** | Brush engine v2 (textured tips, grain, compressed delta undo, ProCraft-inspired residency) | Planned |
+| **v0.8** | Animation studio (exposure sheet, customizable onion skins, audio scrub, Ghost Trail) | Planned |
+| **v0.9** | Export, interop & polish (`.inkbrush`, PSD/layered export, accessibility, high-contrast glass) | Planned |
+| **v1.0** | Public Google Play & open-source release | Planned |
+| **Beta track** | Unified Google Form beta signup & campaign assets (artistso.com) | Queued after v0.5.x tablet test |
 
-## Historical public baseline
+---
 
-InkFrame 0.4.0 established the pre-native production foundation:
+## v0.5.x — Drawing proof & Glass Horizon stability (Current)
 
-- Brush Engine V2 with profile recovery, identity tools, matching, signatures, previews, and coaching;
-- square and circular project canvases;
-- organic radial frame navigation and S Pen scrubbing;
-- direct timing plus rhythms, recipes, variations, morphs, phrases, libraries, and scores;
-- exact 25-step timing Undo/Redo with a tablet history inspector;
-- offline project recovery, portable archives, Android export bridging, and signed release verification;
-- Glass Horizon launcher, splash, and radial studio presentation.
+**Goal:** Prove rock-solid, zero-lag drawing on physical tablet hardware with one-tap `REPORT` evidence and zero UI obstructions.
 
-That baseline remains useful historical evidence, but it does not override the native mainline.
+**Delivered in v0.5.10–v0.5.12:**
+- `TextureView` + `EGL14` OpenGL ES 3.0 render thread (`RENDERMODE_WHEN_DIRTY`)
+- 2-triangle quad dab rendering across Adreno, Mali, and Xclipse GPUs
+- Coalesced 240–480 Hz S Pen sample batching & zero-alloc draw drain path
+- Wet-stroke dirty-version caching, `Compositor.flatten` fast-paths, VBO orphaning, and reduced `glReadPixels` stalls
+- Defense-in-depth locked-layer / invalid-surface guards in `PaintEngine`
+- 8 canonical concave frosted-glass pucks, golden-ratio spiral unfurl, detachable/re-attachable pucks, prismatic fluid-mesh tap ripples
+- Collapsible floating timeline (nothing pinned to bottom), HSV Color Studio, drag-reorder Layer Studio, 2D cel transform gizmo, ColorDrop
+- One-tap `REPORT` readout (`committed`, `pts`, `dabs`, `nonZeroPx`, `canUndo`, `frameUs`, `engineCanvas`, `gl`, `engine`)
+- Frame-local compositor and quarantine-checked `.inkframe` archive import
+- Passing native boundary, doc-link, node, and Play release metadata validators
 
-## Native mainline baseline
+**Acceptance criteria to exit v0.5.x:**
+- [ ] Physical Galaxy Tab S10+ / S12 Ultra `REPORT` shows `committed >= 1`, `pts > 0`, `nonZeroPx > 0`, `canUndo = true`, `gl = NONE`, `engine = NONE`
+- [ ] Confirm S Pen palm rejection, eraser tail routing, 2-finger pan/zoom/rotate, 2/3-finger tap undo/redo
+- [ ] Verify save/open `.inkframe` archive and GIF/MP4/PNG-sequence exports on device
+- [ ] Verify background/resume and process-restart recovery without losing artwork
+- [ ] Integrate reviewed QA branch fixes (`qa/inkframe-arena-pen-main-20261220`, `qa/inkframe-held-cels-main-20261221`, `qa/inkframe-export-android-20261223`)
 
-The active mainline target is:
+---
 
-- Kotlin and Jetpack Compose application shell;
-- OpenGL ES artwork canvas and compositor;
-- no WebView, no JavaScript bridge, no packaged web runtime, and no `INTERNET` permission;
-- `SplashActivity -> MainActivity -> ClosedBetaGlassHorizonScreen` launch path;
-- stable non-debuggable QA APK lane for `com.inkframe.studio.qa`;
-- conditional permanent-key production APK lane for `com.inkframe.studio`.
+## v0.6 — Ultra-low latency & energy efficiency
 
-## Active release line
+**Goal:** Consistently hit sub-8.33 ms (120 Hz) glass-to-ink feel with minimal battery draw.
 
-### 1. Native Glass Horizon acceptance
+**Planned work:**
+- **Dirty-rect / scissor wet-stroke compositing:** update only the active brush stroke bounds on `preview` instead of blitting the full canvas
+- **Motion prediction:** evaluate `androidx.input:input-motionprediction` (`MotionEventPredictor`) for predicted ink tails with rollback on next real sample
+- **Front-buffered rendering:** evaluate `androidx.graphics:graphics-core` (`GLFrontBufferedRenderer`) compatibility on `minSdk 26` for single-digit millisecond S Pen ink
+- **Input-to-photon telemetry:** record `eventTime` → frame swap latency inside `REPORT`
+- **Adaptive ripple throttling:** pause chromatic ripple animations automatically on battery saver / reduced-motion settings
+- **AGP / API 37 readiness:** upgrade once AGP resolves `platforms;android-37.0`
 
-Complete issue #136 against the exact recorded APK and SHA-256 for the current native mainline.
+**Acceptance criteria:**
+- [ ] P95 `frameUs < 6000 µs` on 2048×1536 canvas with 10 visible layers at 120 Hz
+- [ ] Zero heap allocations inside `onDrawFrame` verified by profiler capture
+- [ ] Input-to-photon latency displayed in `REPORT`
 
-Required coverage includes:
+---
 
-- clean Galaxy Tab S10+ landscape launch;
-- no fallback to the rejected conventional Material screen;
-- no WebView/WebKit/runtime browser markers;
-- Glass Horizon atmosphere, title, framed paper, perimeter frame board, scrub rail, radial nodes, and stylus lens;
-- S Pen draw, hover, pressure, eraser, pan, zoom, orientation, background/resume, and process restart;
-- save/open `.inkframe` archive path;
-- GIF, MP4, and PNG-sequence export paths;
-- project recovery path;
-- QA artifact recorded with exact commit, APK name, package, certificate, and SHA-256.
+## v0.7 — Brush engine v2 & memory architecture
 
-A new implementation commit invalidates the previous acceptance artifact and requires a replacement artifact record.
+**Goal:** Studio-grade natural media inspired by ProCraft (Apache-2.0), Krita, and MyPaint (`libmypaint`).
 
-### 2. Preserve component-level evidence
+**Planned work:**
+- Textured brush tips & paper grain sampling in `brush.frag`
+- Per-brush velocity curves for size, opacity, and tilt dynamics
+- Wet-edge and pigment mixing modes for watercolor / frost media
+- **Compressed delta undo snapshots** (ProCraft `canvas_history.rs` pattern): LZ4/deflate-compressed dirty tiles to support deep undo without OOM
+- **GPU surface residency / LRU compression:** compress offscreen inactive animation frames so 120+ frame projects open smoothly on tablet RAM
+- `.inkbrush` import/export and preset sharing
 
-Historical issues and stacked PRs remain implementation evidence. They should not be merged, rewritten, or treated as competing active branches merely to make their state resemble current `main`.
+**Acceptance criteria:**
+- [ ] 120-frame 1080p animation project stays within a bounded RAM budget with zero OOMs
+- [ ] Undo stack holds ≥ 50 strokes at 2048×1536 with delta compression enabled
+- [ ] Textured tip + grain brushes sustain 120 Hz wet preview
 
-Useful code may be copied deliberately into `main` in small reviewed commits, but archived launchers, rejected UI approximations, and WebView runtime paths must not be restored.
+---
 
-### 3. Prepare the next public release
+## v0.8 — Animation studio
 
-After native acceptance succeeds:
+**Goal:** Full frame-by-frame animation workflow matching Toon Boom / Clip Studio expectations.
 
-1. Update `CHANGELOG.md` `[Unreleased]` with accepted user-facing behavior.
-2. Regenerate and verify `RELEASE_NOTES.md`.
-3. Select and apply the release version with `./inkframe-cli bump` or `./inkframe-cli gh-release`.
-4. Run `./inkframe-cli release-check` from a clean, synchronized `main`.
-5. Complete a protected signed-release dry run.
-6. Tag only the exact accepted and verified commit.
-7. Publish the GitHub Release.
-8. Manually submit the signed AAB to the intended Google Play track if Play release is approved.
+**Planned work:**
+- Full exposure sheet (X-sheet) overlay with hold editing and drag timing
+- Configurable onion skinning (before/after frame count, custom tint colors, opacity curve)
+- Ghost Trail motion arc guides
+- Optional local audio track import & scrub sync (fully offline)
+- Layer-structure undo (add/delete/reorder/merge layer alongside pixel undo)
+- QuickShape snap-to-line/circle/ellipse with editable constraints
 
-## Candidate engineering after acceptance
+**Acceptance criteria:**
+- [ ] Layer delete / merge / reorder are cleanly undoable in a single step
+- [ ] Onion skinning renders ≥ 3 before / 3 after frames inside the 8.33 ms budget
 
-These are investigation areas, not committed release promises:
+---
 
-- split `ClosedBetaGlassHorizonScreen` into smaller Compose surfaces and effect controllers;
-- add node docking/drag persistence tests against the Glass Horizon contract;
-- add screenshot-driven visual acceptance fixtures for clean, Tools-open, Frames-open, and frosted-overlay states;
-- performance budgets and memory diagnostics for long 120-frame projects;
-- accessible high-contrast and reduced-motion Glass Horizon variants;
-- per-brush velocity curves for width and opacity;
-- wet-edge and pigment transport for watercolor and frost media;
-- post-stroke vector-backed ink or editable line layers;
-- expanded QuickShape geometry and editable shape constraints.
+## v0.9 — Export, interop & polish
 
-Each candidate should begin with a narrow issue, explicit read/write boundaries, deterministic tests, and a separate acceptance artifact when Android, S Pen, storage, export, or lifecycle behavior is involved.
+**Goal:** Production polish for professional creators.
+
+**Planned work:**
+- Atomic `.inkframe` package publication and hardened autosave recovery (completing issues #131 and #132)
+- Layered PSD export (read/write feasibility) and transparent PNG sequence batch options
+- Split `ClosedBetaGlassHorizonScreen` into smaller focused Compose surfaces and effect controllers
+- High-contrast and reduced-motion Glass Horizon accessibility variants
+- Screenshot-driven visual acceptance fixtures (clean, Tools-open, Frames-open, studios)
+
+**Acceptance criteria:**
+- [ ] Automated screenshot suite matches `docs/GLASS_HORIZON_VISUAL_CONTRACT.md`
+- [ ] Zero lint warnings/errors on release variant and Play validator green
+
+---
+
+## v1.0 — Public release
+
+- Final physical acceptance across Galaxy Tab S10+ / S12 Ultra and at least one Mali/Adreno mid-range tablet
+- Permanent production upload key signing for `com.inkframe.studio`
+- Complete store listing, privacy data-safety sheet, and open-source contributor guide
+
+---
+
+## Beta campaign track (queued after v0.5.x tablet test)
+
+- Unified Google Form beta signup linked from `artistso.com`
+- US testers primary focus; open to global testers and developers
+- Campaign visual assets (Canva Business) and onboarding checklist referencing the `REPORT` pill
+
+---
 
 ## Engineering constraints
 
-Every new feature must preserve:
-
-- native Android runtime ownership;
-- no WebView, JavaScript bridge, packaged web runtime, or `INTERNET` permission;
-- offline-first operation;
-- no account requirement, advertising, analytics, or automatic uploads;
-- artwork isolation unless the feature explicitly edits artwork;
-- project and archive backward compatibility;
-- original-engine and Brush Engine V2 interoperability where still applicable;
-- generated Android asset determinism;
-- explicit Gradle inputs for every generated or imported asset postprocessor;
-- debug/developer, QA, and production signing boundary separation;
-- physical tablet acceptance for stylus, keyboard, picker, storage, export, lifecycle, or WebView-sensitive behavior;
-- exact artifact and commit recording for acceptance builds.
-
-## Historical documents
-
-- `CIRCULAR_CANVAS_PLAN.md` — original circular-canvas design record; shipped in 0.4.0.
-- `docs/BRUSH_ENGINE_ROADMAP.md` — original stabilizer research and shipped 0.1.2 implementation record.
-- `web/` — historical Glass Horizon reference only, not Android runtime.
-
-Historical plans should state their shipped or archived status and point back to this roadmap and `docs/NATIVE_STATUS.md` rather than presenting completed or rejected work as the current product path.
+Every change must preserve:
+- 100% native Kotlin / Jetpack Compose / OpenGL ES runtime (no WebView, no JS bridge, no packaged web assets)
+- Zero `INTERNET` permission, fully offline-first, no telemetry/ads/accounts
+- Non-allocating 120 Hz draw loop discipline
+- Backward compatibility for `.inkframe` archives
+- Separation of debug/QA and permanent production signing identities

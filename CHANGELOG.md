@@ -6,6 +6,26 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+## [0.5.12] — 2026-12-22
+
+### Performance, Energy Efficiency & GPU Hygiene
+- Hoisted reusable `coalescedSamples` (`CanvasRenderer`), `batchDabs`, and `frameDraws` (`PaintEngine`) lists to eliminate per-frame heap allocations in the 120 Hz draw loop.
+- Added wet-stroke `strokeDirtyVersion` / `previewDirtyVersion` caching so unchanged pan/zoom/UI redraws skip redundant full-canvas preview blits.
+- Added `Compositor.flatten` fast-paths skipping invisible layers (`alpha <= 0.001`) and returning a single opaque normal untinted layer directly without an extra FBO clear/shader pass.
+- Switched `BrushRenderer.stampToScratch` to `GL_STREAM_DRAW` buffer orphaning to reduce mobile TBDR pipeline stalls and removed a redundant `FloatArray` copy in `Compositor.init`.
+- Eliminated the redundant second full-canvas `glReadPixels` in `PaintEngine.transformSurface` by rewinding and reusing the transformed buffer for undo history.
+- Explicitly cleared freshly allocated `accumA`, `accumB`, `strokeScratch`, and `strokePreview` surfaces (Adreno GLES stale-texture hygiene inspired by `bearcraft-studios/procraft`).
+
+### Fixed & Guarded
+- Restored `StudioState.prepareActiveCel()` / `PreparedActiveCel.rollback()` (accidentally dropped in `v0.5.11`, which broke `StudioStatePlaybackTest` in Main CI and Signed Android Release). Cancelled strokes cleanly roll back newly reserved blank cels while never removing existing artwork.
+- Added defense-in-depth `surfaceId < 0L` guards in `PaintEngine` (`beginStroke`, `floodFill`, `transformSurface`, `mergeSurfaceOnto`, `composeAndPresent`).
+- Fixed `tools/validate-play-release.mjs` failures by adding explicit `fully offline` wording to `PRIVACY.md` and syncing `web/metadata.json` (`0.5.12`, `targetSdk 36`).
+
+### Documentation
+- Rewrote `README.md` with features, one-tap `REPORT` verification path, gestures table, module architecture, energy-efficiency design, build commands, and open-source attribution (`bearcraft-studios/procraft`, Krita, MyPaint, OpenToonz, Pencil2D).
+- Restructured `ROADMAP.md` into milestones `v0.5.x` through `v1.0` plus the beta campaign track with explicit acceptance criteria.
+- Updated `docs/NATIVE_STATUS.md` review date and version line.
+
 ### Native Android — Glass Horizon studio polish
 - The closed-beta workspace uses measured Tab S12 Ultra landscape geometry: 20sp `INKFRAME` title, 48dp command pills, 58dp primary nodes, and a status HUD for the active tool, layer, opacity, blend mode, hold, and canvas shape.
 - Command nodes follow the closed-beta left/right/bottom layout so they stay off the OpenGL stage. The scrub rail sits below the frame by default.

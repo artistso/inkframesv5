@@ -1,9 +1,9 @@
 # InkFrame Studio Privacy Notes
 
 Status: **native Android privacy boundary**  
-Last updated: 2026-07-18
+Last updated: 2026-12-22
 
-InkFrame Studio is designed to run offline.
+InkFrame Studio is designed to run fully offline.
 
 ## Data collection
 

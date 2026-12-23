@@ -1,4 +1,4 @@
-InkFrame Studio 0.5.11 — Clutter-Free Horizon, Low-Latency Drawing & Full Studio Suite:
-• Zero-delay pointer locking, coalesced 240Hz S Pen dab batching, dynamic canvas resize & 1-tap REPORT timing/canvas proof
-• Removed workspace title banner, top 14-pill bar, frame-blocking boxes & 2-letter puck abbreviations; added custom vector glyphs
-• Spiral-following golden-ratio unfurl + spiral scale/rotate, Cel Transform gizmo, ColorDrop, HSV Color Studio & drag-drop Layer Studio
+InkFrame Studio 0.5.12 — Energy Efficiency, Hot-Path Optimization & Docs:
+• Zero-allocation GL draw drain, reusable sample/dab/layer lists & wet-stroke preview caching for lower battery draw at 120 Hz
+• Compositor single-layer fast-path, invisible-layer skip, VBO orphaning & reduced GPU readback stalls in transformSurface
+• Adreno GLES stale-texture hygiene, invalid surfaceId guards, rewritten README, structured ROADMAP & Play validator fixes

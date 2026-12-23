@@ -137,23 +137,50 @@ class StudioState : ViewModel() {
         }
     }
 
-    fun ensureActiveCel(): Long {
+    class PreparedActiveCel internal constructor(
+        val surfaceId: Long,
+        val wasCreated: Boolean,
+        private val rollbackAction: () -> Unit,
+    ) {
+        private var rolledBack = false
+
+        fun rollback() {
+            if (!wasCreated || rolledBack) return
+            rolledBack = true
+            rollbackAction()
+        }
+    }
+
+    fun prepareActiveCel(): PreparedActiveCel {
         var layer = activeLayer
+        val frame = currentFrame
         // Never allow an artist to draw invisible strokes onto an accidentally hidden layer.
         if (!layer.visible) {
             toggleLayerVisible(layer.id)
             layer = activeLayer
         }
-        val existing = layer.cels[currentFrame]
+        val existing = layer.cels[frame]
         if (existing != null) {
             refreshRenderSnapshot()
-            return existing.surfaceId
+            return PreparedActiveCel(existing.surfaceId, wasCreated = false) {}
         }
+        val layerId = layer.id
         val sid = surfaceIds.getAndIncrement()
-        updateLayer(layer.id) { it.copy(cels = it.cels + (currentFrame to Cel(surfaceId = sid))) }
+        updateLayer(layerId) { it.copy(cels = it.cels + (frame to Cel(surfaceId = sid))) }
         refreshRenderSnapshot()
-        return sid
+        return PreparedActiveCel(sid, wasCreated = true) {
+            updateLayer(layerId) { current ->
+                if (current.cels[frame]?.surfaceId == sid) {
+                    current.copy(cels = current.cels - frame)
+                } else {
+                    current
+                }
+            }
+            refreshRenderSnapshot()
+        }
     }
+
+    fun ensureActiveCel(): Long = prepareActiveCel().surfaceId
 
     fun buildExportDrawList(frame: Int): List<PaintEngine.LayerDrawSpec> {
         val specs = ArrayList<PaintEngine.LayerDrawSpec>()

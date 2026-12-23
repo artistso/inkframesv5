@@ -107,11 +107,11 @@ class BrushRenderer(context: Context) {
         }
         cpuBuffer.position(0)
 
+        val byteCount = vertexCount * FLOATS_PER_VERTEX * Float.SIZE_BYTES
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vbo)
-        GLES30.glBufferData(
-            GLES30.GL_ARRAY_BUFFER, vertexCount * FLOATS_PER_VERTEX * Float.SIZE_BYTES,
-            cpuBuffer, GLES30.GL_DYNAMIC_DRAW,
-        )
+        // Orphan the backing store so mobile TBDR GPUs do not stall waiting for the prior draw.
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, byteCount, null, GLES30.GL_STREAM_DRAW)
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, byteCount, cpuBuffer)
 
         val stride = FLOATS_PER_VERTEX * Float.SIZE_BYTES
         GLES30.glEnableVertexAttribArray(0) // aPos

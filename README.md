@@ -1,41 +1,138 @@
 # InkFrame Studio
 
-InkFrame Studio is a native Android app for drawing and frame-by-frame animation. The Glass Horizon workspace is the artist-facing screen. Projects are stored as `.inkframe` archives.
+**A free, open-source, fully offline native Android drawing and frame-by-frame animation studio.**
 
-The shipping stack is Kotlin, Jetpack Compose, and OpenGL ES. Agent notes, including the device profile and the pre-push checks, are in [`AGENTS.md`](AGENTS.md).
+InkFrame Studio (`com.inkframe.studio`) is built around **The Glass Horizon** workspace — flattened concave frosted-glass pucks, golden-ratio seashell spirals, chromatic fluid-mesh tap ripples, and an unobstructed canvas with nothing pinned to the bottom edge.
 
-## Target device
+The shipping runtime is **native Kotlin · Jetpack Compose · OpenGL ES 3.0**. Vulkan is deferred. No `INTERNET` permission, no ads, no analytics, no accounts, no WebView, and no browser runtime.
 
-The current device target is the Samsung Galaxy Tab S12 Ultra:
+---
 
-- Android 17
-- arm64-v8a
-- 120 Hz display (8.33 ms frame budget)
-- S Pen
+## Features
 
-The checked-in Android SDK level is API 36 (`compileSdk` and `targetSdk`). API 37 is not used yet: Android Gradle Plugin 8.5.2 looks for `platforms;android-37`, and the SDK repository publishes API 37 as `platforms;android-37.0`.
+- **Low-latency OpenGL ES drawing engine**
+  - Dedicated `EGL14` render thread on `TextureView` with `RENDERMODE_WHEN_DIRTY` (draws only when input or document state changes)
+  - 2-triangle quad dab rendering (`GL_TRIANGLES`, 6 verts/dab) for consistent stroke rendering across Adreno, Mali, and Xclipse GPUs at all sizes (1–512 px)
+  - Stroke-buffer compositing (`scratch` + `preview` surfaces) using `GL_MAX` blending (uniform coverage, no overlap darkening) and additive accumulation for build-up brushes
+  - Deterministic `CpuStrokeRasterizer` commit path with dirty-rect undo/redo snapshots
+  - Coalesced 240–480 Hz historical S Pen sample batching (`extendStrokeBatch`) with zero per-frame heap allocations in the draw drain path
+  - Single-layer opaque normal fast-path and invisible-layer skipping in `Compositor.flatten`
+- **S Pen & touch ergonomics**
+  - Physical S Pen eraser routing (`TOOL_TYPE_ERASER`) without switching your active brush
+  - Palm rejection: an active S Pen stroke stays locked even if a resting hand touches the glass
+  - Simultaneous two-finger pan, pinch-zoom, and 360° canvas rotation
+  - Two-finger tap **Undo**, three-finger tap **Redo**
+  - ColorDrop fill and long-press/tool eyedropper sampling
+- **Glass Horizon workspace**
+  - 8 canonical concave frosted-glass pucks (`TOOLS`, `LINE`, `FRAMES`, `LAYERS`, `COLOR`, `ACTIONS`, `GALLERY`, `STUDIO`) arranged along left and right edges — zero title banners or bottom-pinned bars blocking the canvas
+  - Golden-ratio logarithmic seashell spiral unfurls with drag-to-detach / drag-back-to-attach persistence, plus spiral scale & rotate tip jewels
+  - Zero-latency prismatic chromatic dispersion tap ripples
+  - Collapsible, freely draggable floating timeline with loop in/out handles, frame holds (1–8), drag-to-reorder, and duplicate-on-drop
+  - HSV Color Studio (hue ring + SV pad + alpha + swatches) and drag-reorder Layer Studio (visibility, lock, opacity, blend, duplicate, merge down, delete)
+  - Undoable 2D cel transform gizmo (translate, scale, 360° rotate, flip H/V)
+  - Circular canvas mode with GPU mask and inscribed-ellipse stroke clipping
+- **Archives & export**
+  - Local offline multi-project gallery (save, open, duplicate, delete)
+  - `.inkframe` ZIP archive format with quarantine checks (size limits, central-directory check, SHA-256 seal verification, missing-cel rejection)
+  - Read-only import of historical JSON `.inkframe` web archives
+  - GIF, MP4, and PNG-sequence export through the shared compositor
+- **Built-in device proof (`REPORT` pill)**
+  - One-tap top-left `REPORT` pill shows live stroke count, last stroke points/dabs/dirty rect, GPU non-zero pixel count, undo/redo depth, touch action counts, frame render time (`frameUs`), engine canvas dimensions, GL renderer/version/errors, and one-tap clipboard copy.
 
-Release builds are limited to `arm64-v8a`. Debug builds are not ABI-filtered, so they can still install on an x86_64 emulator.
+---
 
-## Download the debug APK
+## Install (Closed Beta)
 
-Each push to `main` runs [Main CI](https://github.com/artistso/inkframesv5/actions/workflows/main-ci.yml). A successful run uploads the debug APK as the Actions artifact `Inkframe-Tab-S12-Ultra-APK`.
+InkFrame Studio is currently in **closed beta**. Physical S Pen verification on tablet hardware is ongoing; automated tests do not replace device acceptance.
 
-1. Open [Main CI](https://github.com/artistso/inkframesv5/actions/workflows/main-ci.yml) and select a successful run on `main`.
-2. Download the `Inkframe-Tab-S12-Ultra-APK` artifact and unzip it.
-3. Install the APK on the tablet. With USB debugging enabled:
+- **Signed releases:** Download `InkFrame-v<version>-signed.apk` from [GitHub Releases](https://github.com/artistso/inkframesv5/releases) (verify with `SHA256SUMS.txt`).
+- **Debug CI builds:** Every push to `main` runs [Main CI](https://github.com/artistso/inkframesv5/actions/workflows/main-ci.yml) and uploads `Inkframe-Tab-S12-Ultra-APK`.
+
+Install via ADB:
 
 ```bash
-adb install -r app-debug.apk
+adb install -r InkFrame-v0.5.12-signed.apk
 ```
 
-The debug APK is a development build, not a production release. Physical S Pen acceptance on the tablet is still required.
+### One-tap drawing verification (`REPORT`)
 
-## Build and test
+After drawing a stroke on the tablet, tap the top-left `REPORT` pill and check:
 
-Use JDK 17. Point Gradle at the Android SDK with `ANDROID_HOME` or a gitignored `local.properties` `sdk.dir`. The current CI SDK packages are platform API 36 and Build Tools 35.0.0.
+- `committed >= 1`
+- `pts > 0`
+- `nonZeroPx > 0`
+- `canUndo = true`
+- `gl = NONE` and `engine = NONE`
+- `frameUs` within the 120 Hz budget (`8333 µs`)
 
-Run these before every push:
+---
+
+## Gestures
+
+| Gesture | Action |
+|---|---|
+| S Pen / 1-finger drag | Draw (or erase with S Pen barrel/tail eraser) |
+| 2-finger pinch / drag / twist | Simultaneous zoom, pan, and 360° canvas rotation |
+| 2-finger tap | Undo |
+| 3-finger tap | Redo |
+| Drag child puck off spiral | Pin independently on screen (persisted) |
+| Drag pinned puck near parent | Re-attach to golden spiral |
+| Drag color swatch onto canvas | ColorDrop flood fill |
+| Drag frame onto `+` slot | Duplicate frame |
+| Tap canvas / background | Collapse open spiral |
+
+---
+
+## Target device & SDK
+
+| Setting | Value |
+|---|---|
+| Primary target | Samsung Galaxy Tab S12 Ultra (Android 17, arm64-v8a, 120 Hz / 8.33 ms budget, S Pen) |
+| Current test hardware | Samsung Galaxy Tab S10+ (S Pen) |
+| `minSdk` | API 26 (Android 8.0) |
+| `compileSdk` / `targetSdk` | API 36 (Android 16) — API 37 deferred until AGP resolves `platforms;android-37.0` |
+| Release ABI | `arm64-v8a` only |
+| Debug ABI | Multi-ABI (installable on `x86_64` emulators) |
+
+---
+
+## Architecture
+
+```text
+app/                Android app entry point (SplashActivity -> MainActivity), signing & Play metadata
+core-common/        Platform-free math (ViewportTransform, DirtyRegion, FloodFill, UndoStack)
+core-model/         Document model, brushes, timeline ops, .inkframe archives & export planner
+engine-gl/          OpenGL ES 3.0 PaintEngine, BrushRenderer, Compositor, CelPixelTransform, telemetry
+feature-canvas/     Glass Horizon Compose UI, CanvasView (TextureView+EGL14), studios, recovery & export
+feature-layers/     Layer module
+web/                Historical Glass Horizon design reference only — not packaged or executed on Android
+docs/               Architecture, visual contract (GLASS_HORIZON_VISUAL_CONTRACT.md) & status notes
+tools/              Native boundary check, doc-link check, Play release validator & unit tests
+.github/workflows/  Main CI, PR checks, native boundary guard & signed tag releases
+AGENTS.md           Device profile, native boundary rules & pre-push checks
+```
+
+> InkFrame for Android is a native Kotlin / Jetpack Compose / OpenGL ES application. The historical web app is retained only as a Glass Horizon reference and is not packaged or executed by Android.
+
+---
+
+## Performance & energy efficiency
+
+Designed for sustained drawing on tablet batteries within an **8.33 ms (120 Hz)** frame budget:
+
+- **Render-on-demand (`RENDERMODE_WHEN_DIRTY`)**: zero GPU draw frames while the artist is thinking or idle.
+- **Zero-allocation draw drain**: `CanvasRenderer` and `PaintEngine` reuse sample batches, dab lists, and compositor `LayerDraw` lists across frames.
+- **Dirty-version preview caching**: wet-stroke `preview` surface is re-composited only when new dabs arrive, not on pure pan/zoom/UI redraws.
+- **Fast-path compositing**: `Compositor.flatten` skips invisible layers (`alpha <= 0.001`) and returns a single opaque normal untinted layer directly without an extra FBO clear or fragment shader pass.
+- **Reduced GPU→CPU stalls**: `transformSurface` reuses its already-computed transformed buffer for undo history instead of issuing a second full-canvas `glReadPixels`.
+- **VBO buffer orphaning**: `BrushRenderer.stampToScratch` uses `GL_STREAM_DRAW` orphaning to avoid implicit pipeline stalls on tile-based mobile GPUs.
+- **Shader-based copies**: preserves shader blits over `glCopyTexSubImage2D` to avoid copy-after-draw bugs on PowerVR/Adreno GLES drivers.
+
+---
+
+## Build & verify
+
+Requires **JDK 17** and Android SDK (`platforms;android-36`, `build-tools;35.0.0`). Set `ANDROID_HOME` or `local.properties` `sdk.dir`.
 
 ```bash
 ./gradlew test
@@ -43,46 +140,27 @@ Run these before every push:
 ./gradlew :app:assembleDebug
 ./gradlew :core-model:legacyWebTest
 python3 tools/check_native_boundary.py
+node tools/check-doc-links.mjs
+node --test tools/tests/*.test.mjs
+node tools/validate-play-release.mjs
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/`.
+---
 
-## What the app does
+## Inspiration & attribution
 
-- Stylus and finger drawing on an OpenGL ES canvas, including physical S Pen eraser routing
-- An S Pen stroke stays active if a palm touches the glass; a finger stroke yields when a second finger starts pan or zoom
-- A cancelled stroke removes a blank cel that was reserved for that stroke and had no committed pixels
-- Layers, onion skin, frame holds from 1 through 8, and playback
-- Live drawing, onion skin, and export share one frame compositor
-- Local save and open of `.inkframe` archives, plus read-only import of historical JSON `.inkframe` web archives
-- Archive open quarantines a file that is oversized, truncated, malformed, missing a referenced cel, or fails a SHA-256 seal check
-- GIF, MP4, and PNG-sequence export
+InkFrame Studio builds its own clean-room Kotlin / Compose / OpenGL ES codebase while learning from strong open-source creative tools:
 
-## Repository layout
+- **[ProCraft](https://github.com/bearcraft-studios/procraft)** (Apache-2.0 / MIT) — inspiration for Android tablet GPU hygiene: clearing newly allocated textures on Adreno GLES, preferring shader draws over copy-after-draw on mobile drivers, and planning compressed delta undo snapshots & tile-based layer residency.
+- **Krita** & **MyPaint (`libmypaint`)** — long-term brush-engine architecture and dynamics inspiration.
+- **OpenToonz** & **Pencil2D** — traditional animation timing, exposure sheets, and onion-skin workflows.
+- **AndroidX (`androidx.input` / `androidx.graphics`)** — planned motion prediction and low-latency front-buffered rendering for v0.6.
 
-```text
-app/                    Android application and packaging
-core-common/            Platform-free math and utilities
-core-model/             Document model, archives, and export planning
-engine-gl/              OpenGL ES paint and compositor
-feature-canvas/         Glass Horizon workspace, canvas, recovery, and export
-feature-layers/         Layer module
-web/                    Historical reference only; not packaged or run
-docs/                   Architecture, visual contract, and status notes
-.github/workflows/      CI, debug APK, and release workflows
-AGENTS.md               Device profile, native boundary, and required checks
-```
+---
 
-`web/` is historical reference only. The Android app does not ship a browser runtime, WebView, or JavaScript bridge.
+## Status, privacy & license
 
-## Status and known gaps
-
-- The native Kotlin, Compose, and OpenGL ES studio is the application on `main`.
-- Frame-local layer topology, the shared compositor, and archive quarantine are in place. Issues [#131](https://github.com/artistso/inkframesv5/issues/131) and [#132](https://github.com/artistso/inkframesv5/issues/132) are only partly done: atomic package publication, autosave recovery, and a full sparse-project migration are still open.
-- `compileSdk` and `targetSdk` remain 36 until API 37 can be resolved by the Android Gradle Plugin used here.
-- Vulkan is deferred.
-- Automated tests do not replace S Pen and touch acceptance on the Galaxy Tab S12 Ultra.
-
-## Privacy and license
-
-InkFrame is offline-first. See [`PRIVACY.md`](PRIVACY.md). The source is MIT licensed; see [`LICENSE`](LICENSE).
+- **Roadmap:** [`ROADMAP.md`](ROADMAP.md) · **Runtime status:** [`docs/NATIVE_STATUS.md`](docs/NATIVE_STATUS.md) · **Changelog:** [`CHANGELOG.md`](CHANGELOG.md)
+- **Visual contract:** [`docs/GLASS_HORIZON_VISUAL_CONTRACT.md`](docs/GLASS_HORIZON_VISUAL_CONTRACT.md)
+- **Privacy:** Fully offline. Zero telemetry, zero accounts, zero network permissions. See [`PRIVACY.md`](PRIVACY.md).
+- **License:** MIT — see [`LICENSE`](LICENSE).

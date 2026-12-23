@@ -37,6 +37,7 @@ class CanvasRenderer(
     @Volatile private var canvasHeight: Int = canvasHeight.coerceAtLeast(1)
     private var engine: PaintEngine? = null
     private val events = ConcurrentLinkedQueue<EngineEvent>()
+    private val coalescedSamples = ArrayList<InputSample>(32)
     @Volatile private var screenW = 1
     @Volatile private var screenH = 1
     @Volatile var showChecker = false
@@ -131,7 +132,7 @@ class CanvasRenderer(
     }
 
     private fun drainEvents(e: PaintEngine) {
-        val coalescedSamples = ArrayList<InputSample>()
+        coalescedSamples.clear()
         fun flushCoalescedSamples() {
             if (coalescedSamples.isNotEmpty()) {
                 e.extendStrokeBatch(coalescedSamples)

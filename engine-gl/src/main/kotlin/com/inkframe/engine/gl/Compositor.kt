@@ -60,9 +60,12 @@ class Compositor(context: Context, width: Int, height: Int) {
         GLES30.glGenBuffers(1, ids, 0)
         quadVbo = ids[0]
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, quadVbo)
-        val arr = FloatArray(quad.capacity()).also { quad.get(it); quad.position(0) }
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, arr.size * Float.SIZE_BYTES, floatBuffer(arr), GLES30.GL_STATIC_DRAW)
+        quad.position(0)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, quad.capacity() * Float.SIZE_BYTES, quad, GLES30.GL_STATIC_DRAW)
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+        // Explicitly clear freshly allocated FBOs to avoid stale memory blocks on Adreno GLES.
+        accumA.clear(0f, 0f, 0f, 0f)
+        accumB.clear(0f, 0f, 0f, 0f)
     }
 
     /** Reallocates compositor ping-pong targets when document pixel dimensions change. GL thread only. */
@@ -74,8 +77,8 @@ class Compositor(context: Context, width: Int, height: Int) {
         accumB.release()
         width = w
         height = h
-        accumA = GlSurface(w, h)
-        accumB = GlSurface(w, h)
+        accumA = GlSurface(w, h).apply { clear(0f, 0f, 0f, 0f) }
+        accumB = GlSurface(w, h).apply { clear(0f, 0f, 0f, 0f) }
     }
 
     data class LayerDraw(
@@ -93,11 +96,37 @@ class Compositor(context: Context, width: Int, height: Int) {
      * The returned surface is owned by the compositor; do not release it.
      */
     fun flatten(layers: List<LayerDraw>): GlSurface {
+        // Fast path: find the only visible layer without allocating.
+        var visibleCount = 0
+        var singleVisible: LayerDraw? = null
+        for (i in layers.indices) {
+            val layer = layers[i]
+            if (layer.opacity > 0.001f) {
+                visibleCount++
+                singleVisible = layer
+                if (visibleCount > 1) break
+            }
+        }
+        if (visibleCount == 0) {
+            accumA.clear(0f, 0f, 0f, 0f)
+            return accumA
+        }
+        if (visibleCount == 1 && singleVisible != null &&
+            singleVisible.opacity >= 0.999f &&
+            singleVisible.blendOrdinal == 0 &&
+            singleVisible.tintStrength <= 0.001f
+        ) {
+            // Skip an extra full-canvas clear + composite shader pass when presenting one opaque normal layer.
+            return singleVisible.surface
+        }
+
         accumA.clear(0f, 0f, 0f, 0f)
         var below = accumA
         var scratch = accumB
 
-        for (layer in layers) {
+        for (i in layers.indices) {
+            val layer = layers[i]
+            if (layer.opacity <= 0.001f) continue
             scratch.bind()
             GLES30.glDisable(GLES30.GL_BLEND)
             GLES30.glUseProgram(compositeProgram)

@@ -59,6 +59,10 @@ class PaintEngine(
     private var strokePointCount: Int = 0
     private val dirty = DirtyRegion()
     private val strokeDabs = ArrayList<Dab>()
+    private val batchDabs = ArrayList<Dab>(64)
+    private val frameDraws = ArrayList<Compositor.LayerDraw>(16)
+    private var strokeDirtyVersion: Int = 0
+    private var previewDirtyVersion: Int = -1
 
     /** Undo/redo history for committed strokes (and future structural edits). */
     val undoStack = UndoStack()
@@ -107,6 +111,7 @@ class PaintEngine(
         flipH: Boolean = false,
         flipV: Boolean = false,
     ): Boolean {
+        if (surfaceId < 0L) return false
         val cel = surfaces[surfaceId] ?: return false
         val fullGlRect = IntRect(0, 0, canvasWidth, canvasHeight)
         val before = cel.readPixels(0, 0, canvasWidth, canvasHeight)
@@ -123,10 +128,11 @@ class PaintEngine(
             flipV = flipV,
         )
         cel.writePixels(0, 0, canvasWidth, canvasHeight, transformed)
-        val after = cel.readPixels(0, 0, canvasWidth, canvasHeight)
+        // Reuse the exact buffer written above instead of stalling the GPU with a second readPixels.
+        transformed.rewind()
         undoStack.pushAlreadyApplied(
             StrokeCommand(
-                StrokeSnapshot(surfaceId, fullGlRect, before, after),
+                StrokeSnapshot(surfaceId, fullGlRect, before, transformed),
                 restore = ::restorePixels,
                 label = "Transform",
             ),
@@ -153,6 +159,7 @@ class PaintEngine(
         upperOpacity: Float = 1f,
         upperBlendOrdinal: Int = 0,
     ) {
+        if (lowerSurfaceId < 0L || upperSurfaceId < 0L) return
         val lower = getOrCreateSurface(lowerSurfaceId)
         val upper = surfaces[upperSurfaceId] ?: return
         val fullGlRect = IntRect(0, 0, canvasWidth, canvasHeight)
@@ -181,7 +188,7 @@ class PaintEngine(
             return existing
         }
         existing?.release()
-        return GlSurface(canvasWidth, canvasHeight).also { strokeScratch = it }
+        return GlSurface(canvasWidth, canvasHeight).apply { clear(0f, 0f, 0f, 0f) }.also { strokeScratch = it }
     }
 
     private fun preview(): GlSurface {
@@ -190,12 +197,16 @@ class PaintEngine(
             return existing
         }
         existing?.release()
-        return GlSurface(canvasWidth, canvasHeight).also { strokePreview = it }
+        return GlSurface(canvasWidth, canvasHeight).apply { clear(0f, 0f, 0f, 0f) }.also {
+            strokePreview = it
+            previewDirtyVersion = -1
+        }
     }
 
     // ---- Stroke lifecycle ---------------------------------------------------
 
     fun beginStroke(surfaceId: Long, brush: Brush, color: RgbaColor, first: InputSample) {
+        if (surfaceId < 0L) return
         val cel = getOrCreateSurface(surfaceId)
         activeStroke = StrokeProcessor(brush)
         strokeCel = cel
@@ -206,6 +217,8 @@ class PaintEngine(
         strokePointCount = 1
         dirty.reset()
         strokeDabs.clear()
+        strokeDirtyVersion = 0
+        previewDirtyVersion = -1
 
         telemetry.recordStrokeBegin(surfaceId, "${brush.name} ${brush.sizePx.toInt()}px", color.toArgb())
         scratch().clear(0f, 0f, 0f, 0f)   // fresh wet layer
@@ -225,10 +238,10 @@ class PaintEngine(
     fun extendStrokeBatch(samples: List<InputSample>) {
         val proc = activeStroke ?: return
         if (samples.isEmpty()) return
-        val batchDabs = ArrayList<Dab>(samples.size * 4)
-        for (s in samples) {
+        batchDabs.clear()
+        for (i in samples.indices) {
             strokePointCount += 1
-            val produced = proc.add(s)
+            val produced = proc.add(samples[i])
             if (produced.isNotEmpty()) batchDabs.addAll(produced)
         }
         if (batchDabs.isNotEmpty()) addDabs(batchDabs)
@@ -303,6 +316,8 @@ class PaintEngine(
         strokeBrush = null
         strokePointCount = 0
         strokeDabs.clear()
+        strokeDirtyVersion = 0
+        previewDirtyVersion = -1
         return didCommit
     }
 
@@ -317,6 +332,8 @@ class PaintEngine(
         strokeBrush = null
         strokePointCount = 0
         strokeDabs.clear()
+        strokeDirtyVersion = 0
+        previewDirtyVersion = -1
         dirty.reset()
         strokeScratch?.clear(0f, 0f, 0f, 0f)
     }
@@ -329,6 +346,7 @@ class PaintEngine(
      * registers an undoable command. GL thread only. Returns true if anything changed.
      */
     fun floodFill(surfaceId: Long, x: Int, y: Int, color: RgbaColor, tolerance: Int = 24): Boolean {
+        if (surfaceId < 0L) return false
         if (x < 0 || y < 0 || x >= canvasWidth || y >= canvasHeight) return false
         val cel = getOrCreateSurface(surfaceId)
 
@@ -383,8 +401,12 @@ class PaintEngine(
         if (dabs.isEmpty()) return
         val brush = strokeBrush ?: return
         strokeDabs.addAll(dabs)
-        for (d in dabs) dirty.addCircle(d.center.x, d.center.y, d.size)
+        for (i in dabs.indices) {
+            val d = dabs[i]
+            dirty.addCircle(d.center.x, d.center.y, d.size)
+        }
         brushRenderer.stampToScratch(scratch(), brush, strokeColor, dabs, buildUp = brush.buildUp)
+        strokeDirtyVersion += 1
     }
 
     // ---- Undo / redo --------------------------------------------------------
@@ -436,6 +458,8 @@ class PaintEngine(
         strokeBrush = null
         strokePointCount = 0
         strokeDabs.clear()
+        strokeDirtyVersion = 0
+        previewDirtyVersion = -1
         dirty.reset()
         surfaces.values.forEach { it.release() }
         surfaces.clear()
@@ -504,26 +528,34 @@ class PaintEngine(
         val brush = strokeBrush
         if (cel != null && brush != null) {
             val pv = preview()
-            brushRenderer.blit(pv, cel)                       // preview := cel
-            brushRenderer.compositeScratchToCel(              // preview += wet stroke
-                target = pv, scratch = scratch(),
-                opacity = strokeOpacity, erase = brush.kind == BrushKind.ERASER,
-            )
+            if (previewDirtyVersion != strokeDirtyVersion) {
+                brushRenderer.blit(pv, cel)                       // preview := cel
+                brushRenderer.compositeScratchToCel(              // preview += wet stroke
+                    target = pv, scratch = scratch(),
+                    opacity = strokeOpacity, erase = brush.kind == BrushKind.ERASER,
+                )
+                previewDirtyVersion = strokeDirtyVersion
+            }
             previewSurface = pv
         }
 
-        val draws = specs.map { spec ->
+        frameDraws.clear()
+        for (i in specs.indices) {
+            val spec = specs[i]
+            if (spec.surfaceId < 0L) continue
             val surf = if (spec.surfaceId == strokeCelId && previewSurface != null) {
                 previewSurface
             } else {
                 getOrCreateSurface(spec.surfaceId)
             }
-            Compositor.LayerDraw(
-                surf, spec.opacity, spec.blendOrdinal,
-                spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
+            frameDraws.add(
+                Compositor.LayerDraw(
+                    surf, spec.opacity, spec.blendOrdinal,
+                    spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
+                ),
             )
         }
-        val flat = compositor.flatten(draws)
+        val flat = compositor.flatten(frameDraws)
         compositor.present(flat, screenW, screenH, showChecker, backgroundColor, invCoeffs, isCircular)
     }
 
