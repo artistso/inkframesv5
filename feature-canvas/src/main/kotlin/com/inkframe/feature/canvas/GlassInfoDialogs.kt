@@ -114,6 +114,11 @@ internal fun GlassQuickHelpDialog(
             palette = palette,
         )
         InfoBlock(
+            heading = "HISTORY",
+            body = "Open History for document Undo/Redo (frames, holds, layers and cels). Brush Undo/Redo remains separate; new pixel changes discard document redo. History belongs to the open project session.",
+            palette = palette,
+        )
+        InfoBlock(
             heading = "PROJECTS & EXPORT",
             body = "Crash-safe recovery autosaves locally. Use Project Gallery to switch between saved projects, or export portable .inkframe archives, GIF, MP4, and PNG sequences.",
             palette = palette,
@@ -257,6 +262,7 @@ private fun ModalPill(
     label: String,
     palette: BetaPalette,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
@@ -268,13 +274,13 @@ private fun ModalPill(
                 else UiBrush.linearGradient(listOf(Color(0x6614000E), palette.glassStrong)),
             )
             .border(1.dp, if (selected) palette.rim else palette.stroke, shape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = Color.White,
+            color = Color.White.copy(alpha = if (enabled) 1f else 0.40f),
             fontSize = 10.sp,
             fontWeight = FontWeight.Black,
             letterSpacing = 0.9.sp,
@@ -288,6 +294,7 @@ internal fun GlassAnimationDialog(
     state: StudioState,
     palette: BetaPalette,
     onRender: () -> Unit,
+    onOpenHistory: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val fps = state.project.canvas.fps
@@ -306,7 +313,10 @@ internal fun GlassAnimationDialog(
         onDismiss = onDismiss,
         wide = true,
     ) {
-        Text("PLAYBACK · $fps FPS", color = palette.rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("PLAYBACK · $fps FPS", color = palette.rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            ModalPill("HISTORY", palette, false, onClick = onOpenHistory)
+        }
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -385,6 +395,7 @@ private fun AnimationSlider(
     range: ClosedFloatingPointRange<Float>,
     palette: BetaPalette,
     steps: Int = 0,
+    onFinished: (() -> Unit)? = null,
     onChange: (Float) -> Unit,
 ) {
     Column {
@@ -393,6 +404,7 @@ private fun AnimationSlider(
             modifier = Modifier.fillMaxWidth(),
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
+            onValueChangeFinished = onFinished,
             valueRange = range,
             steps = steps,
             colors = SliderDefaults.colors(
@@ -410,16 +422,19 @@ internal fun GlassLayersDialog(
     state: StudioState,
     palette: BetaPalette,
     onDelete: () -> Unit,
+    onOpenHistory: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val layer = state.activeLayer
     val layers = state.scene.layers
     val index = layers.indexOfFirst { it.id == layer.id }
     var name by remember(layer.id, layer.name) { mutableStateOf(layer.name) }
+    var opacityGesture by remember(layer.id) { mutableStateOf(Any()) }
     GlassModalShell("LAYER STUDIO", "${layers.size} LAYERS · FRAME ${state.currentFrame + 1}",
         palette, onDismiss, wide = true) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             ModalPill("+ ADD LAYER", palette, false) { state.addLayer() }
+            ModalPill("HISTORY", palette, false, onClick = onOpenHistory)
             ModalPill("DONE", palette, true, onClick = onDismiss)
         }
         Text("TOP OF STACK", color = palette.rose, fontWeight = FontWeight.Bold, fontSize = 10.sp)
@@ -479,8 +494,11 @@ internal fun GlassLayersDialog(
             if (index > 0) ModalPill("MOVE DOWN", palette, false) { state.moveLayerDown(layer.id) }
             ModalPill("DELETE", palette, false, onClick = onDelete)
         }
-        AnimationSlider("Opacity · ${(layer.opacity * 100).roundToInt()}%", layer.opacity, 0f..1f, palette) {
-            state.setLayerOpacity(layer.id, it)
+        AnimationSlider(
+            "Opacity · ${(layer.opacity * 100).roundToInt()}%", layer.opacity, 0f..1f, palette,
+            onFinished = { opacityGesture = Any() },
+        ) {
+            state.setLayerOpacity(layer.id, it, group = opacityGesture)
         }
         Text("BLEND · ${layer.blendMode.displayName}", color = Color.White, fontSize = 12.sp)
         Row(
@@ -505,7 +523,7 @@ internal fun GlassArtworkConfirmation(
 ) {
     GlassModalShell("CONFIRM EDIT", "ARTWORK SAFETY", palette, onDismiss, wide = true) {
         Text(decision.description, color = Color.White, fontSize = 14.sp, lineHeight = 21.sp)
-        Text("Pixel Undo does not restore structural edits.", color = palette.dim, fontSize = 12.sp)
+        Text("Recover this edit from History during the current project session.", color = palette.dim, fontSize = 12.sp)
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -513,5 +531,67 @@ internal fun GlassArtworkConfirmation(
             ModalPill("CANCEL", palette, true, onClick = onDismiss)
             ModalPill(decision.actionLabel, palette, false, onClick = onConfirm)
         }
+    }
+}
+
+/** Separate document and brush histories, with the next document actions explicitly named. */
+@Composable
+internal fun GlassHistoryDialog(
+    state: StudioState,
+    palette: BetaPalette,
+    onPixelUndo: () -> Unit,
+    onPixelRedo: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val history = state.editHistory
+    val available = !state.isBusy
+    GlassModalShell("HISTORY STUDIO", "FRAME ${state.currentFrame + 1}",
+        palette, onDismiss, wide = true) {
+        Text("DOCUMENT EDITS", color = palette.rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(state.activeLayer.name, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${history.undoLabels.size} undo · ${history.redoLabels.size} redo",
+            color = Color.White, fontSize = 13.sp)
+        Column(
+            Modifier.fillMaxWidth().clip(InfoCardShape).background(Color(0x22FFF0F3)).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ModalPill("↶ UNDO EDIT", palette, history.canUndo, enabled = available && history.canUndo) {
+                    state.undoDocumentEdit()
+                }
+                Text(history.undoLabels.firstOrNull() ?: "Nothing to undo", color = Color.White, fontSize = 12.sp)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ModalPill("↷ REDO EDIT", palette, history.canRedo, enabled = available && history.canRedo) {
+                    state.redoDocumentEdit()
+                }
+                Text(history.redoLabels.firstOrNull() ?: "Nothing to redo", color = Color.White, fontSize = 12.sp)
+            }
+        }
+        if (history.undoLabels.isNotEmpty()) {
+            Text("RECENT EDITS", color = palette.rose, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            for ((index, label) in history.undoLabels.take(12).withIndex()) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
+                        .background(if (index == 0) palette.accent.copy(alpha = 0.24f) else Color(0x12FFF0F3))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(label, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (index == 0) Text("LATEST", color = palette.rose, fontSize = 10.sp)
+                }
+            }
+        }
+        Text("BRUSH & PIXEL HISTORY", color = palette.rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ModalPill("↶ UNDO PIXELS", palette, state.canUndo, enabled = available && state.canUndo, onClick = onPixelUndo)
+            ModalPill("↷ REDO PIXELS", palette, state.canRedo, enabled = available && state.canRedo, onClick = onPixelRedo)
+        }
+        Text(
+            "Document edits restore frame/layer structure and cel references, not earlier pixel versions. " +
+                "Pixel changes discard document redo. The last 48 document edits are kept for this open project; reopening a project starts a new history.",
+            color = palette.dim, fontSize = 12.sp, lineHeight = 17.sp,
+        )
+        ModalPill("DONE", palette, true, onClick = onDismiss)
     }
 }
