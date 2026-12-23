@@ -17,6 +17,17 @@ object CircularCanvasMask {
     }
 
     /**
+     * True when a stroke, fill, or eyedropper sample may edit this canvas point.
+     * Rectangular documents accept every in-bounds point. Circular documents also
+     * require the point to lie inside the inscribed ellipse.
+     */
+    fun acceptsInput(x: Float, y: Float, width: Float, height: Float, circular: Boolean): Boolean {
+        if (width <= 0f || height <= 0f) return false
+        if (x < 0f || y < 0f || x >= width || y >= height) return false
+        return !circular || contains(x, y, width, height)
+    }
+
+    /**
      * Clears pixels outside the inscribed ellipse to transparent black.
      * The bitmap container stays rectangular so archive and export sizes do not change.
      */

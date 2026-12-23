@@ -17,6 +17,16 @@ class CircularCanvasMaskTest {
     }
 
     @Test
+    fun rectangularInputKeepsCornersWhileCircularInputRejectsThem() {
+        assertTrue(CircularCanvasMask.acceptsInput(0f, 0f, 1024f, 768f, circular = false))
+        assertTrue(CircularCanvasMask.acceptsInput(512f, 384f, 1024f, 768f, circular = true))
+        assertFalse(CircularCanvasMask.acceptsInput(0f, 0f, 1024f, 768f, circular = true))
+        assertFalse(CircularCanvasMask.acceptsInput(1023f, 767f, 1024f, 768f, circular = true))
+        assertFalse(CircularCanvasMask.acceptsInput(-1f, 10f, 1024f, 768f, circular = false))
+        assertFalse(CircularCanvasMask.acceptsInput(1024f, 10f, 1024f, 768f, circular = false))
+    }
+
+    @Test
     fun clipArgbClearsCornersAndKeepsTheCenterAndBufferSize() {
         val width = 8
         val height = 6
