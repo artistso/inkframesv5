@@ -6,6 +6,44 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Drawing
+- The eraser now honours brush opacity when the stroke is committed. Before, a half-opacity eraser removed everything.
+- Soft and translucent strokes no longer look too dark until the pen lifts. The live preview (`stroke_preview.frag`) uses the same straight-alpha formula as the committed pixels and includes colour alpha.
+- Undoing the first stroke on a held frame also removes the drawing it created, so the held artwork shows again.
+- Undoing and redoing "add layer, then draw" brings the drawing back. The redone layer used to come back empty.
+- One failed edit no longer stops all rendering. The render thread recovers, and stops only after three failed frames in a row.
+
+### Fixed — Timeline and layers
+- Undo and Redo cover frame insert, remove, duplicate, move, reverse, ping-pong and holds, plus drawing cut, paste, clear and move.
+- Copy and cut keep their own pixels. Drawing after a copy used to change what was pasted.
+- Locked layers refuse cut, paste, clear, move, duplicate, merge and delete, and say why.
+- The canvas no longer shows the previous frame's layers after some edits moved the playhead or selection.
+- Playback follows a fixed schedule. 24 fps used 41 ms frames plus render time; now late frames are skipped instead of slowing the animation.
+
+### Fixed — Saving and export
+- Autosave runs at least every 20 seconds of nonstop drawing. Each stroke used to restart its 3-second wait without limit. An Undo or Redo with nothing to apply no longer triggers it.
+- Failed saves, opens, exports and recoveries show a short notice. These messages were recorded but never displayed.
+- Replacing an existing file truncates it first, so a shorter project or video leaves no old bytes at the end.
+- Translucent pixels keep their exact colour through save, load and PNG export.
+- Images smaller than the canvas load at the top left, not the bottom left. An unreadable drawing is named in `REPORT` instead of vanishing silently.
+- MP4 uses the project's paper colour instead of white, labels its colour format, cannot drop frames when the encoder is busy, and gives the last frame its full hold.
+- GIF timing no longer drifts. 12 fps used to play about 4% fast.
+- GIF soft edges blend with the paper colour instead of turning solid. Flat areas no longer use up the palette, so varied colours are closer to the original.
+- Circular projects export as circles. Corners are transparent in GIF and PNG, and black in MP4.
+
+### Changed — Speed, memory and battery
+- Layers are recomposited only where a wet stroke changed, and not at all while panning, zooming or rotating.
+- Autosave reuses the PNG of every unchanged drawing and no longer compresses PNG data twice.
+- Backups on leaving the app copy only changed drawings, stored compressed.
+- Undo stores the difference between before and after, and has a 96 MiB budget as well as its 200-step limit.
+- Brush shaders and stroke buffers are prepared at startup instead of on the first pen contact.
+- GIF colour reduction, GIF compression, video colour conversion and textured-brush commits are faster. Held frames in a PNG sequence are encoded once.
+- Long strokes use constant memory for smoothing.
+
+### Changed — Report and documentation
+- `REPORT` adds `noChange`, `p95FrameUs` and `p95LatencyUs`, so every attempted stroke has an outcome and one slow frame does not hide typical performance. `undoKiB` now falls when history is dropped.
+- Rewrote `README.md` for artists and contributors, and restructured `ROADMAP.md` around one active milestone with measurable exit checks.
+
 ## [0.5.14] — 2026-12-23
 
 ### Added & Optimized — Brush Engine V2, Onion Skin Studio & Adaptive Ripples

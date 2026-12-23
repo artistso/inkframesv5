@@ -39,6 +39,8 @@ The active Kotlin runtime currently includes these bounded parity slices:
 - frosted About and Quick Help modal overlays, Collapse-All control, and Zen canvas-expanded mode;
 - 120-frame perimeter capacity badge and multi-frame timing operations (Twos, Reverse, Ping-Pong);
 - two-finger tap Undo and three-finger tap Redo canvas gestures;
+- one Undo/Redo history for strokes, fills, transforms, layer structure and timeline edits (layer opacity, visibility, blend mode, name and frame rate are not undoable yet);
+- GIF, MP4 and PNG-sequence export with paper colour and circular-canvas masking;
 - stylus tilt and orientation dynamics in `StrokeProcessor` and `CanvasView`;
 - persistent named Brush Lab presets (`BrushPresetCodec`) and persisted Circular Canvas mode with elliptical perimeter frame orbit.
 

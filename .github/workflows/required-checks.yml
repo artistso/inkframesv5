@@ -12,9 +12,8 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
-  issues: write
+# No permissions block here: a called workflow that asks for more than its caller grants fails
+# to start. The caller decides, and only main-ci.yml (which may comment) grants issues: write.
 
 jobs:
   pre-push:
