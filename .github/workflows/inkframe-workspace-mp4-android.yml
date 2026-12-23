@@ -1,0 +1,93 @@
+name: InkFrame Android export smoke test
+
+on:
+  push:
+    branches: ['qa/inkframe-export-android-20261223']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: inkframe-export-codec-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  export-codec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      INKFRAME_APPLICATION_ID: com.inkframe.studio.workspace
+      SYSTEM_IMAGE: system-images;android-34;google_apis;x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+      - name: Install the Android build SDK and test emulator
+        run: |
+          sdkmanager --install "platforms;android-34" "platforms;android-36" "build-tools;35.0.0" emulator "$SYSTEM_IMAGE"
+          test -x "$ANDROID_SDK_ROOT/emulator/emulator"
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+      - name: Compile app and Android test APKs
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --console=plain
+      - name: Encode and decode MP4 using Android codecs
+        run: |
+          set -euo pipefail
+          export ANDROID_USER_HOME="$RUNNER_TEMP/inkframe-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --force --name inkframe-export-ci --package "$SYSTEM_IMAGE" --path "$ANDROID_AVD_HOME/inkframe-export-ci.avd"
+          "$ANDROID_SDK_ROOT/emulator/emulator" -list-avds | grep -Fx inkframe-export-ci
+          "$ANDROID_SDK_ROOT/emulator/emulator" -avd inkframe-export-ci -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none > emulator.log 2>&1 &
+          emu_pid=$!
+          trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
+          adb start-server
+          booted=false
+          for attempt in {1..120}; do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then
+              echo "Android emulator exited before boot"
+              exit 1
+            fi
+            if [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then
+              booted=true
+              break
+            fi
+            sleep 2
+          done
+          test "$booted" = true || { echo "Android emulator did not finish booting"; adb devices -l; exit 1; }
+          adb shell input keyevent 82
+          adb shell getprop ro.build.fingerprint
+          ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.inkframe.studio.WorkspaceMp4Test --console=plain
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          matches = []
+          for file in Path('app/build/outputs/androidTest-results').rglob('TEST-*.xml'):
+              matches += [c for c in ET.parse(file).iter('testcase') if c.get('classname') == 'com.inkframe.studio.WorkspaceMp4Test']
+          assert len(matches) == 1, f'Expected exactly one Android AVC test, got {len(matches)}'
+          assert not any(matches[0].find(tag) is not None for tag in ('failure', 'error', 'skipped'))
+          print('Android AVC encode/decode smoke test executed and passed:', matches[0].get('name'))
+          PY
+          adb logcat -d -t 2000 MediaCodec:I CCodec:I ACodec:I MediaMuxer:I '*:S' | tail -100 || true
+      - name: Print emulator diagnostics on failure
+        if: failure()
+        run: tail -150 emulator.log 2>/dev/null || true
+      - name: Save Android smoke-test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workspace-android-mp4-test-report
+          path: app/build/outputs/androidTest-results/**/*.xml
+          retention-days: 1
+          if-no-files-found: warn
