@@ -788,10 +788,12 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         icon = ActionIconKind.OPACITY_DROP,
                         badgeText = "${(state.activeLayer.opacity * 100f).roundToInt()}%",
                         onScrubDelta = { delta ->
+                            state.beginLayerOpacityGesture()
                             val nextOp = (state.activeLayer.opacity + delta * 0.004f).coerceIn(0.05f, 1f)
                             state.setLayerOpacity(state.activeLayerId, nextOp)
                             canvasView?.requestRender()
                         },
+                        onScrubEnd = { state.endLayerOpacityGesture() },
                     ) {
                         val next = GlassCommandPolicy.nextOpacity(state.activeLayer.opacity)
                         state.setLayerOpacity(state.activeLayerId, next)
@@ -1356,9 +1358,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 canvasView?.requestRender()
             },
             onOpacityChange = { id, op ->
+                state.beginLayerOpacityGesture()
                 state.setLayerOpacity(id, op)
                 canvasView?.requestRender()
             },
+            onOpacityChangeFinished = { state.endLayerOpacityGesture() },
             onBlendModeChange = { id, mode ->
                 state.setLayerBlendMode(id, mode)
                 canvasView?.requestRender()
