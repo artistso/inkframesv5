@@ -127,4 +127,27 @@ class ExportPlannerTest {
     fun rejectsZeroFrameStep() {
         ExportPlanner.plan(scene(5), canvas, frameStep = 0)
     }
+
+    @Test
+    fun gifDelays_doNotDriftFromTheProjectFrameRate() {
+        for (fps in listOf(12, 15, 24, 25, 30)) {
+            val frames = fps * 10
+            val plan = ExportPlanner.plan(
+                Scene(name = "s", frameCount = frames),
+                CanvasSpec(widthPx = 64, heightPx = 64, fps = fps),
+            )
+            assertEquals("$fps fps over ten seconds", 1_000, plan.frames.sumOf { it.gifDelayCs })
+        }
+    }
+
+    @Test
+    fun planCarriesPaperAndCanvasShape() {
+        val paper = RgbaColor(1f, 0f, 0f, 1f)
+        val plan = ExportPlanner.plan(
+            Scene(name = "s", frameCount = 1),
+            CanvasSpec(widthPx = 64, heightPx = 64, fps = 12, backgroundColor = paper, isCircular = true),
+        )
+        assertEquals(paper.toArgb(), plan.paperArgb)
+        assertEquals(true, plan.circular)
+    }
 }

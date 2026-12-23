@@ -25,6 +25,10 @@ object ExportPlanner {
         val fps: Int,
         val frames: List<PlannedFrame>,
         val loop: Boolean,
+        /** Paper colour used where the output format cannot store partial alpha. */
+        val paperArgb: Int = 0xFFFFFFFF.toInt(),
+        /** True when frames must be clipped to the document's inscribed ellipse. */
+        val circular: Boolean = false,
     ) {
         val frameCount: Int get() = frames.size
         val totalDurationMs: Int get() = frames.sumOf { it.durationMs }
@@ -70,6 +74,7 @@ object ExportPlanner {
         var idx = first
         var accumulatedMs = 0.0
         var emittedMs = 0
+        var emittedCs = 0
 
         while (idx <= last) {
             val windowEnd = minOf(last + 1, idx + frameStep)
@@ -78,11 +83,15 @@ object ExportPlanner {
             val targetTotal = accumulatedMs.toInt()
             val durationMs = (targetTotal - emittedMs).coerceAtLeast(1)
             emittedMs += durationMs
+            // Round against the running total, not per frame. Per-frame rounding turned
+            // 12 fps (83.3 ms) into 80 ms and played GIFs about 4% fast.
+            val gifDelayCs = (msToCentisecondsRounded(targetTotal) - emittedCs).coerceAtLeast(MIN_GIF_DELAY_CS)
+            emittedCs += gifDelayCs
             frames += PlannedFrame(
                 frameIndex = idx,
                 durationMs = durationMs,
                 exposureTicks = holdTicks,
-                gifDelayCs = msToCentisecondsRounded(durationMs),
+                gifDelayCs = gifDelayCs,
             )
             idx += frameStep
         }
@@ -93,6 +102,8 @@ object ExportPlanner {
             fps = fps,
             frames = frames,
             loop = scene.loop,
+            paperArgb = canvas.backgroundColor.toArgb(),
+            circular = canvas.isCircular,
         )
     }
 
@@ -100,7 +111,9 @@ object ExportPlanner {
      * Rounds milliseconds to GIF centiseconds. GIF delays are 1/100 s; most viewers clamp
      * a delay of 0 or 1 to ~10cs, so we round to nearest and guarantee a minimum of 2cs.
      */
-    fun msToCentisecondsRounded(ms: Int): Int = ((ms + 5) / 10).coerceAtLeast(2)
+    fun msToCentisecondsRounded(ms: Int): Int = ((ms + 5) / 10).coerceAtLeast(MIN_GIF_DELAY_CS)
+
+    private const val MIN_GIF_DELAY_CS = 2
 
     /** Zero-padded file name for a PNG-sequence frame, e.g. frame_0007.png. */
     fun frameFileName(prefix: String, ordinal: Int, total: Int, ext: String = "png"): String {

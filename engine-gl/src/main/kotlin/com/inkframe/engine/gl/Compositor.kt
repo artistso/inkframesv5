@@ -2,6 +2,7 @@ package com.inkframe.engine.gl
 
 import android.content.Context
 import android.opengl.GLES30
+import com.inkframe.core.common.IntRect
 import com.inkframe.core.model.RgbaColor
 
 /**
@@ -10,6 +11,10 @@ import com.inkframe.core.model.RgbaColor
  *
  * Compositing uses ping-pong surfaces: the running "below" accumulator and the layer
  * being added are read by [composite.frag], which writes the merged result.
+ *
+ * The last result is remembered. If nothing changed (pan, zoom, rotate, eyedropper) it is
+ * reused without any layer pass, and while a stroke is wet only the rectangle the new dabs
+ * touched is recomposited.
  */
 class Compositor(context: Context, width: Int, height: Int) {
     var width: Int = width
@@ -55,6 +60,9 @@ class Compositor(context: Context, width: Int, height: Int) {
     private var accumA = GlSurface(width, height)
     private var accumB = GlSurface(width, height)
 
+    private val flattenKey = FlattenKey()
+    private var lastResult: GlSurface? = null
+
     init {
         val ids = IntArray(1)
         GLES30.glGenBuffers(1, ids, 0)
@@ -77,6 +85,8 @@ class Compositor(context: Context, width: Int, height: Int) {
         accumB.release()
         width = w
         height = h
+        flattenKey.invalidate()
+        lastResult = null
         accumA = GlSurface(w, h).apply { clear(0f, 0f, 0f, 0f) }
         accumB = GlSurface(w, h).apply { clear(0f, 0f, 0f, 0f) }
     }
@@ -94,8 +104,17 @@ class Compositor(context: Context, width: Int, height: Int) {
     /**
      * Flattens [layers] (bottom-first) into a single canvas texture and returns it.
      * The returned surface is owned by the compositor; do not release it.
+     *
+     * [damage] (GL bottom-left coordinates) optionally states that [damagedSurface] differs
+     * from its earlier content stamped [damageSinceStamp] only inside that rectangle. It is
+     * used only when that is the single difference from the previous result.
      */
-    fun flatten(layers: List<LayerDraw>): GlSurface {
+    fun flatten(
+        layers: List<LayerDraw>,
+        damagedSurface: GlSurface? = null,
+        damageSinceStamp: Long = 0L,
+        damage: IntRect? = null,
+    ): GlSurface {
         // Fast path: find the only visible layer without allocating.
         var visibleCount = 0
         var singleVisible: LayerDraw? = null
@@ -108,6 +127,7 @@ class Compositor(context: Context, width: Int, height: Int) {
             }
         }
         if (visibleCount == 0) {
+            flattenKey.invalidate()
             accumA.clear(0f, 0f, 0f, 0f)
             return accumA
         }
@@ -118,6 +138,33 @@ class Compositor(context: Context, width: Int, height: Int) {
         ) {
             // Skip an extra full-canvas clear + composite shader pass when presenting one opaque normal layer.
             return singleVisible.surface
+        }
+
+        flattenKey.begin()
+        for (i in layers.indices) {
+            val l = layers[i]
+            if (l.opacity <= 0.001f) continue
+            flattenKey.add(
+                l.surface.textureId, l.surface.contentStamp, l.opacity, l.blendOrdinal,
+                l.tintR, l.tintG, l.tintB, l.tintStrength,
+            )
+        }
+        val change = flattenKey.end()
+        val previous = lastResult
+        if (change == FlattenKey.Change.NONE && previous != null) return previous
+        val scissor = damage.takeIf {
+            change == FlattenKey.Change.ONE_SURFACE && previous != null &&
+                damagedSurface != null &&
+                flattenKey.changedTexture == damagedSurface.textureId &&
+                flattenKey.changedPreviousStamp == damageSinceStamp
+        }
+        // Forget the old result until this one is complete, in case a pass throws.
+        lastResult = null
+        // Outside the scissor every pass keeps its earlier output. The layer count is the
+        // same, so the ping-pong ends on the same target and that output is still correct.
+        if (scissor != null) {
+            GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
+            GLES30.glScissor(scissor.x, scissor.y, scissor.w, scissor.h)
         }
 
         accumA.clear(0f, 0f, 0f, 0f)
@@ -154,6 +201,8 @@ class Compositor(context: Context, width: Int, height: Int) {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        if (scissor != null) GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        lastResult = below
         return below
     }
 

@@ -1,0 +1,91 @@
+package com.inkframe.engine.gl
+
+/**
+ * Remembers what the compositor last flattened so it can tell whether the next request
+ * needs no work, one damaged rectangle, or a full pass. Reuses its arrays between frames.
+ *
+ * Usage per frame: [begin], one [add] per drawn layer, then [end].
+ */
+internal class FlattenKey {
+    enum class Change { NONE, ONE_SURFACE, FULL }
+
+    private var stamps = LongArray(16)
+    private var textures = IntArray(16)
+    private var params = FloatArray(16 * PARAMS)
+    private var storedCount = -1
+
+    private var index = 0
+    private var structureChanged = false
+    private var changedSurfaces = 0
+
+    /** Valid after [end] returned [Change.ONE_SURFACE]. */
+    var changedTexture = 0
+        private set
+    var changedPreviousStamp = 0L
+        private set
+
+    /** Forces the next request to do a full pass, for example after targets are cleared. */
+    fun invalidate() {
+        storedCount = -1
+    }
+
+    fun begin() {
+        index = 0
+        structureChanged = false
+        changedSurfaces = 0
+    }
+
+    fun add(
+        texture: Int,
+        stamp: Long,
+        opacity: Float,
+        blend: Int,
+        tintR: Float,
+        tintG: Float,
+        tintB: Float,
+        tintStrength: Float,
+    ) {
+        val i = index++
+        if (i == stamps.size) {
+            stamps = stamps.copyOf(i * 2)
+            textures = textures.copyOf(i * 2)
+            params = params.copyOf(i * 2 * PARAMS)
+        }
+        if (i >= storedCount || textures[i] != texture) structureChanged = true
+        if (stamps[i] != stamp) {
+            changedSurfaces++
+            changedTexture = texture
+            changedPreviousStamp = stamps[i]
+        }
+        stamps[i] = stamp
+        textures[i] = texture
+        val p = i * PARAMS
+        param(p, opacity)
+        param(p + 1, blend.toFloat())
+        param(p + 2, tintR)
+        param(p + 3, tintG)
+        param(p + 4, tintB)
+        param(p + 5, tintStrength)
+    }
+
+    private fun param(at: Int, value: Float) {
+        if (params[at] != value) {
+            params[at] = value
+            structureChanged = true
+        }
+    }
+
+    fun end(): Change {
+        val full = structureChanged || index != storedCount
+        storedCount = index
+        return when {
+            full || changedSurfaces > 1 -> Change.FULL
+            changedSurfaces == 1 -> Change.ONE_SURFACE
+            else -> Change.NONE
+        }
+    }
+
+    private companion object {
+        const val PARAMS = 6
+    }
+}

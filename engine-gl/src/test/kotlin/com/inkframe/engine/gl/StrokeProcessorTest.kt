@@ -124,4 +124,18 @@ class StrokeProcessorTest {
         assertTrue("expected tilted dab wider than base 20px", tilted[0].size > 25f)
         assertEquals(1.2f, tilted[0].rotationRad, 1e-3f)
     }
+
+    @Test
+    fun longStrokeReachesPenUpAfterOldSamplesAreDropped() {
+        val processor = StrokeProcessor(brush())
+        val all = ArrayList<Dab>()
+        for (i in 0..500) all += processor.add(InputSample(Vec2(i * 3f, 40f), 1f, i * 4L))
+        all += processor.finish()
+
+        val step = brush().spacing * all[0].size
+        assertEquals(0f, all.first().center.x, 0.01f)
+        assertEquals(1_500f, all.last().center.x, step + 0.5f)
+        val widestGap = all.zipWithNext { a, b -> a.center.distanceTo(b.center) }.max()
+        assertTrue("gap $widestGap for step $step", widestGap <= step * 1.5f + 0.5f)
+    }
 }

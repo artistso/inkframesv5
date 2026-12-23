@@ -33,9 +33,12 @@ data class Dab(val center: Vec2, val size: Float, val rotationRad: Float, val fl
  * curve through recent samples, then walk the curve by accumulated arc length so dab
  * spacing remains stable across slow and fast strokes. The final tail is explicitly
  * flushed so strokes reach the pen-up position instead of visually stopping short.
+ *
+ * Only the last [CURVE_SAMPLES] smoothed samples are kept, because the curve never looks
+ * further back. A long stroke therefore uses constant memory.
  */
 class StrokeProcessor(private val brush: Brush) {
-    private val raw = ArrayList<InputSample>()
+    private val raw = ArrayList<InputSample>(CURVE_SAMPLES + 1)
     private var smoothed: Vec2? = null
     private var distanceSinceLastDab = 0f
     private var lastCurvePoint: Vec2? = null
@@ -66,6 +69,7 @@ class StrokeProcessor(private val brush: Brush) {
                 orientationRad = sample.orientationRad,
             ),
         )
+        if (raw.size > CURVE_SAMPLES) raw.removeAt(0)
 
         if (raw.size == 1) {
             val first = raw.first()
@@ -184,4 +188,9 @@ class StrokeProcessor(private val brush: Brush) {
         rotationRad = if (tiltRad > 0.1f) orientationRad else travelAngleRad,
         flow = brush.flowForPressure(pressure.coerceIn(0f, 1f)),
     )
+
+    private companion object {
+        /** Control points of one Catmull-Rom segment. */
+        const val CURVE_SAMPLES = 4
+    }
 }

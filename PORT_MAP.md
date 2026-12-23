@@ -236,7 +236,7 @@ Verdicts: **REUSE-AS-IS** · **REUSE-WITH-CHANGES** (RWC) · **REPLACE** · **KE
 | `StrokeCommand.kt` / `StrokeSnapshot` | RWC | Dirty-rect command stays for GL memory; must interoperate with the web-shaped snapshot undo (§5.5). |
 | `BrushRenderer.kt` + `brush.vert/frag` | RWC | Point-sprite dabs extend to textured/shaped stamps (star/glow/neon/water/frost/smudge) + grain; hardness falloff formula stays. |
 | `Compositor.kt` + `composite.vert/frag` | RWC | Add 4 separable blend shaders (color-dodge/burn/hard/soft-light) with Canvas2D straight-alpha semantics; drop or quarantine ADD. |
-| `present.frag`, `stroke_overlay.frag` | REUSE-AS-IS | Checkerboard/background/inverse-YP + wet-stroke overlay unchanged. |
+| `present.frag`, `stroke_preview.frag`, `copy.frag` | REUSE-AS-IS | Checkerboard/background/inverse-YP, wet-stroke preview and cel copy. |
 | `CpuStrokeRasterizer.kt` | REUSE-AS-IS | Device-proven commit path (Samsung workaround); becomes the reference rasterizer for CPU goldens. |
 | `CanvasRenderer.kt` | REUSE-AS-IS | EngineEvent queue + RENDERMODE_WHEN_DIRTY model unchanged. |
 | `GlSurface.kt`, `GlUtil.kt`, `PixelConvert.kt` | REUSE-AS-IS | FBO/texture plumbing + GL↔ARGB orientation helpers; round-trip-tested. |

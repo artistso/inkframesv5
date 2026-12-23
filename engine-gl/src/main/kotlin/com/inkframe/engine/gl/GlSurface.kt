@@ -3,6 +3,7 @@ package com.inkframe.engine.gl
 import android.opengl.GLES30
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * An off-screen RGBA8 render target (texture + framebuffer object). Each drawing
@@ -13,6 +14,19 @@ class GlSurface(val width: Int, val height: Int) {
         private set
     private var fboId: Int = 0
     private var released = false
+
+    /**
+     * Changes on every write and is never repeated by any surface in this process. Equal
+     * stamps therefore mean identical pixels, which lets saves, backups and compositing skip
+     * surfaces that did not change.
+     */
+    var contentStamp: Long = NEXT_STAMP.incrementAndGet()
+        private set
+
+    /** Records that this surface was drawn into. Every GL write to it must call this. */
+    fun markWritten() {
+        contentStamp = NEXT_STAMP.incrementAndGet()
+    }
 
     init {
         val tex = IntArray(1)
@@ -52,6 +66,7 @@ class GlSurface(val width: Int, val height: Int) {
         GLES30.glClearColor(r, g, b, a)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        markWritten()
     }
 
     /**
@@ -84,6 +99,7 @@ class GlSurface(val width: Int, val height: Int) {
             GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, pixels,
         )
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        markWritten()
     }
 
     fun release() {
@@ -92,5 +108,9 @@ class GlSurface(val width: Int, val height: Int) {
         GLES30.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
         GLES30.glDeleteTextures(1, intArrayOf(textureId), 0)
         fboId = 0; textureId = 0
+    }
+
+    private companion object {
+        val NEXT_STAMP = AtomicLong(0L)
     }
 }

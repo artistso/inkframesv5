@@ -45,6 +45,28 @@ class CpuStrokeRasterizerTest {
         assertEquals(255, alphaAtTopDown(out, 10, 10, 0, 0))
     }
 
+    @Test
+    fun eraserHonoursBrushOpacity() {
+        fun erasedAlpha(opacity: Float): Int {
+            val base = ByteBuffer.allocateDirect(10 * 10 * 4)
+            repeat(10 * 10) { base.put(10).put(20).put(30).put(0xFF.toByte()) }
+            base.position(0)
+            val out = CpuStrokeRasterizer.commit(
+                baseBottomUpRgba = base,
+                topRect = IntRect(0, 0, 10, 10),
+                brush = DefaultBrushes.eraser.copy(sizePx = 8f, pressureToSize = false),
+                color = RgbaColor.BLACK,
+                opacity = opacity,
+                erase = true,
+                dabs = listOf(Dab(Vec2(5f, 5f), 8f, 0f, 1f)),
+            )
+            return alphaAtTopDown(out, 10, 10, 5, 5)
+        }
+        assertEquals(0, erasedAlpha(1f))
+        assertEquals(128, erasedAlpha(0.5f))
+        assertEquals(255, erasedAlpha(0f))
+    }
+
     private fun alphaAtTopDown(buffer: ByteBuffer, width: Int, height: Int, x: Int, y: Int): Int {
         val bottomRow = height - 1 - y
         return buffer.get((bottomRow * width + x) * 4 + 3).toInt() and 0xFF

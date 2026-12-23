@@ -125,4 +125,16 @@ class YuvConverterTest {
     fun rejectsTooSmallOutput() {
         YuvConverter.convert(solid(2, 2, 0), 2, 2, YuvConverter.Layout.I420, ByteArray(2))
     }
+
+    @Test
+    fun chromaAveragesTheCompositedBlock() {
+        // One opaque red pixel and three clear ones over white paper average to light pink.
+        val argb = intArrayOf(0xFFFF0000.toInt(), 0, 0, 0)
+        val out = ByteArray(YuvConverter.bufferSize(2, 2))
+        YuvConverter.convert(argb, 2, 2, YuvConverter.Layout.I420, out, backgroundArgb = 0xFFFFFFFF.toInt())
+        val r = 255; val g = (0 + 3 * 255) / 4; val b = g
+        assertEquals(((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128, out[4].toInt() and 0xFF)
+        assertEquals(((112 * r - 94 * g - 18 * b + 128) shr 8) + 128, out[5].toInt() and 0xFF)
+        assertEquals("clear pixel shows white paper", 235, out[3].toInt() and 0xFF)
+    }
 }

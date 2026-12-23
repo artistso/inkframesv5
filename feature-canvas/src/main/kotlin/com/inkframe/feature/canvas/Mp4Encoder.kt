@@ -17,8 +17,10 @@ import java.nio.ByteBuffer
  * 4:2:0 by the pure [YuvConverter]; the encoder's actual colour-format preference (I420
  * vs NV12) is detected and matched.
  *
- * Timing: each planned frame is held for its `durationMs`, so variable holds / fps
- * overrides / "on twos" all map to correct presentation timestamps. Dimensions are forced
+ * Timing: a held frame is submitted once per exposure tick, so the video has a constant
+ * frame rate with exact timestamps. That also gives the last frame its full hold, which a
+ * single sample cannot express, and repeated identical frames compress to almost nothing.
+ * Pixels are rendered and converted only once per authored frame. Dimensions are forced
  * even (a YUV 4:2:0 requirement) by cropping one pixel if needed.
  *
  * Must run off the main thread (callers route it through the GL/engine thread, which also
@@ -78,97 +80,110 @@ class Mp4Encoder private constructor(
             setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
             setInteger(MediaFormat.KEY_FRAME_RATE, plan.fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            // Describe the YUV that YuvConverter writes. Without this, players guess BT.709 for
+            // HD sizes and show shifted colours.
+            setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601_NTSC)
+            setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
         }
 
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         codec.start()
 
-        val muxer = muxerFactory()
-        var trackIndex = -1
-        var muxerStarted = false
-        val bufferInfo = MediaCodec.BufferInfo()
         val yuv = ByteArray(YuvConverter.bufferSize(width, height))
-
-        var presentationUs = 0L
+        val output = Output(codec, muxerFactory())
+        var tick = 0L
         try {
             plan.frames.forEachIndexed { index, pf ->
                 val argb = cropToEven(frameRenderer(pf.frameIndex))
-                YuvConverter.convert(argb, width, height, layout, yuv)
-
-                queueInput(codec, yuv, presentationUs)
-                presentationUs += pf.durationMs.toLong() * 1000L
-
-                // Drain whatever the encoder has ready so far (non-blocking-ish).
-                trackIndex = drain(codec, muxer, bufferInfo, trackIndex, endOfStream = false) { started ->
-                    muxerStarted = started
+                YuvConverter.convert(argb, width, height, layout, yuv, plan.paperArgb)
+                repeat(pf.exposureTicks) {
+                    submit(codec, output, yuv, tickToUs(tick), flags = 0)
+                    tick++
+                    output.drainReady()
                 }
                 progress?.onProgress(index + 1, plan.frameCount)
             }
-
-            // Signal EOS and flush the remaining output.
-            signalEndOfStream(codec, presentationUs)
-            drain(codec, muxer, bufferInfo, trackIndex, endOfStream = true) { /* already started */ }
+            submit(codec, output, NO_BYTES, tickToUs(tick), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            output.drainToEnd()
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }
-            if (muxerStarted) runCatching { muxer.stop() }
+            output.close()
+        }
+    }
+
+    private fun tickToUs(tick: Long): Long = tick * 1_000_000L / plan.fps
+
+    /**
+     * Queues one input buffer. When the encoder has no free buffer it is waiting for its
+     * output to be collected, so drain and retry. Giving up would silently drop the frame.
+     */
+    private fun submit(codec: MediaCodec, output: Output, data: ByteArray, ptsUs: Long, flags: Int) {
+        val deadline = System.nanoTime() + STALL_TIMEOUT_NS
+        while (true) {
+            val index = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
+            if (index >= 0) {
+                val buffer: ByteBuffer = checkNotNull(codec.getInputBuffer(index)) { "Encoder returned no input buffer" }
+                buffer.clear()
+                buffer.put(data)
+                codec.queueInputBuffer(index, 0, data.size, ptsUs, flags)
+                return
+            }
+            output.drainReady()
+            check(System.nanoTime() < deadline) { "Video encoder stopped accepting frames" }
+        }
+    }
+
+    /** Moves encoded samples from the codec into the muxer. */
+    private class Output(private val codec: MediaCodec, private val muxer: MediaMuxer) {
+        private val info = MediaCodec.BufferInfo()
+        private var track = -1
+
+        /** Collects whatever is available now. */
+        fun drainReady() {
+            while (true) if (drainOne(0L) != Drained.MORE) return
+        }
+
+        /** Collects everything up to the end-of-stream marker. */
+        fun drainToEnd() {
+            var deadline = System.nanoTime() + STALL_TIMEOUT_NS
+            while (true) {
+                when (drainOne(DEQUEUE_TIMEOUT_US)) {
+                    Drained.END -> return
+                    Drained.MORE -> deadline = System.nanoTime() + STALL_TIMEOUT_NS
+                    Drained.NOTHING -> check(System.nanoTime() < deadline) { "Video encoder did not finish" }
+                }
+            }
+        }
+
+        private fun drainOne(timeoutUs: Long): Drained {
+            val index = codec.dequeueOutputBuffer(info, timeoutUs)
+            if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return Drained.NOTHING
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                track = muxer.addTrack(codec.outputFormat)
+                muxer.start()
+            } else if (index >= 0) {
+                val encoded = codec.getOutputBuffer(index)
+                val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                if (encoded != null && info.size > 0 && !isConfig) {
+                    encoded.position(info.offset)
+                    encoded.limit(info.offset + info.size)
+                    muxer.writeSampleData(track, encoded, info)
+                }
+                codec.releaseOutputBuffer(index, false)
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return Drained.END
+            }
+            return Drained.MORE
+        }
+
+        fun close() {
+            if (track >= 0) runCatching { muxer.stop() }
             runCatching { muxer.release() }
         }
     }
 
-    private fun queueInput(codec: MediaCodec, yuv: ByteArray, ptsUs: Long) {
-        val inIndex = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
-        if (inIndex < 0) return
-        val buf: ByteBuffer = codec.getInputBuffer(inIndex) ?: return
-        buf.clear()
-        buf.put(yuv)
-        codec.queueInputBuffer(inIndex, 0, yuv.size, ptsUs, 0)
-    }
-
-    private fun signalEndOfStream(codec: MediaCodec, ptsUs: Long) {
-        val inIndex = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US * 4)
-        if (inIndex >= 0) {
-            codec.queueInputBuffer(inIndex, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-        }
-    }
-
-    /** Drains encoded output to the muxer; returns the (possibly new) track index. */
-    private inline fun drain(
-        codec: MediaCodec,
-        muxer: MediaMuxer,
-        info: MediaCodec.BufferInfo,
-        currentTrack: Int,
-        endOfStream: Boolean,
-        onMuxerStarted: (Boolean) -> Unit,
-    ): Int {
-        var track = currentTrack
-        while (true) {
-            val outIndex = codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
-            when {
-                outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                    if (!endOfStream) return track // nothing ready yet
-                    // else keep looping until EOS arrives
-                }
-                outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    track = muxer.addTrack(codec.outputFormat)
-                    muxer.start()
-                    onMuxerStarted(true)
-                }
-                outIndex >= 0 -> {
-                    val encoded = codec.getOutputBuffer(outIndex)
-                    if (encoded != null && info.size > 0 &&
-                        (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
-                    ) {
-                        encoded.position(info.offset)
-                        encoded.limit(info.offset + info.size)
-                        muxer.writeSampleData(track, encoded, info)
-                    }
-                    codec.releaseOutputBuffer(outIndex, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return track
-                }
-            }
-        }
-    }
+    private enum class Drained { NOTHING, MORE, END }
 
     /** Crops a canvas-sized ARGB frame down to the even [width]×[height] if needed. */
     private fun cropToEven(src: IntArray): IntArray {
@@ -201,6 +216,8 @@ class Mp4Encoder private constructor(
 
     private companion object {
         const val DEQUEUE_TIMEOUT_US = 10_000L
+        const val STALL_TIMEOUT_NS = 10_000_000_000L
+        val NO_BYTES = ByteArray(0)
 
         /** ~0.18 bits/pixel/frame, clamped to a sensible range. */
         fun defaultBitRate(plan: ExportPlan): Int {

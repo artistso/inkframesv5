@@ -66,6 +66,41 @@ class DrawingTelemetryTest {
     }
 
     @Test
+    fun everyAttemptedStrokeLandsInExactlyOneOutcome() {
+        val telemetry = DrawingTelemetry()
+        repeat(3) { telemetry.recordStrokeBegin(1L, "Ink", 0) }
+        fun end(committed: Boolean) = telemetry.recordStrokeCommit(
+            committed = committed, points = 1, dabs = 1, dirtyRect = "none", nonZeroPixels = 0,
+            canUndoNow = false, canRedoNow = false, undoSize = 0, redoSize = 0,
+        )
+        end(committed = true)
+        end(committed = false)
+        telemetry.recordStrokeCancel(points = 1, dabs = 1)
+
+        val snap = telemetry.snapshot()
+        assertEquals(snap.strokesAttempted, snap.strokesCommitted + snap.strokesCancelled + snap.strokesWithoutChange)
+        assertTrue(snap.formatForReport().contains("cancelled=1 noChange=1"))
+    }
+
+    @Test
+    fun percentilesIgnoreOneSlowOutlierThatPeakKeeps() {
+        val telemetry = DrawingTelemetry()
+        telemetry.recordInputLatencyUs(227_070L)
+        repeat(99) { telemetry.recordInputLatencyUs(5_000L) }
+        val snap = telemetry.snapshot()
+        assertEquals(227_070L, snap.peakInputLatencyUs)
+        assertEquals(5_000L, snap.p95InputLatencyUs)
+    }
+
+    @Test
+    fun lastPointIsFormattedFromPackedCoordinates() {
+        val telemetry = DrawingTelemetry()
+        assertEquals("none", telemetry.snapshot().lastTouchViewToCanvas)
+        telemetry.recordTouchMove(220.9f, 160f, -5f, 400f)
+        assertEquals("(220,160) -> (-5,400)", telemetry.snapshot().lastTouchViewToCanvas)
+    }
+
+    @Test
     fun countsNonZeroAlphaPixelsAccurately() {
         val buf = ByteBuffer.allocateDirect(4 * 4).order(ByteOrder.nativeOrder())
         // Pixel 0: transparent

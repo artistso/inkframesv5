@@ -27,10 +27,13 @@ class LzwEncoder(private val minCodeSize: Int) {
         val bits = BitWriter()
         var codeSize = minCodeSize + 1
         var nextCode = eoiCode + 1
-        val table = HashMap<Long, Int>()
+        // Open-addressed primitive hash: key = (prefix << 8 | index) + 1, so 0 means empty.
+        // At most 4096 live entries in 16384 slots keeps probes short and never allocates.
+        val keys = IntArray(HASH_SIZE)
+        val codes = ShortArray(HASH_SIZE)
 
         fun resetTable() {
-            table.clear()
+            keys.fill(0)
             // Single-index strings get their literal code implicitly (0..clearCode-1).
             codeSize = minCodeSize + 1
             nextCode = eoiCode + 1
@@ -48,13 +51,15 @@ class LzwEncoder(private val minCodeSize: Int) {
         var prefix = (indices[0].toInt() and 0xFF)
         for (i in 1 until indices.size) {
             val k = indices[i].toInt() and 0xFF
-            val key = (prefix.toLong() shl 8) or k.toLong()
-            val existing = table[key]
-            if (existing != null) {
-                prefix = existing
+            val key = ((prefix shl 8) or k) + 1
+            var slot = (key * HASH_MULTIPLIER) ushr HASH_SHIFT
+            while (keys[slot] != 0 && keys[slot] != key) slot = (slot + 1) and (HASH_SIZE - 1)
+            if (keys[slot] == key) {
+                prefix = codes[slot].toInt()
             } else {
                 bits.write(prefix, codeSize)
-                table[key] = nextCode
+                keys[slot] = key
+                codes[slot] = nextCode.toShort()
                 nextCode++
                 // Grow code size when the table outgrows the current width.
                 if (nextCode > (1 shl codeSize) && codeSize < MAX_CODE_SIZE) {
@@ -69,6 +74,9 @@ class LzwEncoder(private val minCodeSize: Int) {
             }
         }
         bits.write(prefix, codeSize)
+        // A decoder adds one more table entry after reading the final code. When that entry
+        // fills the current code width it widens before reading EOI, so match it here.
+        if (nextCode == (1 shl codeSize) && codeSize < MAX_CODE_SIZE) codeSize++
         bits.write(eoiCode, codeSize)
         return bits.toByteArray()
     }
@@ -118,5 +126,9 @@ class LzwEncoder(private val minCodeSize: Int) {
     private companion object {
         const val MAX_CODE_SIZE = 12
         const val MAX_TABLE = 1 shl 12 // 4096
+        const val HASH_BITS = 14
+        const val HASH_SIZE = 1 shl HASH_BITS
+        const val HASH_SHIFT = 32 - HASH_BITS
+        const val HASH_MULTIPLIER = -1640531535 // 2^32 / golden ratio (Knuth)
     }
 }

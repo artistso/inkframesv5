@@ -7,8 +7,8 @@ import com.inkframe.core.model.Brush
 import java.nio.FloatBuffer
 
 /**
- * Stamps brush dabs into a stroke **scratch** surface using point sprites, then
- * composites the finished scratch onto a cel exactly once.
+ * Stamps brush dabs into a stroke **scratch** surface using dab quads, then shows that
+ * scratch over the untouched cel as one flattened stroke.
  *
  * Why a scratch buffer? If dabs were stamped straight onto the cel with the brush
  * opacity baked in, overlapping dabs (dense spacing, soft tips, slow strokes, turns)
@@ -18,8 +18,10 @@ import java.nio.FloatBuffer
  *      brushes it uses GL_MAX blending so overlaps take the maximum coverage (uniform,
  *      no darkening). For build-up brushes (airbrush) it accumulates additively, which
  *      is the desired airbrush behaviour.
- *   2. [compositeScratchToCel] applies the whole flattened stroke to the cel a single
- *      time at the brush's overall opacity (or subtracts it, for the eraser).
+ *   2. [drawStrokePreview] applies the whole flattened stroke to a copy of the cel a single
+ *      time at the brush's overall opacity (or subtracts it, for the eraser). It uses the
+ *      same straight-alpha formula as [CpuStrokeRasterizer], so a soft or translucent
+ *      stroke does not change when the pen lifts.
  */
 class BrushRenderer(context: Context) {
     private val program = linkProgram(
@@ -32,12 +34,20 @@ class BrushRenderer(context: Context) {
     private val uGrainAmount = GLES30.glGetUniformLocation(program, "uGrainAmount")
     private val uWetEdge = GLES30.glGetUniformLocation(program, "uWetEdge")
 
-    private val overlayProgram = linkProgram(
+    private val copyProgram = linkProgram(
         context.readAsset("shaders/composite.vert"),
-        context.readAsset("shaders/stroke_overlay.frag"),
+        context.readAsset("shaders/copy.frag"),
     )
-    private val oStroke = GLES30.glGetUniformLocation(overlayProgram, "uStroke")
-    private val oOpacity = GLES30.glGetUniformLocation(overlayProgram, "uOpacity")
+    private val cSource = GLES30.glGetUniformLocation(copyProgram, "uSource")
+
+    private val previewProgram = linkProgram(
+        context.readAsset("shaders/composite.vert"),
+        context.readAsset("shaders/stroke_preview.frag"),
+    )
+    private val sCel = GLES30.glGetUniformLocation(previewProgram, "uCel")
+    private val sStroke = GLES30.glGetUniformLocation(previewProgram, "uStroke")
+    private val sColor = GLES30.glGetUniformLocation(previewProgram, "uColor")
+    private val sErase = GLES30.glGetUniformLocation(previewProgram, "uErase")
 
     private val vbo: Int
     private val quadVbo: Int
@@ -136,17 +146,20 @@ class BrushRenderer(context: Context) {
         // Restore default blend equation and unbind offscreen FBO for subsequent passes.
         GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        scratch.markWritten()
     }
 
     /**
-     * Composites the finished [scratch] stroke onto [target] a single time at
-     * [opacity]. When [erase] is true the scratch coverage is subtracted from the
-     * target's alpha (eraser); otherwise it is painted source-over.
+     * Writes [cel] with the wet [scratch] stroke applied into [target] in one pass, limited to
+     * [scissorRect] (GL bottom-left coordinates) when given. [alpha] is the stroke's overall
+     * opacity. When [erase] is true the coverage is removed from the cel's alpha instead.
      */
-    fun compositeScratchToCel(
+    fun drawStrokePreview(
         target: GlSurface,
+        cel: GlSurface,
         scratch: GlSurface,
-        opacity: Float,
+        color: com.inkframe.core.model.RgbaColor,
+        alpha: Float,
         erase: Boolean,
         scissorRect: IntRect? = null,
     ) {
@@ -155,55 +168,42 @@ class BrushRenderer(context: Context) {
             GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
             GLES30.glScissor(scissorRect.x, scissorRect.y, scissorRect.w, scissorRect.h)
         }
-        GLES30.glEnable(GLES30.GL_BLEND)
-        GLES30.glBlendEquation(GLES30.GL_FUNC_ADD)
-        if (erase) {
-            GLES30.glBlendFuncSeparate(
-                GLES30.GL_ZERO, GLES30.GL_ONE_MINUS_SRC_ALPHA,
-                GLES30.GL_ZERO, GLES30.GL_ONE_MINUS_SRC_ALPHA,
-            )
-        } else {
-            GLES30.glBlendFuncSeparate(
-                GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA,
-                GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA,
-            )
-        }
-
-        GLES30.glUseProgram(overlayProgram)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glUseProgram(previewProgram)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, scratch.textureId)
-        GLES30.glUniform1i(oStroke, 0)
-        GLES30.glUniform1f(oOpacity, opacity.coerceIn(0f, 1f))
-        drawQuad(overlayProgram)
+        GLES30.glUniform1i(sStroke, 1)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cel.textureId)
+        GLES30.glUniform1i(sCel, 0)
+        GLES30.glUniform4f(sColor, color.r, color.g, color.b, alpha.coerceIn(0f, 1f))
+        GLES30.glUniform1i(sErase, if (erase) 1 else 0)
+        drawQuad(previewProgram)
+        // Unbind the scratch so the next dab pass never samples from its own render target.
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         if (scissorRect != null) {
             GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        target.markWritten()
     }
 
     /**
-     * Copies [src]'s pixels into [dst], replacing them (blend disabled). Used to seed a
-     * stroke preview surface from the untouched cel before overlaying the wet stroke.
-     * When [scissorRect] is non-null (in GL bottom-left coordinates), only that sub-region
-     * is updated so tile-based mobile GPUs skip untouched canvas tiles.
+     * Copies [src]'s pixels into [dst], replacing them (blend disabled). Used when a cel is
+     * duplicated so both copies can be edited independently.
      */
-    fun blit(dst: GlSurface, src: GlSurface, scissorRect: IntRect? = null) {
+    fun blit(dst: GlSurface, src: GlSurface) {
         dst.bind()
-        if (scissorRect != null) {
-            GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
-            GLES30.glScissor(scissorRect.x, scissorRect.y, scissorRect.w, scissorRect.h)
-        }
         GLES30.glDisable(GLES30.GL_BLEND)
-        GLES30.glUseProgram(overlayProgram)
+        GLES30.glUseProgram(copyProgram)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, src.textureId)
-        GLES30.glUniform1i(oStroke, 0)
-        GLES30.glUniform1f(oOpacity, 1f)
-        drawQuad(overlayProgram)
-        if (scissorRect != null) {
-            GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
-        }
+        GLES30.glUniform1i(cSource, 0)
+        drawQuad(copyProgram)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        dst.markWritten()
     }
 
     private fun drawQuad(@Suppress("UNUSED_PARAMETER") program: Int) {
@@ -229,7 +229,8 @@ class BrushRenderer(context: Context) {
     fun release() {
         GLES30.glDeleteBuffers(2, intArrayOf(vbo, quadVbo), 0)
         GLES30.glDeleteProgram(program)
-        GLES30.glDeleteProgram(overlayProgram)
+        GLES30.glDeleteProgram(copyProgram)
+        GLES30.glDeleteProgram(previewProgram)
     }
 
     private companion object {

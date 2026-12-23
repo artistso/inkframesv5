@@ -71,4 +71,16 @@ class MedianCutQuantizerTest {
         val db = (a and 0xFF) - (b and 0xFF)
         return dr * dr + dg * dg + db * db
     }
+
+    @Test
+    fun largeFlatAreaDoesNotConsumeThePalette() {
+        // 98% paper plus 200 distinct ink shades: all of them fit in 256 entries exactly.
+        val px = IntArray(10_000) { opaque(0xFDFBF7) }
+        for (i in 0 until 200) px[i * 50] = opaque((i shl 16) or ((255 - i) shl 8) or (i / 2))
+        val r = MedianCutQuantizer.quantize(px, 256)
+        assertEquals(201, r.colorCount)
+        for (i in px.indices) {
+            assertEquals(px[i] and 0xFFFFFF, r.palette[r.indices[i].toInt() and 0xFF])
+        }
+    }
 }

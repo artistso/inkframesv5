@@ -16,17 +16,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush as UiBrush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 
 private val InfoPanelShape = RoundedCornerShape(28.dp)
 private val InfoCardShape = RoundedCornerShape(16.dp)
@@ -259,3 +264,34 @@ private fun ModalPill(
         )
     }
 }
+
+/** A short, touch-transparent notice for failed actions. Routine status stays silent. */
+@Composable
+internal fun GlassProblemNotice(message: String, palette: BetaPalette, onTimeout: () -> Unit) {
+    LaunchedEffect(message) {
+        delay(PROBLEM_NOTICE_MS)
+        onTimeout()
+    }
+    val shape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Text(
+            text = message,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .clip(shape)
+                .background(palette.violet.copy(alpha = 0.92f))
+                .border(1.dp, palette.accent, shape)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+}
+
+private const val PROBLEM_NOTICE_MS = 4_000L

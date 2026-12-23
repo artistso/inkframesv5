@@ -68,14 +68,15 @@ object FloodFill {
         var minX = seedX; var minY = seedY; var maxX = seedX; var maxY = seedY
         var filled = 0
 
-        // Stack of seed points; each expands into a horizontal span.
-        val stackX = ArrayDeque<Int>()
-        val stackY = ArrayDeque<Int>()
-        stackX.addLast(seedX); stackY.addLast(seedY)
+        // Stack of seed pixel indices; each expands into a horizontal span. A primitive
+        // array avoids boxing two Integers per seed on large fills.
+        val stack = SeedStack()
+        stack.push(seedY * width + seedX)
 
-        while (stackX.isNotEmpty()) {
-            val px = stackX.removeLast()
-            val py = stackY.removeLast()
+        while (stack.size > 0) {
+            val seed = stack.pop()
+            val py = seed / width
+            val px = seed - py * width
             val rowBase = py * width
 
             // Skip if this pixel was already handled.
@@ -98,8 +99,8 @@ object FloodFill {
             if (py > maxY) maxY = py
 
             // Queue spans above and below: add a seed wherever the neighbour row matches.
-            queueRow(argb, width, left, right, py - 1, ::matches, stackX, stackY)
-            queueRow(argb, width, left, right, py + 1, ::matches, stackX, stackY)
+            if (py > 0) queueRow(argb, width, left, right, py - 1, { matches(it) }, stack)
+            if (py < height - 1) queueRow(argb, width, left, right, py + 1, { matches(it) }, stack)
         }
 
         return FillResult(filled > 0, minX, minY, maxX, maxY, filled)
@@ -113,20 +114,31 @@ object FloodFill {
         right: Int,
         y: Int,
         matches: (Int) -> Boolean,
-        stackX: ArrayDeque<Int>,
-        stackY: ArrayDeque<Int>,
+        stack: SeedStack,
     ) {
-        if (y < 0) return
         val rowBase = y * width
-        if (rowBase >= argb.size) return
         var x = left
         while (x <= right) {
             // advance to the next matching pixel
             while (x <= right && !matches(argb[rowBase + x])) x++
             if (x > right) break
             // one seed for this run, then skip to its end
-            stackX.addLast(x); stackY.addLast(y)
+            stack.push(rowBase + x)
             while (x <= right && matches(argb[rowBase + x])) x++
         }
+    }
+
+    /** Growable primitive int stack. */
+    private class SeedStack {
+        private var data = IntArray(256)
+        var size = 0
+            private set
+
+        fun push(value: Int) {
+            if (size == data.size) data = data.copyOf(size * 2)
+            data[size++] = value
+        }
+
+        fun pop(): Int = data[--size]
     }
 }
