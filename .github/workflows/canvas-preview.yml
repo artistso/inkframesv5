@@ -1,8 +1,8 @@
-name: InkFrame brush precision preview
+name: InkFrame animation preview
 on:
   workflow_dispatch:
   push:
-    branches: [feat/brush-precision]
+    branches: [feat/animation-playback]
 permissions:
   contents: read
 concurrency:
@@ -71,7 +71,7 @@ jobs:
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='com.inkframe.studio.workspace'" "$RUNNER_TEMP/badging.txt"
           code="$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" "$RUNNER_TEMP/badging.txt")"
-          test "$code" -gt 80004
+          test "$code" -gt 80005
           grep -F "application-label:'InkFrame Workspace'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='com.inkframe.studio.SplashActivity'" "$RUNNER_TEMP/badging.txt"
           if grep -F "application-debuggable" "$RUNNER_TEMP/badging.txt"; then exit 1; fi
@@ -85,7 +85,12 @@ jobs:
                   if case.find('skipped') is None:
                       tests.add((case.get('classname'), case.get('name')))
           print(f'{len(tests)} distinct native test cases executed')
-          expected = {'halfOpacityEraserKeepsHalfTheCoverageIndependentlyOfPaintColor',
+          expected = {'duplicateSurfacesUseClosestGhostAndSkipCurrentDrawing',
+                      'fractionalFrameClockHasNoCumulativeMillisecondDrift', 'batchedTicksMatchRepeatedTicksAcrossHoldsAndRanges',
+                      'hugeClockGapSkipsEntireLoopCycles', 'playbackHidesOnionGhostsAndStopRestoresThem',
+                      'onionSettingsRefreshVisibleLayersAndExcludeHeldSurface', 'manualSeekAndDrawingPausePlaybackAtStableFrame',
+                      'oneShotPreviewStopsAfterLastHoldAndRestoresEditing',
+                      'halfOpacityEraserKeepsHalfTheCoverageIndependentlyOfPaintColor',
                       'completeEraseReportsClearedPixelsEvenWithZeroPixelsRemaining',
                       'erasingTransparentCanvasDoesNotChangeArtwork',
                       'outcomesSeparateNoEffectCancelledUploadFailedAndErase',
@@ -97,12 +102,12 @@ jobs:
           if missing:
               raise SystemExit(f'Missing regression tests: {missing}')
           PY
-          cp "$apk" InkFrame-Brush-Precision.apk
-          sha256sum InkFrame-Brush-Precision.apk
+          cp "$apk" InkFrame-Animation.apk
+          sha256sum InkFrame-Animation.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: InkFrame-brush-precision
-          path: InkFrame-Brush-Precision.apk
+          name: InkFrame-animation-preview
+          path: InkFrame-Animation.apk
           if-no-files-found: error
           retention-days: 30
       - uses: actions/upload-artifact@v4

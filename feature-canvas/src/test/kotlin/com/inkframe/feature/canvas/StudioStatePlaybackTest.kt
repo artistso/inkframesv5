@@ -200,4 +200,71 @@ class StudioStatePlaybackTest {
         state.moveFrame(0, 2)
         assertEquals(before, state.project)
     }
+
+    @Test
+    fun playbackHidesOnionGhostsAndStopRestoresThem() {
+        val state = StudioState()
+        val project = twoFrameProject()
+        val scene = project.scenes.single()
+        val ink = scene.layers.single().copy(
+            cels = mapOf(0 to Cel(surfaceId = 10L), 1 to Cel(surfaceId = 20L)),
+        )
+        state.replaceProject(project.copy(scenes = listOf(scene.copy(layers = listOf(ink)))))
+        val editing = state.drawSpecsSnapshot
+        assertEquals(listOf(20L, 10L), editing.map { it.surfaceId })
+        state.togglePlay()
+        assertEquals(state.buildExportDrawList(0), state.drawSpecsSnapshot)
+        assertFalse(state.advancePlayback())
+        state.stop()
+        assertEquals(editing, state.drawSpecsSnapshot)
+    }
+
+    @Test
+    fun onionSettingsRefreshVisibleLayersAndExcludeHeldSurface() {
+        val state = StudioState()
+        val project = twoFrameProject()
+        val scene = project.scenes.single()
+        val ink = scene.layers.single().copy(holdPrevious = true)
+        val shadow = Layer(id = "shadow", name = "Shadow", cels = mapOf(
+            0 to Cel(surfaceId = 30L), 1 to Cel(surfaceId = 40L),
+        ))
+        state.replaceProject(project.copy(scenes = listOf(scene.copy(layers = listOf(ink, shadow)))))
+        state.setFrame(1)
+        assertEquals(listOf(10L, 40L), state.drawSpecsSnapshot.map { it.surfaceId })
+        state.updateOnionSkin { it.copy(allVisibleLayers = true) }
+        assertEquals(listOf(10L, 30L, 40L), state.drawSpecsSnapshot.map { it.surfaceId })
+        state.updateOnionSkin { it.copy(enabled = false) }
+        assertEquals(listOf(10L, 40L), state.drawSpecsSnapshot.map { it.surfaceId })
+    }
+
+    @Test
+    fun manualSeekAndDrawingPausePlaybackAtStableFrame() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        state.togglePlay()
+        state.setFrame(1)
+        assertFalse(state.isPlaying)
+        assertEquals(1, state.currentFrame)
+        state.togglePlay()
+        assertTrue(state.isPlaying)
+        val frame = state.currentFrame
+        val surfaceId = state.ensureActiveCel()
+        assertFalse(state.isPlaying)
+        assertEquals(frame, state.currentFrame)
+        assertEquals(surfaceId, state.activeLayer.cels[frame]!!.surfaceId)
+    }
+
+    @Test
+    fun oneShotPreviewStopsAfterLastHoldAndRestoresEditing() {
+        val state = StudioState()
+        state.replaceProject(twoFrameProject())
+        state.toggleLoop()
+        state.togglePlay()
+        state.advancePlayback(4)
+        assertEquals(1, state.currentFrame)
+        assertTrue(state.isPlaying)
+        assertTrue(state.advancePlayback(1))
+        assertFalse(state.isPlaying)
+        assertEquals(1, state.currentFrame)
+    }
 }

@@ -21,6 +21,22 @@ object PlaybackOps {
     /** Milliseconds for one project timing tick at [fps] (>= 1ms). */
     fun frameDurationMs(fps: Int): Long = (1000L / clampFps(fps)).coerceAtLeast(1L)
 
+    private const val NANOS_PER_SECOND = 1_000_000_000L
+
+    /** Number of timing ticks due since a monotonic clock's playback start. */
+    fun elapsedTicks(elapsedNanos: Long, fps: Int): Long {
+        val elapsed = elapsedNanos.coerceAtLeast(0L)
+        val rate = clampFps(fps)
+        return elapsed / NANOS_PER_SECOND * rate + elapsed % NANOS_PER_SECOND * rate / NANOS_PER_SECOND
+    }
+
+    /** Ceiling of the next exact tick deadline, avoiding cumulative millisecond rounding. */
+    fun nextTickDeadlineNanos(consumedTicks: Long, fps: Int): Long {
+        val rate = clampFps(fps)
+        val next = consumedTicks.coerceAtLeast(0L) + 1L
+        return next / rate * NANOS_PER_SECOND + (next % rate * NANOS_PER_SECOND + rate - 1) / rate
+    }
+
     /** A clamped, ordered range within `0 until frameCount`. */
     fun clampRange(range: IntRange, frameCount: Int): IntRange {
         val last = (frameCount - 1).coerceAtLeast(0)
@@ -109,5 +125,51 @@ object PlaybackOps {
             stillPlaying = stillPlaying,
             advanced = next != current,
         )
+    }
+
+    /**
+     * Catch up after a slow render without requiring a redraw for every elapsed tick.
+     * Whole loops are skipped; remaining work is bounded by the authored frame count.
+     */
+    fun advanceTicks(
+        current: Int,
+        range: IntRange,
+        loop: Boolean,
+        ticksRemaining: Int,
+        ticks: Long,
+        holdAt: (Int) -> Int,
+    ): TickResult {
+        var left = ticks.coerceAtLeast(0L)
+        var frame = current
+        var remaining = ticksRemaining.coerceAtLeast(1)
+        if (left == 0L) return TickResult(frame, remaining, true, false)
+        fun hold(index: Int) = holdAt(index).coerceIn(Scene.MIN_HOLD, Scene.MAX_HOLD)
+        if (frame !in range) {
+            frame = range.first
+            remaining = hold(frame)
+            left--
+        }
+        // Consume the partial current exposure first. On arrival at the next frame,
+        // its remaining exposure is full, so skipping whole cycles is exact.
+        if (left < remaining) {
+            return TickResult(frame, remaining - left.toInt(), true, frame != current)
+        }
+        left -= remaining
+        val (next, playing) = nextFrame(frame, range, loop)
+        if (!playing) return TickResult(frame, 0, false, frame != current)
+        frame = next
+        remaining = hold(frame)
+        if (loop && left >= PlaybackOps.length(range)) {
+            val cycle = range.sumOf { hold(it).toLong() }
+            if (cycle > 0L) left %= cycle
+        }
+        while (left >= remaining) {
+            left -= remaining
+            val (following, stillPlaying) = nextFrame(frame, range, loop)
+            if (!stillPlaying) return TickResult(frame, 0, false, frame != current)
+            frame = following
+            remaining = hold(frame)
+        }
+        return TickResult(frame, remaining - left.toInt(), true, frame != current)
     }
 }

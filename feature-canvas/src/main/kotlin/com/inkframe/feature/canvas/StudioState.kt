@@ -135,6 +135,8 @@ class StudioState : ViewModel() {
     }
 
     fun ensureActiveCel(): Long {
+        // Drawing always targets a stable, paused frame, even during preview.
+        stop()
         val layer = activeLayer
         val existing = layer.cels[currentFrame]
         if (existing != null) {
@@ -161,16 +163,25 @@ class StudioState : ViewModel() {
         val specs = ArrayList<PaintEngine.LayerDrawSpec>()
         for (layer in scene.layers) {
             if (!layer.visible) continue
-            if (layer.id == activeLayerId) {
-                val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin) { frame ->
+            val cel = layer.celAt(currentFrame)
+            if (!isPlaying && (layer.id == activeLayerId || onionSkin.allVisibleLayers)) {
+                val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin, cel?.surfaceId) { frame ->
                     layer.cels[frame]?.surfaceId
                 }
                 for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
             }
-            val cel = layer.celAt(currentFrame) ?: continue
+            if (cel == null) continue
             specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
         }
         return specs
+    }
+
+    fun updateOnionSkin(transform: (OnionSkinSettings) -> OnionSkinSettings) {
+        val next = transform(onionSkin)
+        if (next == onionSkin) return
+        onionSkin = next
+        refreshRenderSnapshot()
+        onUiInvalidate?.invoke()
     }
 
     private fun OnionGhost.toSpec(layerOpacity: Float, blendOrdinal: Int) =
@@ -215,6 +226,7 @@ class StudioState : ViewModel() {
     }
 
     fun setFrame(frame: Int) {
+        isPlaying = false
         currentFrame = frame.coerceIn(0, scene.frameCount - 1)
         playbackTicksRemaining = currentHold
         revealFrameLayer()
@@ -234,36 +246,48 @@ class StudioState : ViewModel() {
         val range = PlaybackOps.clampRange(scene.playbackRange, scene.frameCount)
         if (PlaybackOps.length(range) <= 1) {
             isPlaying = false
-            statusMessage = "ADD AT LEAST 2 FRAMES TO PLAY"
+            statusMessage = if (scene.frameCount < 2) "ADD AT LEAST 2 FRAMES TO PLAY" else "SELECT AT LEAST 2 FRAMES TO PLAY"
             return
         }
         if (currentFrame !in range || currentFrame == range.last) currentFrame = range.first
         playbackTicksRemaining = currentHold
+        revealFrameLayer()
         isPlaying = true
         refreshRenderSnapshot()
     }
 
     fun stop() {
+        if (!isPlaying) return
         isPlaying = false
         playbackTicksRemaining = currentHold
+        refreshRenderSnapshot()
+        onUiInvalidate?.invoke()
     }
 
     /** Milliseconds per timing tick at the project frame rate. */
     val frameDurationMs: Long get() = PlaybackOps.frameDurationMs(project.canvas.fps)
 
-    fun advancePlayback() {
-        val tick = PlaybackOps.nextTick(
+    fun advancePlayback(ticks: Long = 1L): Boolean {
+        if (ticks <= 0L) return false
+        val wasPlaying = isPlaying
+        val previousFrame = currentFrame
+        val tick = PlaybackOps.advanceTicks(
             current = currentFrame,
             range = scene.playbackRange,
             loop = scene.loop,
             ticksRemaining = playbackTicksRemaining,
+            ticks = ticks,
             holdAt = scene::holdAt,
         )
         currentFrame = tick.frame
         playbackTicksRemaining = tick.ticksRemaining.coerceAtLeast(1)
-        revealFrameLayer()
         if (!tick.stillPlaying) isPlaying = false
-        refreshRenderSnapshot()
+        val changed = currentFrame != previousFrame || isPlaying != wasPlaying
+        if (changed) {
+            revealFrameLayer()
+            refreshRenderSnapshot()
+        }
+        return changed
     }
 
     // --- Playback range, FPS, loop and holds ---------------------------------
@@ -283,6 +307,7 @@ class StudioState : ViewModel() {
     fun toggleLoop() = updateScene { it.copy(loop = !it.loop) }
 
     fun setFps(fps: Int) {
+        stop()
         project = project.copy(
             canvas = project.canvas.copy(fps = PlaybackOps.clampFps(fps)),
             modifiedAtEpochMs = System.currentTimeMillis(),
@@ -473,6 +498,7 @@ class StudioState : ViewModel() {
     }
 
     private fun updateScene(transform: (Scene) -> Scene) {
+        stop()
         project = project.copy(
             scenes = project.scenes.map { if (it.id == scene.id) transform(it) else it },
             modifiedAtEpochMs = System.currentTimeMillis(),

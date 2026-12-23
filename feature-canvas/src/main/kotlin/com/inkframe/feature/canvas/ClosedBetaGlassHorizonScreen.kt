@@ -40,6 +40,7 @@ import com.inkframe.core.model.ExportPlanner
 import com.inkframe.core.model.GlassCommandPolicy
 import com.inkframe.core.model.InkFrameDefaults
 import com.inkframe.core.model.MediaTypes
+import com.inkframe.core.model.PlaybackOps
 import com.inkframe.core.model.importing.ArchiveSniffer
 import com.inkframe.core.model.importing.WebArchiveImporter
 import com.inkframe.core.model.web.LayerIdGenerator
@@ -75,6 +76,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var timelineOpen by rememberSaveable { mutableStateOf(false) }
     var resizing by rememberSaveable { mutableStateOf(false) }
     var timingOpen by rememberSaveable { mutableStateOf(false) }
+    var showAnimation by rememberSaveable { mutableStateOf(false) }
     var theme by rememberSaveable {
         mutableStateOf(BetaTheme.entries.firstOrNull { it.name == storedTheme } ?: BetaTheme.PLUM)
     }
@@ -370,12 +372,21 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         reportCopied = true
     }
 
-    LaunchedEffect(state.isPlaying, canvasView) {
+    LaunchedEffect(state.isPlaying, state.project.canvas.fps, canvasView) {
+        if (!state.isPlaying || canvasView == null) return@LaunchedEffect
+        val fps = state.project.canvas.fps
+        val start = System.nanoTime()
+        var consumed = 0L
         while (state.isPlaying) {
-            delay(state.frameDurationMs)
+            val remaining = PlaybackOps.nextTickDeadlineNanos(consumed, fps) - (System.nanoTime() - start)
+            if (remaining > 0L) delay((remaining + 999_999L) / 1_000_000L)
             if (!state.isPlaying) break
-            state.advancePlayback()
-            canvasView?.requestRender()
+            val due = PlaybackOps.elapsedTicks(System.nanoTime() - start, fps)
+            if (due > consumed) {
+                val changed = state.advancePlayback(due - consumed)
+                consumed = due
+                if (changed) canvasView?.requestRender()
+            }
         }
     }
 
@@ -570,6 +581,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 onToggleAllRings = { resizing = false; showAllRings = !showAllRings },
                 onToggleTimeline = { timelineOpen = !timelineOpen },
                 onToggleTiming = { timingOpen = !timingOpen },
+                onOpenAnimation = {
+                    state.stop()
+                    showAnimation = true
+                },
                 onOpenReport = {
                     reportCopied = false
                     showReport = true
@@ -691,9 +706,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         state.updateBrush { it.copy(sizePx = (it.sizePx - 4f).coerceAtLeast(1f)) }
                     },
                     BetaAction(id = "onion", label = "ONION", glyph = "ON", selected = state.onionSkin.enabled) {
-                        state.onionSkin = state.onionSkin.copy(enabled = !state.onionSkin.enabled)
-                        state.refreshRenderSnapshot()
-                        canvasView?.requestRender()
+                        state.updateOnionSkin { it.copy(enabled = !it.enabled) }
                     },
                     BetaAction(id = "clear", label = "CLEAR", glyph = "CL") {
                         state.clearCelAtCurrentFrame()
@@ -1014,6 +1027,15 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         )
     }
 
+    if (showAnimation) {
+        GlassAnimationDialog(
+            state = state,
+            palette = palette,
+            onRender = { canvasView?.requestRender() },
+            onDismiss = { showAnimation = false },
+        )
+    }
+
     if (showReport) {
         GlassReportDialog(
             palette = palette,
@@ -1152,6 +1174,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    state.stop()
                     recoveryController.saveNow()
                     canvasView?.onPause()
                 }

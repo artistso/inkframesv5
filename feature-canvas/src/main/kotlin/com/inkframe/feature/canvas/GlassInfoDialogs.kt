@@ -3,6 +3,7 @@ package com.inkframe.feature.canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import com.inkframe.core.model.OnionSkinSettings
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,7 +96,7 @@ internal fun GlassQuickHelpDialog(
         )
         InfoBlock(
             heading = "FRAMES & TIMING",
-            body = "Tap any slot on the perimeter frame board or drag across the bottom scrub rail. Use TIMING to adjust per-frame holds (1–8) or apply Twos, Reverse, and Ping-Pong operations.",
+            body = "Tap any slot on the perimeter frame board or drag across the bottom scrub rail. Use TIMING to adjust holds (1–8), apply Twos, Reverse and Ping-Pong, or open PREVIEW for FPS, loop range and onion skin controls.",
             palette = palette,
         )
         InfoBlock(
@@ -145,6 +150,7 @@ private fun GlassModalShell(
     subtitle: String,
     palette: BetaPalette,
     onDismiss: () -> Unit,
+    wide: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     Dialog(
@@ -164,8 +170,10 @@ private fun GlassModalShell(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.76f)
-                    .widthIn(min = 340.dp, max = 760.dp)
+                    .then(
+                        if (wide) Modifier.widthIn(max = 640.dp).fillMaxWidth()
+                        else Modifier.fillMaxWidth(0.76f).widthIn(min = 340.dp, max = 760.dp),
+                    )
                     .clip(InfoPanelShape)
                     .background(UiBrush.verticalGradient(listOf(palette.violet.copy(alpha = 0.97f), Color(0xFA140712))))
                     .border(1.dp, palette.stroke, InfoPanelShape)
@@ -256,6 +264,128 @@ private fun ModalPill(
             fontSize = 10.sp,
             fontWeight = FontWeight.Black,
             letterSpacing = 0.9.sp,
+        )
+    }
+}
+
+/** Preview settings are isolated in a dialog so a stylus cannot paint through the controls. */
+@Composable
+internal fun GlassAnimationDialog(
+    state: StudioState,
+    palette: BetaPalette,
+    onRender: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val fps = state.project.canvas.fps
+    val scene = state.scene
+    val range = scene.playbackRange
+    val duration = range.sumOf { scene.holdAt(it).toLong() }.toDouble() / fps
+    val onion = state.onionSkin
+    fun seek(frame: Int) {
+        state.setFrame(frame)
+        onRender()
+    }
+    GlassModalShell(
+        title = "ANIMATION PREVIEW",
+        subtitle = "TIMING & ONION SKIN",
+        palette = palette,
+        onDismiss = onDismiss,
+        wide = true,
+    ) {
+        Text("PLAYBACK · $fps FPS", color = palette.rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ModalPill("−", palette, false) { state.setFps(fps - 1) }
+            for (preset in listOf(8, 12, 24, 30)) {
+                ModalPill("$preset", palette, fps == preset) { state.setFps(preset) }
+            }
+            ModalPill("+", palette, false) { state.setFps(fps + 1) }
+        }
+        Text(
+            "Range ${range.first + 1}–${range.last + 1} · ${String.format(java.util.Locale.US, "%.2f", duration)} s",
+            color = Color.White, fontSize = 13.sp,
+        )
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ModalPill("SET IN", palette, state.currentFrame == range.first) { state.setInPointToCurrent(); onRender() }
+            ModalPill("SET OUT", palette, state.currentFrame == range.last) { state.setOutPointToCurrent(); onRender() }
+            ModalPill("FULL RANGE", palette, false) { state.clearPlaybackRange(); onRender() }
+            ModalPill(if (scene.loop) "LOOP" else "PLAY ONCE", palette, scene.loop) { state.toggleLoop() }
+        }
+        if (scene.frameCount > 1) {
+            AnimationSlider("Frame ${state.currentFrame + 1} / ${scene.frameCount}", state.currentFrame.toFloat(),
+                0f..(scene.frameCount - 1).toFloat(), palette) { value -> seek(value.roundToInt()) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            ModalPill("◀", palette, false) { seek(state.currentFrame - 1) }
+            Text("HOLD ${state.currentHold}", color = Color.White, fontSize = 12.sp)
+            ModalPill("−", palette, false) { state.adjustCurrentHold(-1); onRender() }
+            ModalPill("+", palette, false) { state.adjustCurrentHold(1); onRender() }
+            ModalPill("▶", palette, false) { seek(state.currentFrame + 1) }
+        }
+        Text("ONION SKIN", color = palette.rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ModalPill(if (onion.enabled) "ON" else "OFF", palette, onion.enabled) {
+                state.updateOnionSkin { it.copy(enabled = !it.enabled) }
+            }
+            ModalPill(if (onion.allVisibleLayers) "VISIBLE LAYERS" else "ACTIVE LAYER", palette, onion.allVisibleLayers) {
+                state.updateOnionSkin { it.copy(allVisibleLayers = !it.allVisibleLayers) }
+            }
+            ModalPill("RESET", palette, false) { state.updateOnionSkin { OnionSkinSettings() } }
+        }
+        if (onion.enabled) {
+            val maxRange = OnionSkinSettings.MAX_RANGE.toFloat()
+            AnimationSlider("Past (red) · ${onion.framesBefore}", onion.framesBefore.toFloat(), 0f..maxRange, palette,
+                steps = OnionSkinSettings.MAX_RANGE - 1) { v ->
+                state.updateOnionSkin { it.copy(framesBefore = v.roundToInt()) }
+            }
+            AnimationSlider("Future (blue) · ${onion.framesAfter}", onion.framesAfter.toFloat(), 0f..maxRange, palette,
+                steps = OnionSkinSettings.MAX_RANGE - 1) { v ->
+                state.updateOnionSkin { it.copy(framesAfter = v.roundToInt()) }
+            }
+            AnimationSlider("Near opacity · ${(onion.nearOpacity * 100).roundToInt()}%", onion.nearOpacity, 0f..1f, palette) { v ->
+                state.updateOnionSkin { it.copy(nearOpacity = v, farOpacity = minOf(it.farOpacity, v)) }
+            }
+            AnimationSlider("Far opacity · ${(onion.farOpacity * 100).roundToInt()}%", onion.farOpacity, 0f..1f, palette) { v ->
+                state.updateOnionSkin { it.copy(farOpacity = v, nearOpacity = maxOf(it.nearOpacity, v)) }
+            }
+            AnimationSlider("Tint · ${(onion.tintStrength * 100).roundToInt()}%", onion.tintStrength, 0f..1f, palette) { v ->
+                state.updateOnionSkin { it.copy(tintStrength = v) }
+            }
+        }
+        ModalPill("DONE", palette, true, onClick = onDismiss)
+    }
+}
+
+@Composable
+private fun AnimationSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    palette: BetaPalette,
+    steps: Int = 0,
+    onChange: (Float) -> Unit,
+) {
+    Column {
+        Text(label, color = Color.White, fontSize = 12.sp)
+        Slider(
+            modifier = Modifier.fillMaxWidth(),
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            steps = steps,
+            colors = SliderDefaults.colors(
+                thumbColor = palette.rim,
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.stroke.copy(alpha = 0.45f),
+            ),
         )
     }
 }

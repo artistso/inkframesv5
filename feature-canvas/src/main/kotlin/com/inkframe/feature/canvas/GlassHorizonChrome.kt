@@ -130,6 +130,7 @@ internal fun ClosedBetaTopCluster(
     onToggleAllRings: () -> Unit,
     onToggleTimeline: () -> Unit,
     onToggleTiming: () -> Unit,
+    onOpenAnimation: () -> Unit,
     onOpenReport: () -> Unit,
     onAdjustHold: (Int) -> Unit,
     onApplyTwos: () -> Unit,
@@ -197,6 +198,7 @@ internal fun ClosedBetaTopCluster(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                ClosedBetaPill("PREVIEW", palette, rippleController, onClick = onOpenAnimation)
                 ClosedBetaPill("HOLD −", palette, rippleController) { onAdjustHold(-1) }
                 ClosedBetaPill("HOLD ${state.currentHold}", palette, rippleController, selected = true) {}
                 ClosedBetaPill("HOLD +", palette, rippleController) { onAdjustHold(1) }
