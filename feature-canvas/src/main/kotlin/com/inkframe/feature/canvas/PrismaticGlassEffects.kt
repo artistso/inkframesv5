@@ -150,11 +150,12 @@ internal data class PrismaticRipple(
  * Triggering happens on `PointerEventPass.Initial` (0 ms delay, never consumes the gesture)
  * and renders in a single lightweight Compose Canvas pass so animations stay silky at 60–120 Hz.
  */
-internal class PrismaticRippleController {
+internal class PrismaticRippleController(var enabled: Boolean = true) {
     val ripples = mutableStateListOf<PrismaticRipple>()
     private var nextId = 1L
 
     fun emit(rootCenter: Offset, maxRadiusPx: Float = 210f, durationMs: Long = 520L) {
+        if (!enabled) return
         val now = System.nanoTime()
         if (ripples.size >= 14) ripples.removeAt(0)
         ripples.add(
@@ -176,9 +177,35 @@ internal class PrismaticRippleController {
     }
 }
 
+private val RIPPLE_COLORS = arrayOf(
+    Color(0xFF4DF3FF),
+    Color(0xFFFF5CA8),
+    Color(0xFFFFD166),
+)
+private val RIPPLE_SCALES = floatArrayOf(1.045f, 1.000f, 0.955f)
+private val RIPPLE_PHASES = floatArrayOf(0.0f, 0.9f, 1.8f)
+
 @Composable
-internal fun rememberPrismaticRippleController(): PrismaticRippleController =
-    remember { PrismaticRippleController() }
+internal fun rememberPrismaticRippleController(): PrismaticRippleController {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val enabled = remember(context) {
+        val powerSave = runCatching {
+            val pm = context.getSystemService(android.os.PowerManager::class.java)
+            pm?.isPowerSaveMode == true
+        }.getOrDefault(false)
+        val reducedMotion = runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+        !(powerSave || reducedMotion)
+    }
+    return remember { PrismaticRippleController(enabled = enabled) }.also { controller ->
+        controller.enabled = enabled
+    }
+}
 
 /**
  * Zero-latency prismatic tap modifier: listens on `PointerEventPass.Initial` without consuming
@@ -213,6 +240,7 @@ internal fun PrismaticFluidMeshOverlay(
     modifier: Modifier = Modifier,
 ) {
     var frameNanos by remember { mutableLongStateOf(0L) }
+    val wavePath = remember { Path() }
     val hasActive = controller.ripples.isNotEmpty()
 
     LaunchedEffect(hasActive) {
@@ -229,16 +257,22 @@ internal fun PrismaticFluidMeshOverlay(
     Canvas(modifier = modifier) {
         // Read frameNanos to invalidate on each display vsync while ripples are active.
         val now = if (frameNanos != 0L) frameNanos else System.nanoTime()
-        controller.ripples.forEach { ripple ->
+        for (i in controller.ripples.indices) {
+            val ripple = controller.ripples[i]
             val rawT = ((now - ripple.startNanos) / 1_000_000f) / ripple.durationMs.toFloat()
             if (rawT in 0f..1f) {
-                drawPrismaticFluidWave(ripple.center, ripple.maxRadiusPx, rawT)
+                drawPrismaticFluidWave(ripple.center, ripple.maxRadiusPx, rawT, wavePath)
             }
         }
     }
 }
 
-private fun DrawScope.drawPrismaticFluidWave(center: Offset, maxRadius: Float, t: Float) {
+private fun DrawScope.drawPrismaticFluidWave(
+    center: Offset,
+    maxRadius: Float,
+    t: Float,
+    path: Path,
+) {
     // Smooth cubic ease-out for instant responsive snap and fluid decay.
     val eased = 1f - (1f - t) * (1f - t) * (1f - t)
     val fade = (1f - t).coerceIn(0f, 1f)
@@ -262,18 +296,17 @@ private fun DrawScope.drawPrismaticFluidWave(center: Offset, maxRadius: Float, t
 
     // Three chromatically dispersed fluid-mesh rings (Cyan, Rose/Magenta, Gold/Violet)
     // slightly offset in radius & wave phase so light refracts like a prism.
-    val channels = listOf(
-        Triple(Color(0xFF4DF3FF), 1.045f, 0.0f),
-        Triple(Color(0xFFFF5CA8), 1.000f, 0.9f),
-        Triple(Color(0xFFFFD166), 0.955f, 1.8f),
-    )
-
     val segments = 40
-    for ((color, radiusScale, phase) in channels) {
-        val path = Path()
-        val rScale = baseRadius * radiusScale
+    val haloWidth = (5.5f * fade + 1.5f).dp.toPx()
+    val filamentWidth = (1.6f * fade + 0.6f).dp.toPx()
+    val twoPi = 2f * PI.toFloat()
+    for (c in RIPPLE_COLORS.indices) {
+        val color = RIPPLE_COLORS[c]
+        val rScale = baseRadius * RIPPLE_SCALES[c]
+        val phase = RIPPLE_PHASES[c]
+        path.reset()
         for (i in 0..segments) {
-            val angle = (i.toFloat() / segments.toFloat()) * (2f * PI.toFloat())
+            val angle = (i.toFloat() / segments.toFloat()) * twoPi
             val r = GoldenSpiralMath.fluidMeshRadius(rScale, angle, t, phase)
             val px = center.x + cos(angle) * r
             val py = center.y + sin(angle) * r
@@ -285,13 +318,13 @@ private fun DrawScope.drawPrismaticFluidWave(center: Offset, maxRadius: Float, t
         drawPath(
             path = path,
             color = color.copy(alpha = 0.24f * fade),
-            style = Stroke(width = (5.5f * fade + 1.5f).dp.toPx(), cap = StrokeCap.Round),
+            style = Stroke(width = haloWidth, cap = StrokeCap.Round),
         )
         // Crisp refracted filament
         drawPath(
             path = path,
             color = color.copy(alpha = 0.72f * fade),
-            style = Stroke(width = (1.6f * fade + 0.6f).dp.toPx(), cap = StrokeCap.Round),
+            style = Stroke(width = filamentWidth, cap = StrokeCap.Round),
         )
     }
 

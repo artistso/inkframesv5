@@ -765,7 +765,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         id = "onion",
                         label = "ONION",
                         icon = ActionIconKind.ONION_SKIN,
+                        badgeText = if (state.onionSkin.enabled) "${state.onionSkin.framesBefore}/${state.onionSkin.framesAfter}" else null,
                         selected = state.onionSkin.enabled,
+                        onLongClick = { state.showOnionSettings = true },
                     ) {
                         state.onionSkin = state.onionSkin.copy(enabled = !state.onionSkin.enabled)
                         state.refreshRenderSnapshot()
@@ -1332,6 +1334,19 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 canvasView?.requestRender()
             },
             onDismiss = { state.showLayerStudio = false },
+        )
+    }
+
+    if (state.showOnionSettings) {
+        GlassOnionSkinDialog(
+            palette = palette,
+            settings = state.onionSkin,
+            onChange = { nextSettings ->
+                state.onionSkin = nextSettings
+                state.refreshRenderSnapshot()
+                canvasView?.requestRender()
+            },
+            onDismiss = { state.showOnionSettings = false },
         )
     }
 

@@ -29,6 +29,8 @@ class BrushRenderer(context: Context) {
     private val uCanvasSize = GLES30.glGetUniformLocation(program, "uCanvasSize")
     private val uColor = GLES30.glGetUniformLocation(program, "uColor")
     private val uHardness = GLES30.glGetUniformLocation(program, "uHardness")
+    private val uGrainAmount = GLES30.glGetUniformLocation(program, "uGrainAmount")
+    private val uWetEdge = GLES30.glGetUniformLocation(program, "uWetEdge")
 
     private val overlayProgram = linkProgram(
         context.readAsset("shaders/composite.vert"),
@@ -85,6 +87,8 @@ class BrushRenderer(context: Context) {
         GLES30.glUseProgram(program)
         GLES30.glUniform2f(uCanvasSize, scratch.width.toFloat(), scratch.height.toFloat())
         GLES30.glUniform1f(uHardness, brush.hardness)
+        if (uGrainAmount >= 0) GLES30.glUniform1f(uGrainAmount, brush.grainAmount.coerceIn(0f, 1f))
+        if (uWetEdge >= 0) GLES30.glUniform1f(uWetEdge, brush.wetEdge.coerceIn(0f, 1f))
         GLES30.glUniform4f(uColor, color.r, color.g, color.b, 1f)
 
         val vertexCount = dabs.size * VERTS_PER_DAB

@@ -1,4 +1,4 @@
-InkFrame Studio 0.5.13 — S Pen Palm-Lift Ownership, Scissor GL, Compressed Undo & Layer Undo:
-• Pointer-ID S Pen/eraser ownership across palm lift, held-cel preservation on cancelled/no-op strokes & coincident-pinch NaN guard
-• Incremental GL_SCISSOR_TEST wet-stroke preview updates, zero post-write glReadPixels stalls & input-to-photon latency in REPORT
-• Deflate-compressed undo snapshots (10x–40x less RAM) + atomic 1-step Undo/Redo for add, delete, duplicate, reorder & merge layers
+InkFrame Studio 0.5.14 — Brush Velocity, Paper Grain, Wet-Edge, Onion Skin Studio & Adaptive Ripples:
+• Brush Engine V2: velocity-to-size tapering, canvas-anchored procedural paper grain & watercolor wet-edge pooling in GL + Brush Lab
+• New frosted-glass Onion Skin Studio (long-press ONION puck): 0–8 before/after frames, near/far opacity, tint strength & 4 presets
+• Adaptive ripple throttling (auto-pauses on battery saver / reduced motion) with zero-alloc ripple path drawing

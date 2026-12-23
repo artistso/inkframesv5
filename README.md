@@ -51,7 +51,7 @@ InkFrame Studio is currently in **closed beta**. Physical S Pen verification on 
 Install via ADB:
 
 ```bash
-adb install -r InkFrame-v0.5.13-signed.apk
+adb install -r InkFrame-v0.5.14-signed.apk
 ```
 
 ### One-tap drawing verification (`REPORT`)

@@ -20,6 +20,9 @@ object BrushAdjustments {
     val HARDNESS_RANGE = 0f..1f
     val SPACING_RANGE = 0.01f..1f
     val SMOOTHING_RANGE = 0f..0.95f
+    val VELOCITY_TO_SIZE_RANGE = -1f..1f
+    val GRAIN_RANGE = 0f..1f
+    val WET_EDGE_RANGE = 0f..1f
 
     private fun Float.clampTo(r: ClosedFloatingPointRange<Float>): Float =
         coerceIn(r.start, r.endInclusive)
@@ -41,6 +44,9 @@ object BrushAdjustments {
             hardness = brush.hardness.clampTo(HARDNESS_RANGE),
             spacing = brush.spacing.clampTo(SPACING_RANGE),
             smoothing = brush.smoothing.clampTo(SMOOTHING_RANGE),
+            velocityToSize = brush.velocityToSize.clampTo(VELOCITY_TO_SIZE_RANGE),
+            grainAmount = brush.grainAmount.clampTo(GRAIN_RANGE),
+            wetEdge = brush.wetEdge.clampTo(WET_EDGE_RANGE),
         )
         return if (normalized == brush) brush else normalized
     }
@@ -72,6 +78,15 @@ object BrushAdjustments {
 
     fun withSmoothing(brush: Brush, smoothing: Float): Brush =
         brush.copy(smoothing = smoothing.clampTo(SMOOTHING_RANGE))
+
+    fun withVelocityToSize(brush: Brush, velocityToSize: Float): Brush =
+        brush.copy(velocityToSize = velocityToSize.clampTo(VELOCITY_TO_SIZE_RANGE))
+
+    fun withGrainAmount(brush: Brush, grainAmount: Float): Brush =
+        brush.copy(grainAmount = grainAmount.clampTo(GRAIN_RANGE))
+
+    fun withWetEdge(brush: Brush, wetEdge: Float): Brush =
+        brush.copy(wetEdge = wetEdge.clampTo(WET_EDGE_RANGE))
 
     fun withPressureToSize(brush: Brush, enabled: Boolean): Brush =
         brush.copy(pressureToSize = enabled)

@@ -14,9 +14,9 @@ Binding visual contract: [`docs/GLASS_HORIZON_VISUAL_CONTRACT.md`](docs/GLASS_HO
 | Milestone | Theme | Status |
 |---|---|---|
 | **v0.5.x** | Drawing proof, Glass Horizon UX, stability & tablet test | **In progress** (awaiting physical tablet `REPORT` verification) |
-| **v0.6** | Ultra-low latency & energy efficiency (front-buffer, prediction, dirty-rect GL) | **Started** (scissor wet-stroke GL & input latency telemetry shipped in `0.5.13`) |
-| **v0.7** | Brush engine v2 (textured tips, grain, compressed delta undo, ProCraft-inspired residency) | **Started** (deflate-compressed undo snapshots shipped in `0.5.13`) |
-| **v0.8** | Animation studio (exposure sheet, customizable onion skins, audio scrub, Ghost Trail) | **Started** (atomic 1-step layer-structure undo shipped in `0.5.13`) |
+| **v0.6** | Ultra-low latency & energy efficiency (front-buffer, prediction, dirty-rect GL) | **In progress** (scissor GL, latency telemetry & adaptive ripple throttling shipped) |
+| **v0.7** | Brush engine v2 (textured tips, grain, compressed delta undo, ProCraft-inspired residency) | **In progress** (deflate undo, velocity curves, procedural grain & wet-edge shipped) |
+| **v0.8** | Animation studio (exposure sheet, customizable onion skins, audio scrub, Ghost Trail) | **In progress** (atomic 1-step layer undo & Onion Skin Studio shipped) |
 | **v0.9** | Export, interop & polish (`.inkbrush`, PSD/layered export, accessibility, high-contrast glass) | Planned |
 | **v1.0** | Public Google Play & open-source release | Planned |
 | **Beta track** | Unified Google Form beta signup & campaign assets (artistso.com) | Queued after v0.5.x tablet test |
@@ -27,7 +27,7 @@ Binding visual contract: [`docs/GLASS_HORIZON_VISUAL_CONTRACT.md`](docs/GLASS_HO
 
 **Goal:** Prove rock-solid, zero-lag drawing on physical tablet hardware with one-tap `REPORT` evidence and zero UI obstructions.
 
-**Delivered in v0.5.10–v0.5.13:**
+**Delivered in v0.5.10–v0.5.14:**
 - `TextureView` + `EGL14` OpenGL ES 3.0 render thread (`RENDERMODE_WHEN_DIRTY`)
 - 2-triangle quad dab rendering across Adreno, Mali, and Xclipse GPUs
 - Coalesced 240–480 Hz S Pen sample batching & zero-alloc draw drain path
@@ -35,8 +35,8 @@ Binding visual contract: [`docs/GLASS_HORIZON_VISUAL_CONTRACT.md`](docs/GLASS_HO
 - Held-cel preservation & lift-time save staging (`StudioState.prepareStroke` / `prepareSave`) so cancelled/no-op strokes and fills never overwrite held frames
 - Incremental `GL_SCISSOR_TEST` wet-stroke preview updates, `Compositor.flatten` fast-paths, VBO orphaning, and zero post-write `glReadPixels` stalls
 - Defense-in-depth locked-layer / invalid-surface guards in `PaintEngine` and coincident-pinch `NaN` guard in `ViewportTransform`
-- 8 canonical concave frosted-glass pucks, golden-ratio spiral unfurl, detachable/re-attachable pucks, prismatic fluid-mesh tap ripples
-- Collapsible floating timeline (nothing pinned to bottom), HSV Color Studio, drag-reorder Layer Studio, 2D cel transform gizmo, ColorDrop
+- 8 canonical concave frosted-glass pucks, golden-ratio spiral unfurl, detachable/re-attachable pucks, prismatic fluid-mesh tap ripples (adaptive power-saver throttling)
+- Collapsible floating timeline (nothing pinned to bottom), HSV Color Studio, drag-reorder Layer Studio, Onion Skin Studio, 2D cel transform gizmo, ColorDrop
 - One-tap `REPORT` readout (`committed`, `pts`, `dabs`, `nonZeroPx`, `canUndo`, `undoKiB`, `frameUs`, `inputLatencyUs`, `peakLatencyUs`, `engineCanvas`, `gl`, `engine`)
 - Frame-local compositor and quarantine-checked `.inkframe` archive import
 - Passing native boundary, doc-link, node, and Play release metadata validators
@@ -57,9 +57,9 @@ Binding visual contract: [`docs/GLASS_HORIZON_VISUAL_CONTRACT.md`](docs/GLASS_HO
 **Delivered & planned work:**
 - **Dirty-rect / scissor wet-stroke compositing (Shipped in `0.5.13`):** update only the newly dirtied dab box on `preview` via `GL_SCISSOR_TEST` instead of blitting the full canvas
 - **Input-to-photon telemetry (Shipped in `0.5.13`):** record `eventTime` → frame present latency (`inputLatencyUs` / `peakLatencyUs`) inside `REPORT`
+- **Adaptive ripple throttling (Shipped in `0.5.14`):** pause chromatic ripple animations automatically on battery saver / reduced-motion settings, with zero-alloc wave path drawing
 - **Motion prediction:** evaluate `androidx.input:input-motionprediction` (`MotionEventPredictor`) for predicted ink tails with rollback on next real sample
 - **Front-buffered rendering:** evaluate `androidx.graphics:graphics-core` (`GLFrontBufferedRenderer`) compatibility on `minSdk 26` for single-digit millisecond S Pen ink
-- **Adaptive ripple throttling:** pause chromatic ripple animations automatically on battery saver / reduced-motion settings
 - **AGP / API 37 readiness:** upgrade once AGP resolves `platforms;android-37.0`
 
 **Acceptance criteria:**
@@ -75,11 +75,11 @@ Binding visual contract: [`docs/GLASS_HORIZON_VISUAL_CONTRACT.md`](docs/GLASS_HO
 
 **Delivered & planned work:**
 - **Compressed delta undo snapshots (Shipped in `0.5.13`, ProCraft `canvas_history.rs` pattern):** `Deflater.BEST_SPEED` dirty-rect RGBA8 compression (~10x–40x RAM reduction) with `undoKiB` telemetry
-- Textured brush tips & paper grain sampling in `brush.frag`
-- Per-brush velocity curves for size, opacity, and tilt dynamics
-- Wet-edge and pigment mixing modes for watercolor / frost media
+- **Procedural paper grain & wet-edge pooling (Shipped in `0.5.14`):** canvas-anchored paper tooth and watercolor/marker rim pooling in `brush.frag`, `CpuStrokeRasterizer`, and Brush Lab
+- **Velocity-to-size curves (Shipped in `0.5.14`):** smoothed speed tapering/broadening in `StrokeProcessor` and Brush Lab (`velocityToSize` persisted in `BrushPresetCodec`)
+- Image-based textured brush tip masks (optional bitmap stamp tips)
 - **GPU surface residency / LRU compression:** compress offscreen inactive animation frames so 120+ frame projects open smoothly on tablet RAM
-- `.inkbrush` import/export and preset sharing
+- `.inkbrush` file import/export picker UI
 
 **Acceptance criteria:**
 - [ ] 120-frame 1080p animation project stays within a bounded RAM budget with zero OOMs
@@ -94,8 +94,8 @@ Binding visual contract: [`docs/GLASS_HORIZON_VISUAL_CONTRACT.md`](docs/GLASS_HO
 
 **Delivered & planned work:**
 - **Layer-structure undo (Shipped in `0.5.13`):** atomic 1-step Undo/Redo for `addLayer`, `deleteLayer`, `duplicateLayer`, `moveLayerUp/Down/To`, and multi-frame `mergeLayerDown` (pixels + layer list via `CompositeCommand`)
+- **Customizable onion skinning (Shipped in `0.5.14`):** frosted-glass `GlassOnionSkinDialog` (long-press `ONION`) with 0–8 before/after frames, near/far opacity, tint strength, and 4 tint presets
 - Full exposure sheet (X-sheet) overlay with hold editing and drag timing
-- Configurable onion skinning (before/after frame count, custom tint colors, opacity curve)
 - Ghost Trail motion arc guides
 - Optional local audio track import & scrub sync (fully offline)
 - QuickShape snap-to-line/circle/ellipse with editable constraints

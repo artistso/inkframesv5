@@ -197,6 +197,33 @@ internal fun GlassBrushLabDialog(
                 )
 
                 LabSectionTitle(
+                    title = "NATURAL MEDIA & DYNAMICS",
+                    subtitle = "Speed tapering, canvas-anchored paper tooth, and watercolor edge pooling",
+                )
+                val velPct = (displayBrush.velocityToSize * 100f).roundToInt()
+                LabSliderRow(
+                    label = "Velocity taper",
+                    value = displayBrush.velocityToSize,
+                    range = BrushAdjustments.VELOCITY_TO_SIZE_RANGE,
+                    valueText = if (velPct > 0) "+$velPct%" else "$velPct%",
+                    onValue = { value -> onChange { BrushAdjustments.withVelocityToSize(it, value) } },
+                )
+                LabSliderRow(
+                    label = "Paper grain",
+                    value = displayBrush.grainAmount,
+                    range = BrushAdjustments.GRAIN_RANGE,
+                    valueText = percent(displayBrush.grainAmount),
+                    onValue = { value -> onChange { BrushAdjustments.withGrainAmount(it, value) } },
+                )
+                LabSliderRow(
+                    label = "Wet edge",
+                    value = displayBrush.wetEdge,
+                    range = BrushAdjustments.WET_EDGE_RANGE,
+                    valueText = percent(displayBrush.wetEdge),
+                    onValue = { value -> onChange { BrushAdjustments.withWetEdge(it, value) } },
+                )
+
+                LabSectionTitle(
                     title = "SAVED PRESETS",
                     subtitle = "Saved locally on this device (${savedPresets.size})",
                 )

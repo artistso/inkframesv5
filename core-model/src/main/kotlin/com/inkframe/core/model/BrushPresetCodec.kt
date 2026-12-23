@@ -52,6 +52,9 @@ object BrushPresetCodec {
             "pressureToOpacity" to JsonValue.of(b.pressureToOpacity),
             "smoothing" to JsonValue.of(b.smoothing),
             "buildUp" to JsonValue.of(b.buildUp),
+            "velocityToSize" to JsonValue.of(b.velocityToSize),
+            "grainAmount" to JsonValue.of(b.grainAmount),
+            "wetEdge" to JsonValue.of(b.wetEdge),
         )
     }
 
@@ -75,6 +78,9 @@ object BrushPresetCodec {
                 pressureToOpacity = node.optional("pressureToOpacity")?.asBool() ?: false,
                 smoothing = node.optional("smoothing")?.asFloat() ?: 0.35f,
                 buildUp = node.optional("buildUp")?.asBool() ?: false,
+                velocityToSize = node.optional("velocityToSize")?.asFloat() ?: 0f,
+                grainAmount = node.optional("grainAmount")?.asFloat() ?: 0f,
+                wetEdge = node.optional("wetEdge")?.asFloat() ?: 0f,
             ),
         )
         NamedBrushPreset(id = id, name = name, brush = brush)

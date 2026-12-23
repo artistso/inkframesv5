@@ -41,6 +41,8 @@ internal object CpuStrokeRasterizer {
 
         val coverage = FloatArray(width * height)
         val hardness = brush.hardness.coerceIn(0f, 0.98f)
+        val grainAmount = brush.grainAmount.coerceIn(0f, 1f)
+        val wetEdge = brush.wetEdge.coerceIn(0f, 1f)
         for (dab in dabs) {
             val radius = max(0.5f, dab.size * 0.5f)
             val left = max(0, floor(dab.center.x - radius - topRect.x).toInt())
@@ -57,7 +59,16 @@ internal object CpuStrokeRasterizer {
                     val dy = canvasY - dab.center.y
                     val normalized = sqrt(dx * dx + dy * dy) / radius
                     if (normalized >= 1f) continue
-                    val falloff = 1f - smoothstep(hardness, 1f, normalized)
+                    var falloff = 1f - smoothstep(hardness, 1f, normalized)
+                    if (wetEdge > 0.001f) {
+                        val rim = smoothstep(0.55f, 0.92f, normalized) * (1f - smoothstep(0.92f, 1f, normalized))
+                        falloff = (falloff * (1f - 0.32f * wetEdge) + rim * wetEdge * 0.85f).coerceIn(0f, 1f)
+                    }
+                    if (grainAmount > 0.001f) {
+                        val grain = grainAt(canvasX, canvasY)
+                        val tooth = 0.35f + 0.65f * grain
+                        falloff *= (1f + (tooth - 1f) * grainAmount)
+                    }
                     val dabCoverage = (falloff * dab.flow).coerceIn(0f, 1f)
                     val index = localY * width + localX
                     coverage[index] = if (brush.buildUp) {
@@ -105,6 +116,13 @@ internal object CpuStrokeRasterizer {
             }
         }
         return direct(bytes)
+    }
+
+    private fun grainAt(canvasX: Float, canvasY: Float): Float {
+        val gx = floor(canvasX * 0.5f)
+        val gy = floor(canvasY * 0.5f)
+        val raw = kotlin.math.sin((gx * 12.9898f + gy * 78.233f).toDouble()) * 43758.5453
+        return (raw - floor(raw)).toFloat()
     }
 
     private fun smoothstep(edge0: Float, edge1: Float, value: Float): Float {

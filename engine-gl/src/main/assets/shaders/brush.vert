@@ -12,6 +12,7 @@ uniform vec2 uCanvasSize;              // target framebuffer size in pixels
 
 out vec2 vLocal;
 out float vFlow;
+out vec2 vCanvasPos;
 
 void main() {
     // Map canvas-pixel coords to clip space [-1, 1]. Y is flipped so (0,0) is top-left.
@@ -20,4 +21,5 @@ void main() {
     gl_Position = vec4(ndc, 0.0, 1.0);
     vLocal = aLocal;
     vFlow = aFlow;
+    vCanvasPos = aPos;
 }

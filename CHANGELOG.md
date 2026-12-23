@@ -6,6 +6,22 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+## [0.5.14] — 2026-12-23
+
+### Added & Optimized — Brush Engine V2, Onion Skin Studio & Adaptive Ripples
+- **Brush Engine V2 natural media & velocity dynamics**:
+  - Added backward-compatible `velocityToSize` (`-1..1`), `grainAmount` (`0..1`), and `wetEdge` (`0..1`) parameters on `Brush`, `BrushAdjustments`, and `BrushPresetCodec` (legacy presets without these fields default to `0f`).
+  - Added smoothed stroke-speed tracking in `StrokeProcessor` via `Brush.diameterForDynamics(pressure, speedPxPerMs)` (dip-pen tapering on fast strokes when negative; broadening when positive).
+  - Tuned factory defaults: `pencil` (`grainAmount = 0.42f`, `velocityToSize = -0.15f`), `ink` (`velocityToSize = -0.30f`), and `marker` (`grainAmount = 0.12f`, `wetEdge = 0.22f`).
+  - Implemented matching canvas-anchored procedural paper grain and watercolor/marker wet-edge rim pooling in both the GPU shader (`brush.vert` / `brush.frag` / `BrushRenderer`) and deterministic CPU commit (`CpuStrokeRasterizer`).
+  - Added a `NATURAL MEDIA & DYNAMICS` section with live sliders (`Velocity taper`, `Paper grain`, `Wet edge`) to `GlassBrushLabDialog`.
+- **Customizable Onion Skin Studio (`GlassOnionSkinDialog`)**:
+  - Added frosted-glass dialog for toggling onion skinning, setting `Frames before` / `Frames after` (0..8), `Near opacity`, `Far opacity`, `Tint strength`, and switching between 4 tint presets (Classic, Studio, Warm, Neutral).
+  - Added live `before/after` badge and long-press Studio trigger on the `ONION` puck in `ClosedBetaGlassHorizonScreen`.
+- **Adaptive ripple throttling & zero-alloc ripple rendering (`PrismaticGlassEffects`)**:
+  - `rememberPrismaticRippleController()` checks `PowerManager.isPowerSaveMode` and `ANIMATOR_DURATION_SCALE == 0f` to automatically pause prismatic ripple ticks under battery saver or reduced-motion settings.
+  - Hoisted a reusable `Path` and constant channel arrays inside `PrismaticFluidMeshOverlay` / `drawPrismaticFluidWave` to eliminate per-frame allocations during 120 Hz ripples.
+
 ## [0.5.13] — 2026-12-23
 
 ### Added & Optimized — Roadmap Advancement (v0.5.x + v0.6 + v0.7 + v0.8 slices)
