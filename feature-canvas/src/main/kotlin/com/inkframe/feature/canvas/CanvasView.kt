@@ -67,7 +67,6 @@ class CanvasView(
         val color: RgbaColor,
         val isLayerLocked: Boolean = false,
         val onPixelsCommitted: () -> Unit = {},
-        val finish: (Boolean) -> Boolean = { it },
         // Assisted drawing (snapshotted per stroke from StudioState).
         val symmetryMode: SymmetryMode = SymmetryMode.NONE,
         val symmetryCenter: Vec2 = Vec2(0f, 0f),
@@ -79,6 +78,8 @@ class CanvasView(
         val fillTolerance: Int = 24,
         val fillGapClosing: Int = 0,
         val fillReferenceSurfaceId: Long = -1L,
+        // MUST stay last: StudioState passes this as a trailing lambda.
+        val finish: (Boolean) -> Boolean = { it },
     )
 
     private val telemetry = DrawingTelemetry()
