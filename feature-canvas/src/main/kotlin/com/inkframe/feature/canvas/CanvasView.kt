@@ -13,6 +13,8 @@ import android.util.AtomicFile
 import android.view.MotionEvent
 import android.view.TextureView
 import com.inkframe.core.common.CircularCanvasMask
+import com.inkframe.core.common.SelectionMask
+import com.inkframe.core.common.SymmetryMode
 import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.ViewportTransform
 import com.inkframe.core.model.Brush
@@ -66,6 +68,17 @@ class CanvasView(
         val isLayerLocked: Boolean = false,
         val onPixelsCommitted: () -> Unit = {},
         val finish: (Boolean) -> Boolean = { it },
+        // Assisted drawing (snapshotted per stroke from StudioState).
+        val symmetryMode: SymmetryMode = SymmetryMode.NONE,
+        val symmetryCenter: Vec2 = Vec2(0f, 0f),
+        val radialCopies: Int = 8,
+        val selectionMask: SelectionMask? = null,
+        val alphaLock: Boolean = false,
+        val quickShape: Boolean = false,
+        // Flood-fill parameters.
+        val fillTolerance: Int = 24,
+        val fillGapClosing: Int = 0,
+        val fillReferenceSurfaceId: Long = -1L,
     )
 
     private val telemetry = DrawingTelemetry()
@@ -100,6 +113,16 @@ class CanvasView(
     var prepareSave: (Project) -> () -> Project = { project -> { project } }
     @Volatile var eyedropperActive: Boolean = false
     @Volatile var fillActive: Boolean = false
+
+    /** Selection tool: while true, drags build a [SelectionMask] instead of stroking. */
+    @Volatile var selectionActive: Boolean = false
+
+    /** Which marquee shape the selection tool builds: RECT, ELLIPSE, LASSO, or WAND. */
+    @Volatile var selectionShape: String = "RECT"
+
+    /** Colour-range tolerance (0..255 per channel) for the WAND shape. */
+    @Volatile var wandTolerance: Int = 32
+    var onSelectionChanged: ((SelectionMask?) -> Unit)? = null
     var onFilled: ((Boolean) -> Unit)? = null
     var onStrokeInput: ((String) -> Unit)? = null
     var onArtworkChanged: (() -> Unit)? = null
@@ -266,7 +289,14 @@ class CanvasView(
         }
         renderer.post(
             CanvasRenderer.EngineEvent.Run { engine ->
-                val changed = engine.floodFill(cfg.targetSurfaceId, px, py, dropColor)
+                val changed = engine.floodFill(
+                    surfaceId = cfg.targetSurfaceId, x = px, y = py, color = dropColor,
+                    tolerance = cfg.fillTolerance,
+                    gapClosing = cfg.fillGapClosing,
+                    referenceSurfaceId = cfg.fillReferenceSurfaceId,
+                    selectionMask = cfg.selectionMask,
+                    alphaLock = cfg.alphaLock,
+                )
                 if (changed) cfg.onPixelsCommitted()
                 post { if (cfg.finish(changed)) onArtworkChanged?.invoke() }
             },
@@ -282,7 +312,14 @@ class CanvasView(
         val py = canvas.y.toInt()
         renderer.post(
             CanvasRenderer.EngineEvent.Run { engine ->
-                val changed = engine.floodFill(cfg.targetSurfaceId, px, py, cfg.color)
+                val changed = engine.floodFill(
+                    surfaceId = cfg.targetSurfaceId, x = px, y = py, color = cfg.color,
+                    tolerance = cfg.fillTolerance,
+                    gapClosing = cfg.fillGapClosing,
+                    referenceSurfaceId = cfg.fillReferenceSurfaceId,
+                    selectionMask = cfg.selectionMask,
+                    alphaLock = cfg.alphaLock,
+                )
                 if (changed) cfg.onPixelsCommitted()
                 post {
                     val accepted = cfg.finish(changed)
@@ -292,6 +329,62 @@ class CanvasView(
             },
         )
         requestRender()
+    }
+
+    /**
+     * Builds the selection mask from the finished drag: RECT/ELLIPSE span first→last
+     * point, LASSO fills the traced polygon, WAND flood-picks the composited frame
+     * around the tapped pixel on the GL thread. Delivered via [onSelectionChanged].
+     */
+    private fun finalizeSelection() {
+        val pts = selectionPoints.toList()
+        selectionPoints.clear()
+        if (pts.isEmpty()) return
+        val w = canvasW.toInt().coerceAtLeast(1)
+        val h = canvasH.toInt().coerceAtLeast(1)
+        when (selectionShape) {
+            "WAND" -> {
+                val p = pts.first()
+                val px = p.x.toInt().coerceIn(0, w - 1)
+                val py = p.y.toInt().coerceIn(0, h - 1)
+                val tol = wandTolerance.coerceIn(0, 255)
+                renderer.post(
+                    CanvasRenderer.EngineEvent.Run { engine ->
+                        val argb = engine.renderFrameToArgb(sceneProvider())
+                        val mask = SelectionMask.fromColorRegion(argb, w, h, px, py, tol)
+                        post { onSelectionChanged?.invoke(mask) }
+                    },
+                )
+                requestRender()
+            }
+            "ELLIPSE" -> {
+                val a = pts.first(); val b = pts.last()
+                val mask = SelectionMask(w, h)
+                mask.fillEllipse(
+                    (a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f,
+                    kotlin.math.abs(b.x - a.x) * 0.5f, kotlin.math.abs(b.y - a.y) * 0.5f,
+                )
+                onSelectionChanged?.invoke(mask)
+            }
+            "LASSO" -> {
+                if (pts.size < 3) return
+                val mask = SelectionMask(w, h)
+                mask.fillPolygon(pts)
+                onSelectionChanged?.invoke(mask)
+            }
+            else -> {
+                val a = pts.first(); val b = pts.last()
+                val mask = SelectionMask(w, h)
+                val x0 = minOf(a.x, b.x).toInt()
+                val y0 = minOf(a.y, b.y).toInt()
+                mask.fillRect(
+                    x0, y0,
+                    kotlin.math.abs(b.x - a.x).toInt().coerceAtLeast(1),
+                    kotlin.math.abs(b.y - a.y).toInt().coerceAtLeast(1),
+                )
+                onSelectionChanged?.invoke(mask)
+            }
+        }
     }
 
     private fun sampleColorAtView(vx: Float, vy: Float) {
@@ -519,10 +612,11 @@ class CanvasView(
         set(value) {
             field = value
             renderer.viewport = value
-            onViewportChanged?.invoke(value.scale, value.rotation)
+            onViewportChanged?.invoke(value.scale, value.rotation, value.ax, value.ay, value.bx, value.by)
         }
 
-    var onViewportChanged: ((scale: Float, rotationRad: Float) -> Unit)? = null
+    /** (scale, rotationRad, ax, ay, bx, by): the full canvas→view affine for overlays. */
+    var onViewportChanged: ((scale: Float, rotationRad: Float, ax: Float, ay: Float, bx: Float, by: Float) -> Unit)? = null
 
     private val minScale = 0.08f
     private val maxScale = 24f
@@ -580,12 +674,15 @@ class CanvasView(
 
     // --- Input arbitration: pointer-ID S Pen ownership + 2-finger nav/tap ----
 
-    private enum class Mode { IDLE, DRAW, NAVIGATE }
+    private enum class Mode { IDLE, DRAW, NAVIGATE, SELECT }
     private var mode = Mode.IDLE
     private val contact = StrokeContact()
     private var lastDrawSample: InputSample? = null
     private var activeStrokeCfg: StrokeConfig? = null
     private var pendingFill: Vec2? = null
+
+    // In-progress selection drag (canvas-space points; RECT/ELLIPSE use first+last).
+    private val selectionPoints = ArrayList<Vec2>()
     private val multiFingerTap = MultiFingerTapDetector(
         maxDriftPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(8f),
     )
@@ -602,6 +699,7 @@ class CanvasView(
 
     private fun cancelContact() {
         pendingFill = null
+        selectionPoints.clear()
         contact.reset()
         val cfg = activeStrokeCfg ?: return
         clearDrawTracking()
@@ -796,6 +894,14 @@ class CanvasView(
                     event.eventTime,
                 )
                 when {
+                    selectionActive -> {
+                        mode = Mode.SELECT
+                        clearDrawTracking()
+                        selectionPoints.clear()
+                        if (canvasPointAllowed(vx, vy)) {
+                            selectionPoints.add(toCanvas(vx, vy))
+                        }
+                    }
                     eyedropperActive -> {
                         mode = Mode.IDLE
                         clearDrawTracking()
@@ -827,7 +933,16 @@ class CanvasView(
                             val firstSample = sample(0).also { lastDrawSample = it }
                             renderer.post(
                                 CanvasRenderer.EngineEvent.Begin(
-                                    cfg.targetSurfaceId, contactBrush, cfg.color, firstSample,
+                                    surfaceId = cfg.targetSurfaceId,
+                                    brush = contactBrush,
+                                    color = cfg.color,
+                                    sample = firstSample,
+                                    symmetryMode = cfg.symmetryMode,
+                                    symmetryCenter = cfg.symmetryCenter,
+                                    radialCopies = cfg.radialCopies,
+                                    selectionMask = cfg.selectionMask,
+                                    alphaLock = cfg.alphaLock,
+                                    quickShape = cfg.quickShape,
                                 ),
                             )
                             requestRender()
@@ -838,6 +953,10 @@ class CanvasView(
 
             MotionEvent.ACTION_POINTER_DOWN -> {
                 pendingFill = null
+                if (mode == Mode.SELECT) {
+                    mode = Mode.IDLE
+                    selectionPoints.clear()
+                }
                 val idx = event.actionIndex
                 multiFingerTap.onPointerDown(
                     event.getPointerId(idx),
@@ -851,7 +970,16 @@ class CanvasView(
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (mode == Mode.NAVIGATE) updateNavigation(event)
+                if (mode == Mode.NAVIGATE) {
+                    updateNavigation(event)
+                } else if (mode == Mode.SELECT) {
+                    for (h in 0 until event.historySize) {
+                        selectionPoints.add(
+                            toCanvas(event.getHistoricalX(0, h), event.getHistoricalY(0, h)),
+                        )
+                    }
+                    selectionPoints.add(toCanvas(event.getX(0), event.getY(0)))
+                }
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
@@ -874,6 +1002,8 @@ class CanvasView(
                 pendingFill = null
                 if (event.flags and MotionEvent.FLAG_CANCELED != 0) {
                     cancelContact()
+                } else if (mode == Mode.SELECT) {
+                    finalizeSelection()
                 } else if (fill != null && !multiFingerTap.canContinuePan) {
                     val cfg = strokeConfig()
                     if (cfg.isLayerLocked) {

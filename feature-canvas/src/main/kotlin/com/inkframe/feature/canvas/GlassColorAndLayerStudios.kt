@@ -352,6 +352,21 @@ internal fun GlassLayerStudioDialog(
     onBlendModeChange: (String, BlendMode) -> Unit,
     onClearCel: () -> Unit,
     onDismiss: () -> Unit,
+    onToggleReference: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleAlphaLock: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleClipping: (String, Boolean) -> Unit = { _, _ -> },
+    hasSelection: Boolean = false,
+    onInvertSelection: () -> Unit = {},
+    onFeatherSelection: () -> Unit = {},
+    onExpandSelection: () -> Unit = {},
+    onContractSelection: () -> Unit = {},
+    onClearSelection: () -> Unit = {},
+    fillTolerance: Int = 24,
+    onCycleFillTolerance: () -> Unit = {},
+    fillGapClosing: Int = 0,
+    onCycleFillGapClosing: () -> Unit = {},
+    radialCopies: Int = 8,
+    onCycleRadialCopies: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val active = layers.firstOrNull { it.id == activeLayerId } ?: layers.last()
@@ -470,6 +485,43 @@ internal fun GlassLayerStudioDialog(
                             }
                         }
                     }
+                }
+
+                // Layer behaviour flags for the active layer: reference ink (fill
+                // boundaries), alpha-lock (paint inside silhouette), clip-to-below.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SheetChip("REF INK", palette, selected = active.isReference, modifier = Modifier.weight(1f)) {
+                        onToggleReference(active.id, !active.isReference)
+                    }
+                    SheetChip("ALPHA LOCK", palette, selected = active.alphaLock, modifier = Modifier.weight(1f)) {
+                        onToggleAlphaLock(active.id, !active.alphaLock)
+                    }
+                    SheetChip("CLIP ↓", palette, selected = active.clippingMask, modifier = Modifier.weight(1f)) {
+                        onToggleClipping(active.id, !active.clippingMask)
+                    }
+                }
+
+                // Selection editing + fill tuning (act on the live selection/fill state).
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SheetChip("INV SEL", palette, selected = hasSelection, modifier = Modifier.weight(1f)) { onInvertSelection() }
+                    SheetChip("FEATHER", palette, selected = false, modifier = Modifier.weight(1f)) { onFeatherSelection() }
+                    SheetChip("EXPAND", palette, selected = false, modifier = Modifier.weight(1f)) { onExpandSelection() }
+                    SheetChip("SHRINK", palette, selected = false, modifier = Modifier.weight(1f)) { onContractSelection() }
+                    SheetChip("CLR SEL", palette, selected = false, modifier = Modifier.weight(1f)) { onClearSelection() }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SheetChip("TOL $fillTolerance", palette, selected = fillTolerance != 24, modifier = Modifier.weight(1f)) { onCycleFillTolerance() }
+                    SheetChip("GAP $fillGapClosing", palette, selected = fillGapClosing != 0, modifier = Modifier.weight(1f)) { onCycleFillGapClosing() }
+                    SheetChip("RADIAL ×$radialCopies", palette, selected = false, modifier = Modifier.weight(1f)) { onCycleRadialCopies() }
                 }
 
                 // Drag-and-drop layer list

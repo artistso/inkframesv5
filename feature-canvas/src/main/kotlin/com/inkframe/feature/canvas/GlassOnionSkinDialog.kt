@@ -172,6 +172,35 @@ internal fun GlassOnionSkinDialog(
                     )
                 }
 
+                // Loop-around switch: ghosts wrap past the timeline ends.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(OnionControlShape)
+                        .background(Color(0x10FFF0F3))
+                        .semantics(mergeDescendants = true) { contentDescription = "Onion skin loop around" }
+                        .toggleable(
+                            value = settings.loopAround,
+                            role = Role.Switch,
+                            onValueChange = { onChange(settings.copy(loopAround = it)) },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .sizeIn(minHeight = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Loop around ends",
+                        color = palette.blush,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = settings.loopAround,
+                        onCheckedChange = null,
+                        modifier = Modifier.clearAndSetSemantics { },
+                    )
+                }
+
                 // Before / After steppers + sliders
                 OnionStepperSliderRow(
                     label = "Frames before (past)",

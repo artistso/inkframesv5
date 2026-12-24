@@ -72,6 +72,9 @@ object ProjectCodec {
         "locked" to JsonValue.of(l.locked),
         "blendMode" to JsonValue.of(l.blendMode.name),
         "holdPrevious" to JsonValue.of(l.holdPrevious),
+        "isReference" to JsonValue.of(l.isReference),
+        "alphaLock" to JsonValue.of(l.alphaLock),
+        "clippingMask" to JsonValue.of(l.clippingMask),
         "cels" to JsonValue.arr(
             l.cels.entries.sortedBy { it.key }.map { (frame, cel) -> encodeCel(frame, cel) },
         ),

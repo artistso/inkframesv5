@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.inkframe.core.common.GuideKind
+import com.inkframe.core.common.SymmetryMode
 import com.inkframe.core.model.ArtworkEdit
 import com.inkframe.core.model.BlendMode
 import com.inkframe.core.model.DefaultBrushes
@@ -716,12 +718,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         onLongClick = {
                             state.fillActive = false
                             state.eyedropperActive = false
+                            state.selectionToolActive = false
                             state.brush = brush
                             state.showBrushSettings = true
                         },
                     ) {
                         state.fillActive = false
                         state.eyedropperActive = false
+                        state.selectionToolActive = false
                         state.brush = brush
                     }
                 } + BetaAction(
@@ -1012,6 +1016,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         selected = state.eyedropperActive,
                     ) {
                         state.fillActive = false
+                        state.selectionToolActive = false
                         state.eyedropperActive = !state.eyedropperActive
                         openNode = null
                     },
@@ -1067,8 +1072,68 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         selected = state.fillActive,
                     ) {
                         state.eyedropperActive = false
+                        state.selectionToolActive = false
                         state.fillActive = !state.fillActive
                         openNode = null
+                    },
+                    BetaAction(
+                        id = "select",
+                        label = "SELECT",
+                        icon = ActionIconKind.SELECTION,
+                        selected = state.selectionToolActive,
+                    ) {
+                        state.eyedropperActive = false
+                        state.fillActive = false
+                        state.selectionToolActive = !state.selectionToolActive
+                        if (!state.selectionToolActive) openNode = null
+                    },
+                    BetaAction(
+                        id = "sel_shape",
+                        label = state.selectionShape,
+                        icon = ActionIconKind.SELECTION,
+                        selected = state.selectionToolActive,
+                    ) {
+                        val shapes = listOf("RECT", "ELLIPSE", "LASSO", "WAND")
+                        state.selectionShape = shapes[(shapes.indexOf(state.selectionShape) + 1) % shapes.size]
+                    },
+                    BetaAction(
+                        id = "symmetry",
+                        label = "SYM " + state.symmetryMode.name.take(4),
+                        icon = ActionIconKind.SYMMETRY,
+                        selected = state.symmetryMode != SymmetryMode.NONE,
+                    ) {
+                        val modes = SymmetryMode.entries
+                        state.symmetryMode = modes[(modes.indexOf(state.symmetryMode) + 1) % modes.size]
+                    },
+                    BetaAction(
+                        id = "guides",
+                        label = "GUIDE " + state.guideKind.name.take(5),
+                        icon = ActionIconKind.GUIDES,
+                        selected = state.guideKind != GuideKind.NONE,
+                    ) {
+                        val kinds = GuideKind.entries
+                        state.guideKind = kinds[(kinds.indexOf(state.guideKind) + 1) % kinds.size]
+                        canvasView?.requestRender()
+                    },
+                    BetaAction(
+                        id = "quickshape",
+                        label = "QUICK",
+                        icon = ActionIconKind.QUICKSHAPE,
+                        selected = state.quickShapeEnabled,
+                    ) {
+                        state.quickShapeEnabled = !state.quickShapeEnabled
+                    },
+                    BetaAction(
+                        id = "scurve",
+                        label = "S-CURVE",
+                        icon = ActionIconKind.ADJUST_CURVES,
+                    ) {
+                        state.applyActiveSCurve()
+                        canvasView?.requestRender()
+                    },
+                    BetaAction(id = "blur", label = "BLUR", icon = ActionIconKind.ADJUST_CURVES) {
+                        state.applyActiveBlur(3)
+                        canvasView?.requestRender()
                     },
                     BetaAction(id = "flip_h", label = "FLIP H", icon = ActionIconKind.FLIP_H) {
                         val cel = state.activeLayer.cels[state.currentFrame]
@@ -1315,6 +1380,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             },
             onActivateEyedropper = {
                 state.fillActive = false
+                state.selectionToolActive = false
                 state.eyedropperActive = true
             },
             onDismiss = { state.showColorPicker = false },
@@ -1372,6 +1438,30 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 canvasView?.requestRender()
             },
             onDismiss = { state.showLayerStudio = false },
+            onToggleReference = { id, v -> state.setLayerReference(id, v); canvasView?.requestRender() },
+            onToggleAlphaLock = { id, v -> state.setLayerAlphaLock(id, v); canvasView?.requestRender() },
+            onToggleClipping = { id, v -> state.setLayerClippingMask(id, v); canvasView?.requestRender() },
+            hasSelection = state.selectionMask != null,
+            onInvertSelection = { state.invertSelection() },
+            onFeatherSelection = { state.featherSelection(4) },
+            onExpandSelection = { state.expandSelection(2) },
+            onContractSelection = { state.contractSelection(2) },
+            onClearSelection = { state.clearSelection() },
+            fillTolerance = state.fillTolerance,
+            onCycleFillTolerance = {
+                val steps = listOf(0, 12, 24, 48, 96, 160)
+                state.fillTolerance = steps[(steps.indexOf(state.fillTolerance) + 1) % steps.size]
+            },
+            fillGapClosing = state.fillGapClosing,
+            onCycleFillGapClosing = {
+                val steps = listOf(0, 2, 4, 8, 16)
+                state.fillGapClosing = steps[(steps.indexOf(state.fillGapClosing) + 1) % steps.size]
+            },
+            radialCopies = state.symmetryRadialCopies,
+            onCycleRadialCopies = {
+                val steps = listOf(3, 4, 6, 8, 12, 16, 24)
+                state.symmetryRadialCopies = steps[(steps.indexOf(state.symmetryRadialCopies) + 1) % steps.size]
+            },
         )
     }
 

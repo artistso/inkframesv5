@@ -37,6 +37,8 @@ class Compositor(context: Context, width: Int, height: Int) {
     private val cBlend = GLES30.glGetUniformLocation(compositeProgram, "uBlend")
     private val cTint = GLES30.glGetUniformLocation(compositeProgram, "uTint")
     private val cTintStrength = GLES30.glGetUniformLocation(compositeProgram, "uTintStrength")
+    private val cClip = GLES30.glGetUniformLocation(compositeProgram, "uClip")
+    private val cUseClip = GLES30.glGetUniformLocation(compositeProgram, "uUseClip")
 
     private val pCanvas = GLES30.glGetUniformLocation(presentProgram, "uCanvas")
     private val pScreen = GLES30.glGetUniformLocation(presentProgram, "uScreenSize")
@@ -99,6 +101,8 @@ class Compositor(context: Context, width: Int, height: Int) {
         val tintG: Float = 0f,
         val tintB: Float = 0f,
         val tintStrength: Float = 0f,
+        /** Clip-to-below: alpha modulated by the clipping-group base layer below. */
+        val clippingMask: Boolean = false,
     )
 
     /**
@@ -134,7 +138,8 @@ class Compositor(context: Context, width: Int, height: Int) {
         if (visibleCount == 1 && singleVisible != null &&
             singleVisible.opacity >= 0.999f &&
             singleVisible.blendOrdinal == 0 &&
-            singleVisible.tintStrength <= 0.001f
+            singleVisible.tintStrength <= 0.001f &&
+            !singleVisible.clippingMask
         ) {
             // Skip an extra full-canvas clear + composite shader pass when presenting one opaque normal layer.
             return singleVisible.surface
@@ -147,6 +152,7 @@ class Compositor(context: Context, width: Int, height: Int) {
             flattenKey.add(
                 l.surface.textureId, l.surface.contentStamp, l.opacity, l.blendOrdinal,
                 l.tintR, l.tintG, l.tintB, l.tintStrength,
+                if (l.clippingMask) 1 else 0,
             )
         }
         val change = flattenKey.end()
@@ -171,9 +177,17 @@ class Compositor(context: Context, width: Int, height: Int) {
         var below = accumA
         var scratch = accumB
 
+        // Clipping-group base: the most recent non-clipped layer. Clipped layers
+        // above it modulate their alpha by this surface's alpha (uClip in shader).
+        var clipBase: GlSurface? = null
+
         for (i in layers.indices) {
             val layer = layers[i]
             if (layer.opacity <= 0.001f) continue
+            if (layer.clippingMask && clipBase == null) {
+                // Clipped to nothing below: contributes nothing this frame.
+                continue
+            }
             scratch.bind()
             GLES30.glDisable(GLES30.GL_BLEND)
             GLES30.glUseProgram(compositeProgram)
@@ -186,6 +200,16 @@ class Compositor(context: Context, width: Int, height: Int) {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, below.textureId)
             GLES30.glUniform1i(cBelow, 1)
 
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+            if (layer.clippingMask && clipBase != null) {
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, clipBase.textureId)
+                GLES30.glUniform1i(cClip, 2)
+                GLES30.glUniform1i(cUseClip, 1)
+            } else {
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+                GLES30.glUniform1i(cUseClip, 0)
+            }
+
             GLES30.glUniform1f(cOpacity, layer.opacity)
             GLES30.glUniform1i(cBlend, layer.blendOrdinal)
             GLES30.glUniform3f(cTint, layer.tintR, layer.tintG, layer.tintB)
@@ -195,7 +219,10 @@ class Compositor(context: Context, width: Int, height: Int) {
 
             // Swap: result becomes the new "below".
             val tmp = below; below = scratch; scratch = tmp
+            if (!layer.clippingMask) clipBase = layer.surface
         }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)

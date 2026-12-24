@@ -152,7 +152,9 @@ class WebArchiveImporterTest {
     }
 
     @Test
-    fun unsupportedBlendFailsClosed() {
+    fun dodgeBurnAndLightBlendsImportToNativeEquivalents() {
+        // The native compositor now implements the full W3C blend set, so web
+        // color-dodge layers import with their blend intact instead of failing closed.
         val source = WebProject(
             name = "Dodge",
             w = 1,
@@ -160,9 +162,8 @@ class WebArchiveImporterTest {
             frames = listOf(Frame(listOf(WebLayer(1, "Ink", blend = WebBlendMode.COLOR_DODGE, pixels = IntArray(1) { 1 })))),
             holds = listOf(1),
         )
-        val error = runCatching { WebArchiveImporter.import(source) }.exceptionOrNull()
-        assertTrue(error is WebArchiveImporter.UnsupportedArchiveException)
-        assertTrue(error!!.message!!.contains("color-dodge"))
+        val imported = WebArchiveImporter.import(source)
+        assertEquals(BlendMode.COLOR_DODGE, imported.project.scenes.single().layers.single().blendMode)
     }
 
     @Test

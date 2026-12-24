@@ -98,6 +98,16 @@ object LayerOps {
     fun setBlendMode(scene: Scene, id: String, mode: BlendMode): Scene =
         mapLayer(scene, id) { it.copy(blendMode = mode) }
 
+    /** Marks (or unmarks) the layer as the reference ink layer for fill targeting. */
+    fun setReference(scene: Scene, id: String, reference: Boolean): Scene =
+        mapLayer(scene, id) { it.copy(isReference = reference) }
+
+    fun setAlphaLock(scene: Scene, id: String, locked: Boolean): Scene =
+        mapLayer(scene, id) { it.copy(alphaLock = locked) }
+
+    fun setClippingMask(scene: Scene, id: String, clipping: Boolean): Scene =
+        mapLayer(scene, id) { it.copy(clippingMask = clipping) }
+
     private inline fun mapLayer(scene: Scene, id: String, transform: (Layer) -> Layer): Scene =
         scene.copy(layers = scene.layers.map { if (it.id == id) transform(it) else it })
 }

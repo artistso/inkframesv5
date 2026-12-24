@@ -23,7 +23,7 @@ interface Command {
  * recent command is always kept, even when it exceeds the budget by itself.
  */
 class UndoStack(
-    private val capacity: Int = 200,
+    private val capacity: Int = 256,
     private val maxBytes: Long = DEFAULT_MAX_BYTES,
 ) {
     init {

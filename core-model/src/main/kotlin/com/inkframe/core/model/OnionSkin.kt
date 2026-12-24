@@ -17,6 +17,14 @@ data class OnionSkinSettings(
     val afterTint: RgbaColor = RgbaColor(0.25f, 0.55f, 0.95f),  // blue-ish (future)
     /** How strongly the tint colour replaces the ghost's own colour, 0..1. */
     val tintStrength: Float = 0.6f,
+    /**
+     * Loop-around onion skinning: ghost offsets wrap around the timeline ends, so
+     * frame 0 ghosts the closing frames as "past" and the last frame ghosts frame 0
+     * as "future" — essential when a loop is being drawn. Requires the planner to
+     * know the frame count (see [OnionSkinPlanner.ghostFrames]); without it, ghosts
+     * simply stop at the ends as before.
+     */
+    val loopAround: Boolean = false,
 ) {
     init {
         require(framesBefore in 0..MAX_RANGE) { "framesBefore out of range" }
@@ -69,13 +77,17 @@ object OnionSkinPlanner {
         settings: OnionSkinSettings,
         currentSurfaceId: Long?,
         surfaceAt: (frame: Int) -> Long?,
+        frameCount: Int = 0,
     ): List<OnionGhost> {
         if (!settings.enabled) return emptyList()
         val ghosts = ArrayList<OnionGhost>()
+        val wraps = settings.loopAround && frameCount > 1
 
         // Collect both sides, then sort farthest-first for correct stacking.
         for (d in settings.framesBefore downTo 1) {
-            val sid = surfaceAt(currentFrame - d) ?: continue
+            val beforeFrame = if (wraps) wrapFrame(currentFrame - d, frameCount) else currentFrame - d
+            if (beforeFrame == currentFrame) continue
+            val sid = surfaceAt(beforeFrame) ?: continue
             ghosts += OnionGhost(
                 surfaceId = sid,
                 opacity = opacityForDistance(d, settings.framesBefore, settings),
@@ -85,7 +97,9 @@ object OnionSkinPlanner {
             )
         }
         for (d in settings.framesAfter downTo 1) {
-            val sid = surfaceAt(currentFrame + d) ?: continue
+            val frame = if (wraps) wrapFrame(currentFrame + d, frameCount) else currentFrame + d
+            if (frame == currentFrame) continue
+            val sid = surfaceAt(frame) ?: continue
             ghosts += OnionGhost(
                 surfaceId = sid,
                 opacity = opacityForDistance(d, settings.framesAfter, settings),
@@ -110,9 +124,10 @@ object OnionSkinPlanner {
     fun ghostFrames(currentFrame: Int, frameCount: Int, settings: OnionSkinSettings): List<GhostFrame> {
         if (!settings.enabled || frameCount <= 0) return emptyList()
         val ghosts = ArrayList<GhostFrame>()
+        val wraps = settings.loopAround && frameCount > 1
         for (distance in settings.framesBefore downTo 1) {
-            val frame = currentFrame - distance
-            if (frame !in 0 until frameCount) continue
+            val frame = if (wraps) wrapFrame(currentFrame - distance, frameCount) else currentFrame - distance
+            if (frame == currentFrame || frame !in 0 until frameCount) continue
             ghosts += GhostFrame(
                 frame = frame,
                 opacity = opacityForDistance(distance, settings.framesBefore, settings),
@@ -122,8 +137,8 @@ object OnionSkinPlanner {
             )
         }
         for (distance in settings.framesAfter downTo 1) {
-            val frame = currentFrame + distance
-            if (frame !in 0 until frameCount) continue
+            val frame = if (wraps) wrapFrame(currentFrame + distance, frameCount) else currentFrame + distance
+            if (frame == currentFrame || frame !in 0 until frameCount) continue
             ghosts += GhostFrame(
                 frame = frame,
                 opacity = opacityForDistance(distance, settings.framesAfter, settings),
@@ -133,6 +148,13 @@ object OnionSkinPlanner {
             )
         }
         return ghosts.sortedByDescending { kotlin.math.abs(it.offset) }
+    }
+
+    /** Wraps any frame index into `0 until frameCount` (loop playback ring). */
+    private fun wrapFrame(frame: Int, frameCount: Int): Int {
+        if (frameCount <= 0) return frame
+        val r = frame % frameCount
+        return if (r < 0) r + frameCount else r
     }
 
     /**
