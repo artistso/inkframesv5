@@ -42,6 +42,8 @@ class CanvasRenderer(
     @Volatile private var screenH = 1
     @Volatile var showChecker = false
     @Volatile var isCircular = false
+    @Volatile var mirrorView = false
+    @Volatile var surroundColor: RgbaColor = Compositor.DEFAULT_SURROUND
 
     /** True once at least one GL context has been created (to detect *re*-creation). */
     @Volatile private var hadContext = false
@@ -119,7 +121,8 @@ class CanvasRenderer(
         // without re-binding FBO 0 would wipe the just-drawn cel/scratch to solid paper color.
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, screenW, screenH)
-        GLES30.glClearColor(0.09f, 0.01f, 0.07f, 1f)
+        val surround = surroundColor
+        GLES30.glClearColor(surround.r, surround.g, surround.b, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         e.composeAndPresent(
             specs,
@@ -128,7 +131,9 @@ class CanvasRenderer(
             showChecker,
             background,
             viewport.inverseCoeffs(),
-            isCircular,
+            isCircular = isCircular,
+            mirrorView = mirrorView,
+            surroundColor = surround,
         )
         val durationUs = ((System.nanoTime() - startNs) / 1_000L).coerceAtLeast(1L)
         telemetry.recordFrame(specs.size, durationUs)

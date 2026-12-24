@@ -22,6 +22,7 @@ import com.inkframe.core.model.OnionSkinPlanner
 import com.inkframe.core.model.OnionSkinSettings
 import com.inkframe.core.model.PlaybackOps
 import com.inkframe.core.model.Project
+import com.inkframe.core.model.RadialSymmetrySettings
 import com.inkframe.core.model.RecentColors
 import com.inkframe.core.model.RgbaColor
 import com.inkframe.core.model.Scene
@@ -73,6 +74,12 @@ class StudioState : ViewModel() {
         private set
     var popupPaletteAnchorY by mutableStateOf(0f)
         private set
+    var layerViewMode by mutableStateOf(LayerViewMode.NORMAL)
+        private set
+    var mirrorViewEnabled by mutableStateOf(false)
+        private set
+    var canvasSurroundColor by mutableStateOf(RgbaColor(0.09f, 0.01f, 0.07f, 1f))
+    var radialSymmetry by mutableStateOf(RadialSymmetrySettings())
     var renamingLayerId by mutableStateOf<String?>(null)
 
     fun commitColor(newColor: RgbaColor) {
@@ -392,19 +399,26 @@ class StudioState : ViewModel() {
         val useParallax = parallaxPreviewEnabled && (parallaxX != 0f || parallaxY != 0f)
         for (layer in scene.layers) {
             if (!layer.visible) continue
+            val isActive = layer.id == activeLayerId
+            if (layerViewMode == LayerViewMode.SOLO && !isActive) continue
+            val effectiveOpacity = if (layerViewMode == LayerViewMode.TRACE && !isActive) {
+                (layer.opacity * TRACE_DIM_FACTOR).coerceIn(0f, 1f)
+            } else {
+                layer.opacity
+            }
             val ox = if (useParallax) parallaxX * MAX_PARALLAX_UV * layer.depthGroup.parallaxFactor else 0f
             val oy = if (useParallax) parallaxY * MAX_PARALLAX_UV * layer.depthGroup.parallaxFactor else 0f
-            if (!isPlaying && layer.id == activeLayerId) {
+            if (!isPlaying && isActive) {
                 val currentSurface = (previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame))?.surfaceId
                 val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin, currentSurface) { frame ->
                     layer.cels[frame]?.surfaceId
                 }
-                for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal, ox, oy)
+                for (g in ghosts) specs += g.toSpec(effectiveOpacity, layer.blendMode.ordinal, ox, oy)
             }
             val cel = previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame) ?: continue
             specs += PaintEngine.LayerDrawSpec(
                 surfaceId = cel.surfaceId,
-                opacity = layer.opacity,
+                opacity = effectiveOpacity,
                 blendOrdinal = layer.blendMode.ordinal,
                 offsetX = ox,
                 offsetY = oy,
@@ -1156,8 +1170,27 @@ class StudioState : ViewModel() {
         refreshRenderSnapshot()
     }
 
+    fun toggleSoloLayerView() {
+        layerViewMode = if (layerViewMode == LayerViewMode.SOLO) LayerViewMode.NORMAL else LayerViewMode.SOLO
+        refreshRenderSnapshot()
+    }
+
+    fun toggleTraceLayerView() {
+        layerViewMode = if (layerViewMode == LayerViewMode.TRACE) LayerViewMode.NORMAL else LayerViewMode.TRACE
+        refreshRenderSnapshot()
+    }
+
+    fun toggleMirrorView() {
+        mirrorViewEnabled = !mirrorViewEnabled
+    }
+
     companion object {
         /** Max screen-only UV shift at parallaxX/Y = ±1 before per-group parallaxFactor. */
         const val MAX_PARALLAX_UV = 0.10f
+        /** Opacity multiplier applied to non-active layers when Trace view is enabled. */
+        const val TRACE_DIM_FACTOR = 0.25f
     }
 }
+
+/** Screen-only layer view mode; never modifies saved artwork or export output. */
+enum class LayerViewMode { NORMAL, SOLO, TRACE }
