@@ -44,6 +44,8 @@ internal class FlattenKey {
         tintG: Float,
         tintB: Float,
         tintStrength: Float,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
     ) {
         val i = index++
         if (i == stamps.size) {
@@ -66,6 +68,8 @@ internal class FlattenKey {
         param(p + 3, tintG)
         param(p + 4, tintB)
         param(p + 5, tintStrength)
+        param(p + 6, offsetX)
+        param(p + 7, offsetY)
     }
 
     private fun param(at: Int, value: Float) {
@@ -86,6 +90,6 @@ internal class FlattenKey {
     }
 
     private companion object {
-        const val PARAMS = 6
+        const val PARAMS = 8
     }
 }

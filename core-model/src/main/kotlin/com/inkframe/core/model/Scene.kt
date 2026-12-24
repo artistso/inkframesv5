@@ -55,6 +55,26 @@ enum class BlendMode {
     }
 }
 
+/**
+ * Depth rail assignment for a [Layer]. Used by the timeline's three-section rail system
+ * and screen-only parallax preview. Index order still controls normal compositing order.
+ */
+enum class DepthGroup(
+    val displayName: String,
+    val shortLabel: String,
+    /** Relative screen-only shift factor when previewing parallax (- = moves faster/opposite). */
+    val parallaxFactor: Float,
+) {
+    BACKGROUND("Background", "BG", 0.35f),
+    MIDDLEGROUND("Middle ground", "MG", 0.0f),
+    FOREGROUND("Foreground", "FG", -0.45f);
+
+    companion object {
+        fun fromNameSafe(name: String?): DepthGroup =
+            if (name == null) MIDDLEGROUND else runCatching { valueOf(name) }.getOrDefault(MIDDLEGROUND)
+    }
+}
+
 data class Layer(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -74,6 +94,8 @@ data class Layer(
      * is true. An empty map means the layer is blank across the whole timeline.
      */
     val cels: Map<Int, Cel> = emptyMap(),
+    /** Optional depth rail bucket (Foreground / Middle ground / Background). */
+    val depthGroup: DepthGroup = DepthGroup.MIDDLEGROUND,
 ) {
     init {
         require(opacity in 0f..1f) { "opacity must be 0..1" }

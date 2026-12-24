@@ -10,6 +10,7 @@ uniform float uOpacity;     // layer opacity 0..1
 uniform int uBlend;         // matches BlendMode ordinal
 uniform vec3 uTint;         // onion-skin tint colour
 uniform float uTintStrength;// 0 = no tint (normal layer), 1 = fully tinted
+uniform vec2 uParallaxOffset;// screen-only UV shift for depth-rail parallax preview
 
 in vec2 vUv;
 out vec4 fragColor;
@@ -27,7 +28,9 @@ vec3 applyBlend(vec3 base, vec3 src, int mode) {
 
 void main() {
     vec4 below = texture(uBelow, vUv);
-    vec4 layer = texture(uLayer, vUv);
+    vec2 layerUv = vUv - uParallaxOffset;
+    bool outOfBounds = layerUv.x < 0.0 || layerUv.x > 1.0 || layerUv.y < 0.0 || layerUv.y > 1.0;
+    vec4 layer = outOfBounds ? vec4(0.0) : texture(uLayer, layerUv);
     layer.a *= uOpacity;
 
     // Onion-skin tint: blend the layer's own colour toward the tint colour. Strength 0

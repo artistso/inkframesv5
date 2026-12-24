@@ -37,6 +37,7 @@ class Compositor(context: Context, width: Int, height: Int) {
     private val cBlend = GLES30.glGetUniformLocation(compositeProgram, "uBlend")
     private val cTint = GLES30.glGetUniformLocation(compositeProgram, "uTint")
     private val cTintStrength = GLES30.glGetUniformLocation(compositeProgram, "uTintStrength")
+    private val cParallaxOffset = GLES30.glGetUniformLocation(compositeProgram, "uParallaxOffset")
 
     private val pCanvas = GLES30.glGetUniformLocation(presentProgram, "uCanvas")
     private val pScreen = GLES30.glGetUniformLocation(presentProgram, "uScreenSize")
@@ -99,6 +100,8 @@ class Compositor(context: Context, width: Int, height: Int) {
         val tintG: Float = 0f,
         val tintB: Float = 0f,
         val tintStrength: Float = 0f,
+        val offsetX: Float = 0f,
+        val offsetY: Float = 0f,
     )
 
     /**
@@ -134,7 +137,9 @@ class Compositor(context: Context, width: Int, height: Int) {
         if (visibleCount == 1 && singleVisible != null &&
             singleVisible.opacity >= 0.999f &&
             singleVisible.blendOrdinal == 0 &&
-            singleVisible.tintStrength <= 0.001f
+            singleVisible.tintStrength <= 0.001f &&
+            singleVisible.offsetX == 0f &&
+            singleVisible.offsetY == 0f
         ) {
             // Skip an extra full-canvas clear + composite shader pass when presenting one opaque normal layer.
             return singleVisible.surface
@@ -147,6 +152,7 @@ class Compositor(context: Context, width: Int, height: Int) {
             flattenKey.add(
                 l.surface.textureId, l.surface.contentStamp, l.opacity, l.blendOrdinal,
                 l.tintR, l.tintG, l.tintB, l.tintStrength,
+                l.offsetX, l.offsetY,
             )
         }
         val change = flattenKey.end()
@@ -190,6 +196,7 @@ class Compositor(context: Context, width: Int, height: Int) {
             GLES30.glUniform1i(cBlend, layer.blendOrdinal)
             GLES30.glUniform3f(cTint, layer.tintR, layer.tintG, layer.tintB)
             GLES30.glUniform1f(cTintStrength, layer.tintStrength)
+            if (cParallaxOffset >= 0) GLES30.glUniform2f(cParallaxOffset, layer.offsetX, layer.offsetY)
 
             drawQuad(compositeProgram)
 

@@ -72,6 +72,7 @@ object ProjectCodec {
         "locked" to JsonValue.of(l.locked),
         "blendMode" to JsonValue.of(l.blendMode.name),
         "holdPrevious" to JsonValue.of(l.holdPrevious),
+        "depthGroup" to JsonValue.of(l.depthGroup.name),
         "cels" to JsonValue.arr(
             l.cels.entries.sortedBy { it.key }.map { (frame, cel) -> encodeCel(frame, cel) },
         ),
@@ -158,6 +159,7 @@ object ProjectCodec {
         locked = v.optional("locked")?.asBool() ?: false,
         blendMode = runCatching { BlendMode.valueOf(v["blendMode"].asString()) }.getOrDefault(BlendMode.NORMAL),
         holdPrevious = v.optional("holdPrevious")?.asBool() ?: true,
+        depthGroup = DepthGroup.fromNameSafe(v.optional("depthGroup")?.asString()),
         cels = v["cels"].asArr().items.associate { decodeCel(it) },
     )
 

@@ -98,6 +98,46 @@ object LayerOps {
     fun setBlendMode(scene: Scene, id: String, mode: BlendMode): Scene =
         mapLayer(scene, id) { it.copy(blendMode = mode) }
 
+    fun setDepthGroup(scene: Scene, id: String, group: DepthGroup): Scene =
+        mapLayer(scene, id) { it.copy(depthGroup = group) }
+
+    /**
+     * Automatically separates layers into Background, Middle ground, and Foreground rails
+     * based on stack order (index 0 is bottom/back, last index is top/front).
+     */
+    fun autoSeparateDepthGroups(scene: Scene): Scene {
+        val count = scene.layers.size
+        if (count == 0) return scene
+        val updated = scene.layers.mapIndexed { index, layer ->
+            val group = when {
+                count == 1 -> DepthGroup.MIDDLEGROUND
+                count == 2 -> if (index == 0) DepthGroup.BACKGROUND else DepthGroup.FOREGROUND
+                else -> {
+                    val ratio = index.toFloat() / count.toFloat()
+                    when {
+                        ratio < 1f / 3f -> DepthGroup.BACKGROUND
+                        ratio < 2f / 3f -> DepthGroup.MIDDLEGROUND
+                        else -> DepthGroup.FOREGROUND
+                    }
+                }
+            }
+            if (layer.depthGroup == group) layer else layer.copy(depthGroup = group)
+        }
+        return scene.copy(layers = updated)
+    }
+
+    /** Collapses all layers back into the single default Middle ground rail. */
+    fun collapseDepthGroups(scene: Scene): Scene {
+        if (scene.layers.all { it.depthGroup == DepthGroup.MIDDLEGROUND }) return scene
+        return scene.copy(layers = scene.layers.map {
+            if (it.depthGroup == DepthGroup.MIDDLEGROUND) it else it.copy(depthGroup = DepthGroup.MIDDLEGROUND)
+        })
+    }
+
+    /** Returns true when at least one layer is assigned to Foreground or Background. */
+    fun isDepthSeparated(scene: Scene): Boolean =
+        scene.layers.any { it.depthGroup != DepthGroup.MIDDLEGROUND }
+
     private inline fun mapLayer(scene: Scene, id: String, transform: (Layer) -> Layer): Scene =
         scene.copy(layers = scene.layers.map { if (it.id == id) transform(it) else it })
 }

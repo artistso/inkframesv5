@@ -40,6 +40,7 @@ internal enum class ActionIconKind {
     UNDO,
     REDO,
     TIMELINE_RAIL,
+    DEPTH_RAILS,
     PLAY,
     PAUSE,
     DUPLICATE,
@@ -324,6 +325,12 @@ internal fun GlassActionVectorIcon(
                 drawRoundRect(tint, pt(3.5f, 8f), Size(w * 17f / 24f, h * 8f / 24f), CornerRadius(w * 3.5f / 24f), style = stroke)
                 drawLine(soft, pt(9f, 8f), pt(9f, 16f), strokeWidth = sw)
                 drawCircle(tint, radius = w * 2.2f / 24f, center = pt(14.5f, 12f))
+            }
+            ActionIconKind.DEPTH_RAILS -> {
+                // Three parallel stacked rails: FG (top, bright), MG (middle), BG (bottom, soft)
+                drawLine(tint, pt(4f, 6.5f), pt(20f, 6.5f), strokeWidth = sw * 1.15f, cap = StrokeCap.Round)
+                drawLine(tint, pt(5.5f, 12f), pt(18.5f, 12f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(soft, pt(7f, 17.5f), pt(17f, 17.5f), strokeWidth = sw * 0.9f, cap = StrokeCap.Round)
             }
             ActionIconKind.PLAY -> {
                 val tri = Path().apply {

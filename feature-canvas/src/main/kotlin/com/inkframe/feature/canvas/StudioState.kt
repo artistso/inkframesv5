@@ -14,6 +14,7 @@ import com.inkframe.core.model.Brush
 import com.inkframe.core.model.CanvasSpec
 import com.inkframe.core.model.Cel
 import com.inkframe.core.model.DefaultBrushes
+import com.inkframe.core.model.DepthGroup
 import com.inkframe.core.model.Layer
 import com.inkframe.core.model.LayerOps
 import com.inkframe.core.model.OnionGhost
@@ -56,6 +57,22 @@ class StudioState : ViewModel() {
     var showBrushSettings by mutableStateOf(false)
     var showProjectCreator by mutableStateOf(false)
     var zenMode by mutableStateOf(false)
+    var depthRailsOpen by mutableStateOf(false)
+    var parallaxPreviewEnabled by mutableStateOf(false)
+        private set
+    var parallaxX by mutableStateOf(0f)
+        private set
+    var parallaxY by mutableStateOf(0f)
+        private set
+    var collapsedDepthGroups by mutableStateOf(emptySet<DepthGroup>())
+        private set
+    var panelBehavior by mutableStateOf(PanelBehaviorPrefs())
+    var showPanelPrefs by mutableStateOf(false)
+    var popupPaletteOpen by mutableStateOf(false)
+    var popupPaletteAnchorX by mutableStateOf(0f)
+        private set
+    var popupPaletteAnchorY by mutableStateOf(0f)
+        private set
     var renamingLayerId by mutableStateOf<String?>(null)
 
     fun commitColor(newColor: RgbaColor) {
@@ -372,22 +389,36 @@ class StudioState : ViewModel() {
 
     fun buildDrawList(): List<PaintEngine.LayerDrawSpec> {
         val specs = ArrayList<PaintEngine.LayerDrawSpec>()
+        val useParallax = parallaxPreviewEnabled && (parallaxX != 0f || parallaxY != 0f)
         for (layer in scene.layers) {
             if (!layer.visible) continue
+            val ox = if (useParallax) parallaxX * MAX_PARALLAX_UV * layer.depthGroup.parallaxFactor else 0f
+            val oy = if (useParallax) parallaxY * MAX_PARALLAX_UV * layer.depthGroup.parallaxFactor else 0f
             if (!isPlaying && layer.id == activeLayerId) {
                 val currentSurface = (previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame))?.surfaceId
                 val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin, currentSurface) { frame ->
                     layer.cels[frame]?.surfaceId
                 }
-                for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
+                for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal, ox, oy)
             }
             val cel = previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame) ?: continue
-            specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
+            specs += PaintEngine.LayerDrawSpec(
+                surfaceId = cel.surfaceId,
+                opacity = layer.opacity,
+                blendOrdinal = layer.blendMode.ordinal,
+                offsetX = ox,
+                offsetY = oy,
+            )
         }
         return specs
     }
 
-    private fun OnionGhost.toSpec(layerOpacity: Float, blendOrdinal: Int) =
+    private fun OnionGhost.toSpec(
+        layerOpacity: Float,
+        blendOrdinal: Int,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
+    ) =
         PaintEngine.LayerDrawSpec(
             surfaceId = surfaceId,
             opacity = (opacity * layerOpacity).coerceIn(0f, 1f),
@@ -396,6 +427,8 @@ class StudioState : ViewModel() {
             tintG = tint.g,
             tintB = tint.b,
             tintStrength = tintStrength,
+            offsetX = offsetX,
+            offsetY = offsetY,
         )
 
     fun setBusy(busy: Boolean) { _isBusy = busy }
@@ -1029,6 +1062,88 @@ class StudioState : ViewModel() {
         }
     }
 
+    val isDepthSeparated: Boolean
+        get() = LayerOps.isDepthSeparated(scene)
+
+    fun setLayerDepthGroup(id: String, group: DepthGroup) = undoable("Layer Depth Rail") {
+        updateScene { LayerOps.setDepthGroup(it, id, group) }
+    }
+
+    fun autoSeparateDepthRails() {
+        depthRailsOpen = true
+        collapsedDepthGroups = emptySet()
+        undoable("Auto-Separate Depth Rails") {
+            updateScene { LayerOps.autoSeparateDepthGroups(it) }
+        }
+        statusMessage = "Separated layers into FG / MG / BG rails"
+    }
+
+    fun autoCollapseDepthRails() {
+        parallaxPreviewEnabled = false
+        parallaxX = 0f
+        parallaxY = 0f
+        collapsedDepthGroups = emptySet()
+        undoable("Collapse Depth Rails") {
+            updateScene { LayerOps.collapseDepthGroups(it) }
+        }
+        statusMessage = "Collapsed layers to Middle ground"
+    }
+
+    fun toggleParallaxPreview() {
+        parallaxPreviewEnabled = !parallaxPreviewEnabled
+        if (!parallaxPreviewEnabled) {
+            parallaxX = 0f
+            parallaxY = 0f
+        }
+        refreshRenderSnapshot()
+    }
+
+    fun setParallaxOffset(x: Float, y: Float) {
+        val nx = x.coerceIn(-1f, 1f)
+        val ny = y.coerceIn(-1f, 1f)
+        if (nx == parallaxX && ny == parallaxY) return
+        parallaxX = nx
+        parallaxY = ny
+        if (!parallaxPreviewEnabled) parallaxPreviewEnabled = true
+        refreshRenderSnapshot()
+    }
+
+    fun resetParallaxOffset() {
+        parallaxX = 0f
+        parallaxY = 0f
+        refreshRenderSnapshot()
+    }
+
+    fun toggleDepthGroupCollapsed(group: DepthGroup) {
+        collapsedDepthGroups = if (group in collapsedDepthGroups) {
+            collapsedDepthGroups - group
+        } else {
+            collapsedDepthGroups + group
+        }
+    }
+
+    fun openPopupPalette(anchorXPx: Float, anchorYPx: Float) {
+        popupPaletteAnchorX = anchorXPx
+        popupPaletteAnchorY = anchorYPx
+        popupPaletteOpen = true
+    }
+
+    fun closePopupPalette() {
+        popupPaletteOpen = false
+    }
+
+    fun triggerPenButton(anchorXPx: Float, anchorYPx: Float, onUndo: () -> Unit = {}) {
+        when (panelBehavior.penButtonAction) {
+            PenButtonAction.POPUP_PALETTE -> openPopupPalette(anchorXPx, anchorYPx)
+            PenButtonAction.EYEDROPPER -> {
+                fillActive = false
+                eyedropperActive = !eyedropperActive
+            }
+            PenButtonAction.UNDO -> onUndo()
+            PenButtonAction.NONE -> Unit
+        }
+    }
+
     fun updateLayer(id: String, transform: (Layer) -> Layer) {
         updateScene { sc -> sc.copy(layers = sc.layers.map { if (it.id == id) transform(it) else it }) }
     }
@@ -1039,5 +1154,10 @@ class StudioState : ViewModel() {
             modifiedAtEpochMs = System.currentTimeMillis(),
         )
         refreshRenderSnapshot()
+    }
+
+    companion object {
+        /** Max screen-only UV shift at parallaxX/Y = ±1 before per-group parallaxFactor. */
+        const val MAX_PARALLAX_UV = 0.10f
     }
 }
