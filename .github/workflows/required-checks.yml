@@ -58,10 +58,23 @@ jobs:
           status=${PIPESTATUS[0]}
           set -e
           if (( status != 0 )); then
-            {
-              echo "### Gradle failure excerpt"
-              grep -E "^e: |error:|FAILED|What went wrong|Execution failed" -A 3 "$RUNNER_TEMP/gradle.log" | head -n 160 || true
-            } >> "$GITHUB_STEP_SUMMARY"
+            python3 - "$RUNNER_TEMP/gradle.log" <<'PYEOF'
+          import re, sys
+          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          emitted = 0
+          for ln in lines:
+              m = re.match(r"e: (?:file://)?(\S+?):(\d+):(\d+): (.*)", ln)
+              if m and emitted < 40:
+                  path, line, _col, msg = m.groups()
+                  path = path.rsplit("/inkframesv5/", 1)[-1]
+                  print(f"::error file={path},line={line}::{msg}")
+                  emitted += 1
+          if emitted == 0:
+              for ln in lines:
+                  if re.search(r"(FAILED|What went wrong|Execution failed|error:|Exception)", ln) and emitted < 40:
+                      print(f"::error::{ln.strip()}")
+                      emitted += 1
+          PYEOF
           fi
           exit "$status"
 
