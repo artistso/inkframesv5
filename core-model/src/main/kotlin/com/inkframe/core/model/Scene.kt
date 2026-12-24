@@ -42,13 +42,38 @@ data class Scene(
     }
 }
 
-/** Blend modes supported by the GL compositor. Ordinal maps to a shader uniform. */
-enum class BlendMode {
-    NORMAL, MULTIPLY, SCREEN, OVERLAY, ADD, DARKEN, LIGHTEN, DIFFERENCE;
-
-    /** Title-case label for UI (e.g. "Normal", "Multiply"). */
-    val displayName: String
-        get() = name.lowercase().replaceFirstChar { it.uppercase() }
+/**
+ * Blend modes supported by the compositor. The ordinal is passed straight to the GL
+ * compositor shader (`uBlend` in `composite.frag`), the CPU mirror in [BlendMath], and
+ * the native Vulkan compute shader — all three dispatch on these exact ordinals, so
+ * entries must only ever be APPENDED, never reordered or renamed (the ordinal is also
+ * the persisted order is NOT relied on: archives store [name], see ProjectCodec).
+ *
+ * The first eight entries keep their historic ordinals and labels. [ADD] is the W3C
+ * "linear-dodge" equation; it is labelled "Linear Dodge" but keeps the `ADD` name so
+ * existing archives keep decoding. The appended entries complete the 19-mode studio
+ * set (Normal through Luminosity) with the standard W3C compositing equations.
+ */
+enum class BlendMode(val displayName: String) {
+    NORMAL("Normal"),
+    MULTIPLY("Multiply"),
+    SCREEN("Screen"),
+    OVERLAY("Overlay"),
+    ADD("Linear Dodge"),
+    DARKEN("Darken"),
+    LIGHTEN("Lighten"),
+    DIFFERENCE("Difference"),
+    COLOR_BURN("Color Burn"),
+    LINEAR_BURN("Linear Burn"),
+    COLOR_DODGE("Color Dodge"),
+    SOFT_LIGHT("Soft Light"),
+    HARD_LIGHT("Hard Light"),
+    VIVID_LIGHT("Vivid Light"),
+    EXCLUSION("Exclusion"),
+    HUE("Hue"),
+    SATURATION("Saturation"),
+    COLOR("Color"),
+    LUMINOSITY("Luminosity");
 
     companion object {
         fun fromOrdinalSafe(v: Int): BlendMode = entries.getOrElse(v) { NORMAL }
@@ -74,6 +99,28 @@ data class Layer(
      * is true. An empty map means the layer is blank across the whole timeline.
      */
     val cels: Map<Int, Cel> = emptyMap(),
+    /**
+     * Reference (ink) layer: its pixels define flood-fill boundaries and colour-range
+     * picks for layers below it, so clean line art on this layer guides flat colour
+     * on separate paint layers without the fill leaking through anti-aliased gaps
+     * (see `FloodFill` reference targeting + gap closing, and `PaintEngine.floodFill`'s
+     * `referenceSurfaceId`). Purely a boundary source; it still composites normally.
+     */
+    val isReference: Boolean = false,
+    /**
+     * Alpha lock: stroke/fill edits are confined to pixels that already have alpha,
+     * so painting can never grow the layer's silhouette. Enforced at stroke-commit
+     * and flood-fill time by `PaintEngine` (destination-alpha factor), and honoured
+     * by adjustments through the same per-pixel constraint.
+     */
+    val alphaLock: Boolean = false,
+    /**
+     * Clipping mask: this layer composites only where the clipping-group base
+     * layer below it has alpha (the standard "clip to below" shading-layer setup).
+     * Enforced in the GL compositor (`uClip` alpha modulation in composite.frag)
+     * and exported to PSD as the clipping byte.
+     */
+    val clippingMask: Boolean = false,
 ) {
     init {
         require(opacity in 0f..1f) { "opacity must be 0..1" }

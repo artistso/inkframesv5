@@ -1,0 +1,50 @@
+#version 450
+// Vulkan compute brush stamp: dual-texture (tip shape x grain) coverage stamp
+// into an RGBA16F scratch tile. Matches brush_stamp.cpp:
+//   coverage = shape * (1 - grainAmount + grainAmount * grain)
+//   accumulate: max (normal) or source-over scaled by flow (build-up).
+// The dispatcher binds the dab's bounding region of the destination tile and
+// passes the dab frame via push constants; rotation applies to the grain
+// lookup for rolling-grain brushes (0 for static grain).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uShape;
+layout(set = 0, binding = 1) uniform sampler2D uGrain;
+layout(set = 0, binding = 2, rgba16f) image2D uDst;
+
+layout(push_constant) uniform Push {
+    vec2 center;      // dab centre in destination-tile pixels
+    float radius;     // dab radius in pixels
+    float rotation;   // radians, grain rotation (rolling brushes)
+    float grainAmount; // 0..1
+    float flow;       // 0..1 per-dab flow
+    int buildUp;      // 0 = max accumulate, 1 = source-over build-up
+} pc;
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uDst);
+    if (coord.x >= size.x || coord.y >= size.y) return;
+
+    vec2 delta = vec2(coord) + 0.5 - pc.center;
+    vec2 local = delta / max(pc.radius, 0.5); // -1..1 across the dab
+    if (dot(local, local) > 1.0) return;      // outside the circular dab
+
+    vec2 shapeUv = local * 0.5 + 0.5;
+    float shape = texture(uShape, shapeUv).r;
+
+    float ca = cos(pc.rotation);
+    float sa = sin(pc.rotation);
+    vec2 grainLocal = vec2(ca * local.x - sa * local.y, sa * local.x + ca * local.y);
+    float grain = texture(uGrain, grainLocal * 0.5 + 0.5).r;
+
+    float coverage = shape * (1.0 - pc.grainAmount + pc.grainAmount * grain);
+    float src = clamp(coverage * pc.flow, 0.0, 1.0);
+
+    float dst = imageLoad(uDst, coord).a;
+    float out = (pc.buildUp == 1) ? clamp(src + dst * (1.0 - src), 0.0, 1.0)
+                                  : max(dst, src);
+    vec4 previous = imageLoad(uDst, coord);
+    imageStore(uDst, coord, vec4(previous.rgb, out));
+}

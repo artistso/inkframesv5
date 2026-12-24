@@ -85,6 +85,11 @@ internal enum class ActionIconKind {
     RESET_SPIRAL,
     HELP,
     INFO,
+    SELECTION,
+    SYMMETRY,
+    GUIDES,
+    QUICKSHAPE,
+    ADJUST_CURVES,
 }
 
 internal fun brushIconKind(brushId: String): ActionIconKind = when (brushId) {
@@ -612,6 +617,65 @@ internal fun GlassActionVectorIcon(
                 drawCircle(tint, radius = w * 7.8f / 24f, center = pt(12f, 12f), style = stroke)
                 drawLine(tint, pt(12f, 11f), pt(12f, 16.5f), strokeWidth = sw, cap = StrokeCap.Round)
                 drawCircle(tint, radius = w * 1.15f / 24f, center = pt(12f, 7.8f))
+            }
+            ActionIconKind.SELECTION -> {
+                // Marquee corners around a soft-filled centre.
+                drawRoundRect(soft, topLeft = pt(7f, 7f), size = Size(w * 10f / 24f, h * 10f / 24f), cornerRadius = CornerRadius(w * 1.5f / 24f))
+                val c = 5.5f; val e = 10.5f
+                drawLine(tint, pt(c, e), pt(c, c), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(c, c), pt(e, c), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(24f - e, c), pt(24f - c, c), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(24f - c, c), pt(24f - c, e), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(24f - c, 24f - e), pt(24f - c, 24f - c), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(24f - c, 24f - c), pt(24f - e, 24f - c), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(e, 24f - c), pt(c, 24f - c), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(c, 24f - c), pt(c, 24f - e), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+            ActionIconKind.SYMMETRY -> {
+                // Mirrored chevrons either side of a dashed centre axis.
+                drawLine(tint, pt(4.5f, 7f), pt(9.5f, 12f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(9.5f, 12f), pt(4.5f, 17f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(19.5f, 7f), pt(14.5f, 12f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, pt(14.5f, 12f), pt(19.5f, 17f), strokeWidth = sw, cap = StrokeCap.Round)
+                for (y in listOf(4f, 8f, 12f, 16f, 20f)) {
+                    drawCircle(soft, radius = w * 0.8f / 24f, center = pt(12f, y))
+                }
+            }
+            ActionIconKind.GUIDES -> {
+                drawRoundRect(tint, topLeft = pt(4f, 4f), size = Size(w * 16f / 24f, h * 16f / 24f), cornerRadius = CornerRadius(w * 1f / 24f), style = stroke)
+                drawLine(soft, pt(9.3f, 4f), pt(9.3f, 20f), strokeWidth = sw * 0.8f)
+                drawLine(soft, pt(14.7f, 4f), pt(14.7f, 20f), strokeWidth = sw * 0.8f)
+                drawLine(soft, pt(4f, 9.3f), pt(20f, 9.3f), strokeWidth = sw * 0.8f)
+                drawLine(soft, pt(4f, 14.7f), pt(20f, 14.7f), strokeWidth = sw * 0.8f)
+            }
+            ActionIconKind.QUICKSHAPE -> {
+                drawCircle(tint, radius = w * 5.6f / 24f, center = pt(9.5f, 9.5f), style = stroke)
+                val tri = Path().apply {
+                    moveTo(pt(12.5f, 20f).x, pt(12.5f, 20f).y)
+                    lineTo(pt(20f, 20f).x, pt(20f, 20f).y)
+                    lineTo(pt(20f, 12.5f).x, pt(20f, 12.5f).y)
+                    close()
+                }
+                drawPath(tri, soft, style = stroke)
+            }
+            ActionIconKind.ADJUST_CURVES -> {
+                val curve = Path().apply {
+                    moveTo(pt(4f, 19f).x, pt(4f, 19f).y)
+                    cubicTo(
+                        pt(8f, 19f).x, pt(8f, 19f).y,
+                        pt(8f, 13f).x, pt(8f, 13f).y,
+                        pt(12f, 12f).x, pt(12f, 12f).y,
+                    )
+                    cubicTo(
+                        pt(16f, 11f).x, pt(16f, 11f).y,
+                        pt(16f, 5f).x, pt(16f, 5f).y,
+                        pt(20f, 5f).x, pt(20f, 5f).y,
+                    )
+                }
+                drawPath(curve, tint, style = stroke)
+                drawCircle(tint, radius = w * 1.2f / 24f, center = pt(4f, 19f))
+                drawCircle(tint, radius = w * 1.2f / 24f, center = pt(12f, 12f))
+                drawCircle(tint, radius = w * 1.2f / 24f, center = pt(20f, 5f))
             }
         }
     }

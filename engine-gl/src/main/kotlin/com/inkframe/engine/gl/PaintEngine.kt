@@ -4,11 +4,18 @@ import android.content.Context
 import com.inkframe.core.common.DirtyRegion
 import com.inkframe.core.common.FloodFill
 import com.inkframe.core.common.IntRect
+import com.inkframe.core.common.SelectionMask
+import com.inkframe.core.common.Symmetry
+import com.inkframe.core.common.SymmetryMode
 import com.inkframe.core.common.UndoStack
+import com.inkframe.core.common.Vec2
+import com.inkframe.core.model.AdjustmentMath
 import com.inkframe.core.model.Brush
 import com.inkframe.core.model.BrushKind
 import com.inkframe.core.model.ColorSampler
 import com.inkframe.core.model.ProjectPackage
+import com.inkframe.core.model.QuickShape
+import com.inkframe.core.model.QuickShapeFitter
 import com.inkframe.core.model.RgbaColor
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
@@ -74,6 +81,17 @@ class PaintEngine(
     private var strokeDirtyVersion: Int = 0
     private var previewDirtyVersion: Int = -1
     private var previewSeededCelId: Long = -1L
+
+    // Assisted-drawing state for the active stroke (set by beginStroke, cleared on end/cancel).
+    // One StrokeProcessor per symmetry copy so dab spacing never interpolates between copies.
+    private var strokeProcessors: List<StrokeProcessor> = listOf()
+    private var strokeSymmetryMode: SymmetryMode = SymmetryMode.NONE
+    private var strokeSymmetryCenter: Vec2 = Vec2(0f, 0f)
+    private var strokeRadialCopies: Int = 8
+    private var strokeSelectionMask: SelectionMask? = null
+    private var strokeAlphaLock: Boolean = false
+    private var strokeQuickShape: Boolean = false
+    private val strokeRawPoints = ArrayList<Vec2>()
 
     /** Undo/redo history for committed strokes (and future structural edits). */
     val undoStack = UndoStack()
@@ -263,13 +281,34 @@ class PaintEngine(
 
     // ---- Stroke lifecycle ---------------------------------------------------
 
-    fun beginStroke(surfaceId: Long, brush: Brush, color: RgbaColor, first: InputSample) {
+    fun beginStroke(
+        surfaceId: Long,
+        brush: Brush,
+        color: RgbaColor,
+        first: InputSample,
+        symmetryMode: SymmetryMode = SymmetryMode.NONE,
+        symmetryCenter: Vec2 = Vec2(canvasWidth * 0.5f, canvasHeight * 0.5f),
+        radialCopies: Int = 8,
+        selectionMask: SelectionMask? = null,
+        alphaLock: Boolean = false,
+        quickShape: Boolean = false,
+    ) {
         if (surfaceId < 0L) return
         // An interrupted stream can begin again without ending. Count that stroke as cancelled
         // so attempted = committed + cancelled + noChange always holds in the report.
         cancelStroke()
         val cel = getOrCreateSurface(surfaceId)
-        activeStroke = StrokeProcessor(brush)
+        strokeSymmetryMode = symmetryMode
+        strokeSymmetryCenter = symmetryCenter
+        strokeRadialCopies = radialCopies
+        strokeSelectionMask = selectionMask?.takeIf { it.width == canvasWidth && it.height == canvasHeight }
+        strokeAlphaLock = alphaLock
+        strokeQuickShape = quickShape
+        strokeRawPoints.clear()
+        strokeRawPoints.add(first.pos)
+        val copyCount = symmetryCopyCount(symmetryMode, radialCopies)
+        strokeProcessors = List(copyCount) { StrokeProcessor(brush) }
+        activeStroke = strokeProcessors.firstOrNull()
         strokeCel = cel
         strokeCelId = surfaceId
         strokeBrush = brush
@@ -285,13 +324,36 @@ class PaintEngine(
 
         telemetry.recordStrokeBegin(surfaceId, "${brush.name} ${brush.sizePx.toInt()}px", color.toArgb())
         scratch().clear(0f, 0f, 0f, 0f)   // fresh wet layer
-        addDabs(activeStroke!!.add(first))
+        val copies = transformedSamples(first)
+        for (i in copies.indices) {
+            addDabs(strokeProcessors[i].add(copies[i]))
+        }
+    }
+
+    private fun symmetryCopyCount(mode: SymmetryMode, radialCopies: Int): Int = when (mode) {
+        SymmetryMode.NONE -> 1
+        SymmetryMode.VERTICAL, SymmetryMode.HORIZONTAL -> 2
+        SymmetryMode.QUAD -> 4
+        SymmetryMode.RADIAL -> radialCopies.coerceIn(2, Symmetry.MAX_RADIAL_COPIES)
+    }
+
+    /** Applies the active symmetry transform to one sample, returning one sample per copy. */
+    private fun transformedSamples(sample: InputSample): List<InputSample> {
+        if (strokeSymmetryMode == SymmetryMode.NONE) return listOf(sample)
+        val copies = Symmetry.transformedPoints(
+            listOf(sample.pos), strokeSymmetryMode, strokeSymmetryCenter, strokeRadialCopies,
+        )
+        return copies.map { pts -> if (pts.isEmpty()) sample else sample.copy(pos = pts[0]) }
     }
 
     fun extendStroke(sample: InputSample) {
-        val proc = activeStroke ?: return
+        if (activeStroke == null) return
         strokePointCount += 1
-        addDabs(proc.add(sample))
+        strokeRawPoints.add(sample.pos)
+        val copies = transformedSamples(sample)
+        for (i in 0 until minOf(copies.size, strokeProcessors.size)) {
+            addDabs(strokeProcessors[i].add(copies[i]))
+        }
     }
 
     /**
@@ -299,13 +361,17 @@ class PaintEngine(
      * VBO upload and draw call, eliminating per-sample FBO tile-flush overhead at 240–480 Hz.
      */
     fun extendStrokeBatch(samples: List<InputSample>) {
-        val proc = activeStroke ?: return
+        if (activeStroke == null) return
         if (samples.isEmpty()) return
         batchDabs.clear()
         for (i in samples.indices) {
             strokePointCount += 1
-            val produced = proc.add(samples[i])
-            if (produced.isNotEmpty()) batchDabs.addAll(produced)
+            strokeRawPoints.add(samples[i].pos)
+            val copies = transformedSamples(samples[i])
+            for (c in 0 until minOf(copies.size, strokeProcessors.size)) {
+                val produced = strokeProcessors[c].add(copies[c])
+                if (produced.isNotEmpty()) batchDabs.addAll(produced)
+            }
         }
         if (batchDabs.isNotEmpty()) addDabs(batchDabs)
     }
@@ -320,7 +386,13 @@ class PaintEngine(
         val celId = strokeCelId
         val points = strokePointCount
         if (cel != null && brush != null) {
-            addDabs(proc.finish())
+            // Flush the tail dab of every symmetry copy, then optionally swap the
+            // freehand dabs for a clean fitted shape (QuickShape) before committing.
+            for (processor in strokeProcessors) {
+                addDabs(processor.finish())
+            }
+            if (strokeProcessors.isEmpty()) addDabs(proc.finish())
+            if (strokeQuickShape) replaceDabsWithQuickShape(brush)
 
             // Convert the accumulated dirty bounds (top-left origin) to a clamped rect,
             // then to GL's bottom-left origin for pixel read/write.
@@ -342,6 +414,11 @@ class PaintEngine(
                     erase = brush.kind == BrushKind.ERASER,
                     dabs = strokeDabs,
                 )
+                // Selection mask + alpha-lock: blend the committed pixels back toward
+                // the pre-stroke cel wherever the stroke is not allowed to land.
+                if (strokeSelectionMask != null || strokeAlphaLock) {
+                    applyCommitConstraints(before, committed, topRect)
+                }
                 before.rewind()
                 committed.rewind()
                 if (before != committed) {
@@ -381,6 +458,7 @@ class PaintEngine(
         strokeBrush = null
         strokePointCount = 0
         strokeDabs.clear()
+        clearStrokeAssistState()
         strokeDirtyVersion = 0
         previewDirtyVersion = -1
         previewSeededCelId = -1L
@@ -398,6 +476,7 @@ class PaintEngine(
         strokeBrush = null
         strokePointCount = 0
         strokeDabs.clear()
+        clearStrokeAssistState()
         strokeDirtyVersion = 0
         previewDirtyVersion = -1
         previewSeededCelId = -1L
@@ -413,7 +492,17 @@ class PaintEngine(
      * back, fills via the pure [FloodFill], writes only the changed rows back, and
      * registers an undoable command. GL thread only. Returns true if anything changed.
      */
-    fun floodFill(surfaceId: Long, x: Int, y: Int, color: RgbaColor, tolerance: Int = 24): Boolean {
+    fun floodFill(
+        surfaceId: Long,
+        x: Int,
+        y: Int,
+        color: RgbaColor,
+        tolerance: Int = 24,
+        gapClosing: Int = 0,
+        referenceSurfaceId: Long = -1L,
+        selectionMask: SelectionMask? = null,
+        alphaLock: Boolean = false,
+    ): Boolean {
         if (surfaceId < 0L) return false
         if (x < 0 || y < 0 || x >= canvasWidth || y >= canvasHeight) return false
         val cel = getOrCreateSurface(surfaceId)
@@ -423,8 +512,40 @@ class PaintEngine(
         val argb = IntArray(canvasWidth * canvasHeight)
         PixelConvert.rgbaBottomUpToArgbTopDown(buffer, canvasWidth, canvasHeight, argb)
 
-        val result = FloodFill.fill(argb, canvasWidth, canvasHeight, x, y, color.toArgb(), tolerance)
+        // Reference-layer targeting: boundaries come from the reference cel's pixels
+        // (typically clean ink) while the colour lands on this cel.
+        val referenceArgb = if (referenceSurfaceId >= 0L) {
+            val refBuffer = getOrCreateSurface(referenceSurfaceId)
+                .readPixels(0, 0, canvasWidth, canvasHeight)
+            IntArray(canvasWidth * canvasHeight).also {
+                PixelConvert.rgbaBottomUpToArgbTopDown(refBuffer, canvasWidth, canvasHeight, it)
+            }
+        } else {
+            null
+        }
+
+        val origArgb = if (alphaLock) argb.copyOf() else null
+        val result = FloodFill.fill(
+            argb, canvasWidth, canvasHeight, x, y, color.toArgb(), tolerance, referenceArgb, gapClosing,
+            selectionMask = selectionMask?.takeIf { it.width == canvasWidth && it.height == canvasHeight },
+        )
         val rect = result.dirtyRect() ?: return false
+        if (origArgb != null) {
+            // Alpha-lock: the fill may only land where the cel already has alpha.
+            var anyChange = false
+            for (row in rect.y until rect.bottom) {
+                val base = row * canvasWidth
+                for (col in rect.x until rect.x + rect.w) {
+                    val i = base + col
+                    if ((origArgb[i] ushr 24) == 0) {
+                        argb[i] = origArgb[i]
+                    } else if (argb[i] != origArgb[i]) {
+                        anyChange = true
+                    }
+                }
+            }
+            if (!anyChange) return false
+        }
 
         // Snapshot BEFORE within the dirty rect (GL coords) for undo.
         // The whole cel is already in memory, so cut the block out of it, not from the GPU.
@@ -465,6 +586,115 @@ class PaintEngine(
     private fun topToGlRect(r: IntRect): IntRect =
         IntRect(r.x, canvasHeight - r.bottom, r.w, r.h)
 
+    /**
+     * Applies a per-pixel ARGB [transform] (curves / levels / HSB via
+     * [AdjustmentMath]) to a whole cel, optionally confined to [selectionMask]
+     * (feathered pixels blend original→adjusted). Registers one undo step.
+     * GL thread only. Returns true if any pixel changed.
+     */
+    fun applyAdjustment(
+        surfaceId: Long,
+        transform: (Int) -> Int,
+        label: String = "Adjustment",
+        selectionMask: SelectionMask? = null,
+    ): Boolean {
+        if (surfaceId < 0L) return false
+        val cel = getOrCreateSurface(surfaceId)
+        val beforeBuffer = cel.readPixels(0, 0, canvasWidth, canvasHeight)
+        val argb = IntArray(canvasWidth * canvasHeight)
+        PixelConvert.rgbaBottomUpToArgbTopDown(beforeBuffer, canvasWidth, canvasHeight, argb)
+        val orig = argb.copyOf()
+        val mask = selectionMask?.takeIf { it.width == canvasWidth && it.height == canvasHeight }
+        var changed = false
+        for (i in argb.indices) {
+            var next = transform(argb[i])
+            if (mask != null) {
+                val f = mask.alpha[i].toInt() and 0xFF
+                if (f < 255) next = blendArgb(orig[i], next, f / 255f)
+            }
+            if (next != argb[i]) changed = true
+            argb[i] = next
+        }
+        if (!changed) return false
+        val after = PixelConvert.argbTopDownToRgbaBottomUp(argb, canvasWidth, canvasHeight)
+        cel.writePixels(0, 0, canvasWidth, canvasHeight, after)
+        after.rewind()
+        beforeBuffer.rewind()
+        val glRect = IntRect(0, 0, canvasWidth, canvasHeight)
+        pushUndoCommand(
+            StrokeCommand(StrokeSnapshot(surfaceId, glRect, beforeBuffer, after), restore = ::restorePixels, label = label),
+        )
+        onHistoryChanged?.invoke()
+        return true
+    }
+
+    /**
+     * Gaussian-blurs a whole cel ([radius] 0..256, via [AdjustmentMath]), optionally
+     * confined to [selectionMask] with feathered blending. One undo step. GL thread only.
+     */
+    fun applyBlur(
+        surfaceId: Long,
+        radius: Int,
+        label: String = "Blur",
+        selectionMask: SelectionMask? = null,
+    ): Boolean {
+        val r = radius.coerceIn(0, 256)
+        if (r == 0 || surfaceId < 0L) return false
+        return applyWholeImage(surfaceId, label, selectionMask) { argb ->
+            AdjustmentMath.gaussianBlur(argb, canvasWidth, canvasHeight, r)
+        }
+    }
+
+    /** Whole-image variant of [applyAdjustment] for filters that need neighbourhoods (blur). */
+    private fun applyWholeImage(
+        surfaceId: Long,
+        label: String,
+        selectionMask: SelectionMask?,
+        filter: (IntArray) -> Unit,
+    ): Boolean {
+        val cel = getOrCreateSurface(surfaceId)
+        val beforeBuffer = cel.readPixels(0, 0, canvasWidth, canvasHeight)
+        val argb = IntArray(canvasWidth * canvasHeight)
+        PixelConvert.rgbaBottomUpToArgbTopDown(beforeBuffer, canvasWidth, canvasHeight, argb)
+        val orig = argb.copyOf()
+        val blurred = argb.copyOf()
+        filter(blurred)
+        val mask = selectionMask?.takeIf { it.width == canvasWidth && it.height == canvasHeight }
+        var changed = false
+        for (i in argb.indices) {
+            var next = blurred[i]
+            if (mask != null) {
+                val f = mask.alpha[i].toInt() and 0xFF
+                if (f < 255) next = blendArgb(orig[i], next, f / 255f)
+            }
+            if (next != orig[i]) changed = true
+            argb[i] = next
+        }
+        if (!changed) return false
+        val after = PixelConvert.argbTopDownToRgbaBottomUp(argb, canvasWidth, canvasHeight)
+        cel.writePixels(0, 0, canvasWidth, canvasHeight, after)
+        after.rewind()
+        beforeBuffer.rewind()
+        pushUndoCommand(
+            StrokeCommand(
+                StrokeSnapshot(surfaceId, IntRect(0, 0, canvasWidth, canvasHeight), beforeBuffer, after),
+                restore = ::restorePixels, label = label,
+            ),
+        )
+        onHistoryChanged?.invoke()
+        return true
+    }
+
+    /** Per-channel linear blend between two ARGB pixels by [factor] 0..1 toward [b]. */
+    private fun blendArgb(a: Int, b: Int, factor: Float): Int {
+        val f = factor.coerceIn(0f, 1f)
+        fun mix(ca: Int, cb: Int) = (ca + (cb - ca) * f + 0.5f).toInt().coerceIn(0, 255)
+        return (mix(a ushr 24 and 0xFF, b ushr 24 and 0xFF) shl 24) or
+            (mix(a shr 16 and 0xFF, b shr 16 and 0xFF) shl 16) or
+            (mix(a shr 8 and 0xFF, b shr 8 and 0xFF) shl 8) or
+            mix(a and 0xFF, b and 0xFF)
+    }
+
     private fun addDabs(dabs: List<Dab>) {
         if (dabs.isEmpty()) return
         val brush = strokeBrush ?: return
@@ -476,6 +706,108 @@ class PaintEngine(
         }
         brushRenderer.stampToScratch(scratch(), brush, strokeColor, dabs, buildUp = brush.buildUp)
         strokeDirtyVersion += 1
+    }
+
+    private fun clearStrokeAssistState() {
+        strokeProcessors = emptyList()
+        strokeSymmetryMode = SymmetryMode.NONE
+        strokeRadialCopies = 8
+        strokeSelectionMask = null
+        strokeAlphaLock = false
+        strokeQuickShape = false
+        strokeRawPoints.clear()
+    }
+
+    /**
+     * QuickShape: replaces the just-finished freehand dabs with a clean stamp run
+     * along the fitted analytical shape (line / arc / ellipse / rect / triangle /
+     * simplified polyline), expanded through the active symmetry transform. The
+     * CPU commit path rasterizes [strokeDabs], so swapping them here is the whole
+     * feature — the wet GPU preview keeps showing the freehand stroke until commit.
+     */
+    private fun replaceDabsWithQuickShape(brush: Brush) {
+        if (strokeRawPoints.size < 3) return
+        val fit = QuickShapeFitter.recognize(strokeRawPoints, tolerancePx = 4f)
+        val shape = fit.shape
+        val avgFlow = if (strokeDabs.isEmpty()) 1f
+            else strokeDabs.sumOf { it.flow.toDouble() }.toFloat() / strokeDabs.size
+        val flow = avgFlow.coerceIn(0.02f, 1f)
+        val spacing = (brush.sizePx * 0.22f).coerceAtLeast(1.5f)
+        val steps = (quickShapeLength(shape) / spacing).toInt().coerceIn(2, 8192)
+        val outline = ArrayList<Vec2>(steps + 1)
+        for (i in 0..steps) {
+            outline.add(QuickShapeFitter.pointOnShape(shape, i.toFloat() / steps))
+        }
+        val copies = Symmetry.transformedPoints(outline, strokeSymmetryMode, strokeSymmetryCenter, strokeRadialCopies)
+        strokeDabs.clear()
+        dirty.reset()
+        incrementalPreviewDirty.reset()
+        for (copy in copies) {
+            for (p in copy) {
+                strokeDabs.add(Dab(p, brush.sizePx, 0f, flow))
+                dirty.addCircle(p.x, p.y, brush.sizePx)
+                incrementalPreviewDirty.addCircle(p.x, p.y, brush.sizePx)
+            }
+        }
+    }
+
+    private fun quickShapeLength(shape: QuickShape): Float = when (shape) {
+        is QuickShape.Line -> kotlin.math.hypot(shape.b.x - shape.a.x, shape.b.y - shape.a.y)
+        is QuickShape.Polyline -> {
+            var total = 0f
+            for (i in 1 until shape.points.size) {
+                val a = shape.points[i - 1]; val b = shape.points[i]
+                total += kotlin.math.hypot(b.x - a.x, b.y - a.y)
+            }
+            total
+        }
+        is QuickShape.Arc -> shape.radius * kotlin.math.abs(shape.endAngleRad - shape.startAngleRad)
+        is QuickShape.Ellipse -> {
+            val a = shape.radiusX; val b = shape.radiusY
+            kotlin.math.PI.toFloat() * (3f * (a + b) -
+                kotlin.math.sqrt((3f * a + b) * (a + 3f * b).coerceAtLeast(0f)))
+        }
+        is QuickShape.Rect -> 2f * (shape.width + shape.height).coerceAtLeast(0f)
+        is QuickShape.Triangle ->
+            kotlin.math.hypot(shape.b.x - shape.a.x, shape.b.y - shape.a.y) +
+                kotlin.math.hypot(shape.c.x - shape.b.x, shape.c.y - shape.b.y) +
+                kotlin.math.hypot(shape.a.x - shape.c.x, shape.a.y - shape.c.y)
+    }
+
+    /**
+     * Blends committed pixels back toward the pre-stroke cel by a per-pixel factor:
+     * the selection mask alpha where a selection is active, and the destination
+     * alpha under alpha-lock (paint/erase confined to the existing silhouette).
+     * Both buffers are bottom-up RGBA over [topRect]; the mask is top-down canvas space.
+     */
+    private fun applyCommitConstraints(before: ByteBuffer, committed: ByteBuffer, topRect: IntRect) {
+        val w = topRect.w; val h = topRect.h
+        if (w <= 0 || h <= 0) return
+        val count = w * h * 4
+        val b = ByteArray(count); val c = ByteArray(count)
+        before.duplicate().apply { position(0) }.get(b)
+        committed.duplicate().apply { position(0) }.get(c)
+        val mask = strokeSelectionMask
+        for (topY in 0 until h) {
+            val row = h - 1 - topY
+            val canvasY = topRect.y + topY
+            val rowBase = row * w * 4
+            for (x in 0 until w) {
+                var factor = 1f
+                if (mask != null) factor *= mask[topRect.x + x, canvasY] / 255f
+                val idx = rowBase + x * 4
+                if (strokeAlphaLock) factor *= (b[idx + 3].toInt() and 0xFF) / 255f
+                if (factor >= 0.999f) continue
+                for (ch in 0..3) {
+                    val bv = b[idx + ch].toInt() and 0xFF
+                    val cv = c[idx + ch].toInt() and 0xFF
+                    c[idx + ch] = (bv + (cv - bv) * factor + 0.5f).toInt().coerceIn(0, 255).toByte()
+                }
+            }
+        }
+        committed.rewind()
+        committed.put(c)
+        committed.rewind()
     }
 
     // ---- Undo / redo --------------------------------------------------------
@@ -602,6 +934,8 @@ class PaintEngine(
         val tintB: Float = 0f,
         /** 0 = normal layer, >0 = onion-skin ghost tinted toward (tintR,tintG,tintB). */
         val tintStrength: Float = 0f,
+        /** Clip-to-below: this layer shows only where the base layer below it has alpha. */
+        val clippingMask: Boolean = false,
     )
 
     /**
@@ -670,6 +1004,7 @@ class PaintEngine(
                 Compositor.LayerDraw(
                     surf, spec.opacity, spec.blendOrdinal,
                     spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
+                    spec.clippingMask,
                 ),
             )
         }
@@ -687,10 +1022,21 @@ class PaintEngine(
             Compositor.LayerDraw(
                 getOrCreateSurface(spec.surfaceId), spec.opacity, spec.blendOrdinal,
                 spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
+                spec.clippingMask,
             )
         }
         val flat = compositor.flatten(draws)
         val buffer = flat.readPixels(0, 0, canvasWidth, canvasHeight)
+        val out = IntArray(canvasWidth * canvasHeight)
+        PixelConvert.rgbaBottomUpToArgbTopDown(buffer, canvasWidth, canvasHeight, out)
+        return out
+    }
+
+    /** Reads one cel back as a top-down ARGB array (colour-range wand source). GL thread only. */
+    fun surfaceArgb(surfaceId: Long): IntArray? {
+        if (surfaceId < 0L) return null
+        val surf = surfaces[surfaceId] ?: return null
+        val buffer = surf.readPixels(0, 0, canvasWidth, canvasHeight)
         val out = IntArray(canvasWidth * canvasHeight)
         PixelConvert.rgbaBottomUpToArgbTopDown(buffer, canvasWidth, canvasHeight, out)
         return out
@@ -716,6 +1062,7 @@ class PaintEngine(
             Compositor.LayerDraw(
                 getOrCreateSurface(spec.surfaceId), spec.opacity, spec.blendOrdinal,
                 spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
+                spec.clippingMask,
             )
         }
         val flat = compositor.flatten(draws)

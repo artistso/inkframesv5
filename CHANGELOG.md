@@ -6,6 +6,18 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Added — Studio engine subsystems
+- Full 19-mode blend set (adds Linear Burn, Color Dodge, Soft Light, Hard Light, Vivid Light, Exclusion, Hue, Saturation, Color, Luminosity) across the layer panel, the GL compositor shader, the CPU `BlendMath` mirror, and the new native Vulkan compute shader. `Add` is now labelled "Linear Dodge" (same equation, same archive compatibility).
+- Flood fill gains gap closing (1–16px) for leaky line art and reference-layer targeting, threaded through `PaintEngine.floodFill` (`gapClosing`, `referenceSurfaceId`).
+- Selection mask model (rectangle/ellipse/polygon/wand, feather, expand/contract, invert), symmetry + drawing-guide geometry (mirror/radial, square/isometric/perspective/fisheye), adjustment math (Bézier response curves, tone curves, levels, HSB, Gaussian-style blur), and a QuickShape recognizer (line, arc, ellipse, rectangle, triangle, simplified polyline).
+- Layer flags for reference ink layers, alpha lock, and clipping masks — persisted in the project format (older archives decode with defaults) and exported to PSD; reference targeting, alpha-lock, and clip-to-below are all enforced by the live engine (see Phase-2 wiring below).
+- Layered PSD export writer (8-bit RGB, raw layer channels, PackBits merged composite, Adobe blend signatures) and a spritesheet packer with JSON metadata.
+- Loop-around onion skinning (`loopAround` setting): ghosts wrap around timeline ends.
+- Undo history capacity raised from 200 to 256 steps.
+- Native C++20 engine core under `native/` (sparse tiles, spline resampling, blend, selection, flood fill, LZ4 block codec, tile-delta undo ring with disk spill hook, Vulkan GLSL shaders, JNI bridge, section-9 extension interfaces) with a 141-check host test suite. Stage-gated: not yet linked into the APK; the shipping renderer remains OpenGL ES until on-device Vulkan acceptance (see `docs/STUDIO_ENGINE_AUDIT.md`).
+- Phase-2 live wiring of the studio subsystems: assisted-drawing symmetry (mirror/quad/radial) and QuickShape shape-snapping in the stroke pipeline; a selection tool (rectangle, ellipse, lasso, colour wand) with feather/expand/shrink/invert/clear operations and a marching-ants overlay that constrains strokes, fills, and adjustments; drawing-guide overlays (square, isometric, perspective fan, fisheye); fill tolerance + gap-closing + reference-ink targeting from the Layer Studio; enforced alpha-lock (destination-alpha at stroke/fill commit) and clip-to-below compositing in the GL shader; S-curve and Gaussian-blur adjustments on the active cel; loop-around onion-skin toggle.
+- `:engine-native` Gradle module promoting the C++20 core: NDK/CMake `arm64-v8a` build of `libinkframe_engine.so` packaged into the app, with the guarded `com.inkframe.vulkan.NativeEngine` JNI facade (blend count/composite, LZ4 codec, stroke resampling). The OpenGL ES renderer remains the shipping path until on-device Vulkan acceptance.
+
 ### Fixed — Canvas and timeline
 - Resizing a zoomed or rotated view keeps the same artwork point centred.
 - Frame drops cancel outside the destination radius.

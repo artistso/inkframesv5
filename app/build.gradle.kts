@@ -194,6 +194,8 @@ gradle.taskGraph.whenReady {
 dependencies {
     implementation(project(":feature-canvas"))
     implementation(project(":core-model"))
+    // Native C++20 core (arm64-v8a .so via CMake/NDK); see engine-native/build.gradle.kts.
+    implementation(project(":engine-native"))
 
     implementation(libs.androidx.core.ktx)
     implementation("androidx.activity:activity-ktx:1.9.0")

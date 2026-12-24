@@ -206,13 +206,12 @@ object WebArchiveImporter {
         WebBlendMode.DARKEN -> BlendMode.DARKEN
         WebBlendMode.LIGHTEN -> BlendMode.LIGHTEN
         WebBlendMode.DIFFERENCE -> BlendMode.DIFFERENCE
-        WebBlendMode.COLOR_DODGE,
-        WebBlendMode.COLOR_BURN,
-        WebBlendMode.HARD_LIGHT,
-        WebBlendMode.SOFT_LIGHT,
-        -> throw UnsupportedArchiveException(
-            "Blend ${mode.key} has no native compositor equivalent and was not flattened",
-        )
+        // These four used to fail closed; the native compositor now implements the
+        // full 19-mode W3C set (see BlendMath), so web archives keep their look.
+        WebBlendMode.COLOR_DODGE -> BlendMode.COLOR_DODGE
+        WebBlendMode.COLOR_BURN -> BlendMode.COLOR_BURN
+        WebBlendMode.HARD_LIGHT -> BlendMode.HARD_LIGHT
+        WebBlendMode.SOFT_LIGHT -> BlendMode.SOFT_LIGHT
     }
 
     private fun parsePaper(paper: String): RgbaColor {

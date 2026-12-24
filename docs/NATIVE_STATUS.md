@@ -43,6 +43,14 @@ The active Kotlin runtime currently includes these bounded parity slices:
 - GIF, MP4 and PNG-sequence export with paper colour and circular-canvas masking;
 - stylus tilt and orientation dynamics in `StrokeProcessor` and `CanvasView`;
 - persistent named Brush Lab presets (`BrushPresetCodec`) and persisted Circular Canvas mode with elliptical perimeter frame orbit.
+- full 19-mode W3C blend set end-to-end (layer panel, `composite.frag`, CPU `BlendMath`, native Vulkan mirrors), with a shader/kernel parity test;
+- flood-fill gap closing (1–16px morphological barrier closing) and reference-layer targeting in `FloodFill` / `PaintEngine.floodFill`;
+- selection-mask, symmetry/guide geometry, adjustment (curves/levels/HSB/blur), and QuickShape fitting subsystems in the pure Kotlin core models, unit-tested on the JVM;
+- persisted reference/alpha-lock/clipping-mask layer flags plus layered PSD export and spritesheet+JSON export writers;
+- loop-around onion skinning and a 256-step undo capacity;
+- a stage-gated C++20 native engine core under `native/` (host-tested, Vulkan GLSL + JNI included) that does not yet replace the shipping OpenGL ES renderer — see `docs/STUDIO_ENGINE_AUDIT.md` for the section-by-section audit and promotion criteria.
+- Phase-2 wiring of those subsystems into the live engine/UI: symmetry copies and QuickShape stamping in `PaintEngine` strokes, selection-clipped strokes/fills/adjustments, alpha-lock enforcement at commit, clip-to-below layers in the GL compositor (`uClip`), a selection tool (rect/ellipse/lasso/wand) with marching-ants overlay, guide overlays (square/isometric/perspective/fisheye), fill tolerance/gap-closing controls, reference/alpha-lock/clipping toggles in the Layer Studio, loop-around onion toggle, and S-curve/blur adjustments on the active cel;
+- the `:engine-native` Gradle module (NDK/CMake, arm64-v8a) packaging `libinkframe_engine.so` into the app with the `com.inkframe.vulkan.NativeEngine` JNI facade; the Vulkan swapchain itself still waits on CI SPIR-V compilation and on-device acceptance (see `native/README.md`).
 
 `.inkbrush` file import/export, Ghost Trail, canvas edge resize handles, nested radial branches, eight-node drag persistence, and final physical-tablet acceptance remain pending before public Google Play publication.
 

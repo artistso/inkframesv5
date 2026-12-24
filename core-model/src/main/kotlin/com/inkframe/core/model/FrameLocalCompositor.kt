@@ -115,5 +115,17 @@ object FrameLocalCompositor {
         "darken" to BlendMode.DARKEN,
         "lighten" to BlendMode.LIGHTEN,
         "difference" to BlendMode.DIFFERENCE,
+        "color-dodge" to BlendMode.COLOR_DODGE,
+        "color-burn" to BlendMode.COLOR_BURN,
+        "hard-light" to BlendMode.HARD_LIGHT,
+        "soft-light" to BlendMode.SOFT_LIGHT,
+        "linear-burn" to BlendMode.LINEAR_BURN,
+        "linear-dodge" to BlendMode.ADD,
+        "vivid-light" to BlendMode.VIVID_LIGHT,
+        "exclusion" to BlendMode.EXCLUSION,
+        "hue" to BlendMode.HUE,
+        "saturation" to BlendMode.SATURATION,
+        "color" to BlendMode.COLOR,
+        "luminosity" to BlendMode.LUMINOSITY,
     )
 }

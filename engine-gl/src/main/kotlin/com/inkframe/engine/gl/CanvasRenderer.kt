@@ -3,6 +3,9 @@ package com.inkframe.engine.gl
 import android.content.Context
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import com.inkframe.core.common.SelectionMask
+import com.inkframe.core.common.SymmetryMode
+import com.inkframe.core.common.Vec2
 import com.inkframe.core.common.ViewportTransform
 import com.inkframe.core.model.Brush
 import com.inkframe.core.model.RgbaColor
@@ -50,7 +53,18 @@ class CanvasRenderer(
     @Volatile var viewport: ViewportTransform = ViewportTransform.IDENTITY
 
     sealed interface EngineEvent {
-        data class Begin(val surfaceId: Long, val brush: Brush, val color: RgbaColor, val sample: InputSample) : EngineEvent
+        data class Begin(
+            val surfaceId: Long,
+            val brush: Brush,
+            val color: RgbaColor,
+            val sample: InputSample,
+            val symmetryMode: SymmetryMode = SymmetryMode.NONE,
+            val symmetryCenter: Vec2 = Vec2(0f, 0f),
+            val radialCopies: Int = 8,
+            val selectionMask: SelectionMask? = null,
+            val alphaLock: Boolean = false,
+            val quickShape: Boolean = false,
+        ) : EngineEvent
         data class Extend(val sample: InputSample) : EngineEvent
         data class ExtendBatch(val samples: List<InputSample>) : EngineEvent
         data class End(val onComplete: ((Boolean) -> Unit)? = null) : EngineEvent
@@ -170,7 +184,15 @@ class CanvasRenderer(
                 is EngineEvent.Begin -> {
                     flushCoalescedSamples()
                     noteSample(ev.sample)
-                    e.beginStroke(ev.surfaceId, ev.brush, ev.color, ev.sample)
+                    e.beginStroke(
+                        ev.surfaceId, ev.brush, ev.color, ev.sample,
+                        symmetryMode = ev.symmetryMode,
+                        symmetryCenter = ev.symmetryCenter,
+                        radialCopies = ev.radialCopies,
+                        selectionMask = ev.selectionMask,
+                        alphaLock = ev.alphaLock,
+                        quickShape = ev.quickShape,
+                    )
                 }
                 is EngineEvent.End -> {
                     flushCoalescedSamples()

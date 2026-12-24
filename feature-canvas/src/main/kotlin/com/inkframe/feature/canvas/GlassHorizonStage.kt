@@ -146,8 +146,13 @@ internal fun ClosedBetaStage(
                             state.postUiWork = { block -> view.post(block) }
                             state.onUiInvalidate = { view.post { view.requestRender() } }
                             state.postEngineWork = { block -> view.runOnEngine(block) }
-                            view.onViewportChanged = { scale, rotationRad ->
-                                view.post { state.setViewportMetrics(scale, rotationRad) }
+                            view.onViewportChanged = { scale, rotationRad, ax, ay, bx, by ->
+                                view.post { state.setViewportMetrics(scale, rotationRad, ax, ay, bx, by) }
+                            }
+                            view.onSelectionChanged = { mask ->
+                                state.setSelection(mask)
+                                state.selectionToolActive = false
+                                view.selectionActive = false
                             }
                             view.onContextRestored = { view.requestRender() }
                             view.prepareSave = state::prepareSave
@@ -170,10 +175,36 @@ internal fun ClosedBetaStage(
                         view.onLockedLayerTouch = onLockedLayerTouch
                         view.eyedropperActive = state.eyedropperActive
                         view.fillActive = state.fillActive
+                        view.selectionActive = state.selectionToolActive
+                        view.selectionShape = state.selectionShape
+                        view.wandTolerance = state.wandTolerance
                         view.setShowChecker(state.showChecker)
                         view.setCircularMask(isCircular)
                     },
                 )
+
+                // Drawing guides + selection boundary (visual only; touches pass through
+                // to the capture layer below because these canvases register no handlers).
+                if (state.guideKind != com.inkframe.core.common.GuideKind.NONE) {
+                    GuidesOverlay(
+                        kind = state.guideKind,
+                        canvasWidthPx = state.project.canvas.widthPx,
+                        canvasHeightPx = state.project.canvas.heightPx,
+                        ax = state.viewportAx, ay = state.viewportAy,
+                        bx = state.viewportBx, by = state.viewportBy,
+                        color = palette.rose,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                state.selectionMask?.let { mask ->
+                    SelectionOverlay(
+                        mask = mask,
+                        ax = state.viewportAx, ay = state.viewportAy,
+                        bx = state.viewportBx, by = state.viewportBy,
+                        color = palette.rose,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
                 if (state.celTransformActive) {
                     // Interactive on-canvas Cel Pixel Transform Gizmo (translate, pinch-scale, twist-rotate, flip H/V)

@@ -5,7 +5,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import com.inkframe.core.common.Command
+import com.inkframe.core.common.GuideKind
+import com.inkframe.core.common.SelectionMask
+import com.inkframe.core.common.SymmetryMode
 import com.inkframe.core.common.UndoStack
+import com.inkframe.core.common.Vec2
+import com.inkframe.core.model.AdjustmentMath
 import com.inkframe.core.model.ArtworkEdit
 import com.inkframe.core.model.ArtworkEditDecision
 import com.inkframe.core.model.ArtworkEditPolicy
@@ -65,6 +70,33 @@ class StudioState : ViewModel() {
 
     var onionSkin by mutableStateOf(OnionSkinSettings())
     var showOnionSettings by mutableStateOf(false)
+
+    // Assisted drawing: symmetry copies, QuickShape snap, guide overlays.
+    var symmetryMode by mutableStateOf(SymmetryMode.NONE)
+    var symmetryRadialCopies by mutableStateOf(8)
+    var quickShapeEnabled by mutableStateOf(false)
+    var guideKind by mutableStateOf(GuideKind.NONE)
+
+    // Selection: null = whole canvas. Mutated through the selection ops below so
+    // Compose recomposes; the mask instance is replaced (not edited) on each op.
+    var selectionMask by mutableStateOf<SelectionMask?>(null)
+    var selectionToolActive by mutableStateOf(false)
+    var selectionShape by mutableStateOf("RECT")
+    var wandTolerance by mutableStateOf(32)
+
+    // Flood-fill tuning (toolbar sliders).
+    var fillTolerance by mutableStateOf(24)
+    var fillGapClosing by mutableStateOf(0)
+
+    // Full canvas→view affine (ax, ay, bx, by) for guides/selection overlays.
+    var viewportAx by mutableStateOf(1f)
+        private set
+    var viewportAy by mutableStateOf(0f)
+        private set
+    var viewportBx by mutableStateOf(0f)
+        private set
+    var viewportBy by mutableStateOf(0f)
+        private set
     var isPlaying by mutableStateOf(false)
         private set
     private var playbackTicksRemaining = 1
@@ -110,11 +142,22 @@ class StudioState : ViewModel() {
 
     fun setZoom(scale: Float) { zoomPercent = (scale * 100f).toInt().coerceAtLeast(1) }
 
-    fun setViewportMetrics(scale: Float, rotationRad: Float) {
+    fun setViewportMetrics(
+        scale: Float,
+        rotationRad: Float,
+        ax: Float = viewportAx,
+        ay: Float = viewportAy,
+        bx: Float = viewportBx,
+        by: Float = viewportBy,
+    ) {
         zoomPercent = (scale * 100f).toInt().coerceAtLeast(1)
         val deg = Math.toDegrees(rotationRad.toDouble()).toFloat()
         val norm = ((deg + 180f) % 360f + 360f) % 360f - 180f
         rotationDegrees = norm
+        viewportAx = ax
+        viewportAy = ay
+        viewportBx = bx
+        viewportBy = by
     }
 
     private var recoveryRestoreClaimed = false
@@ -240,11 +283,24 @@ class StudioState : ViewModel() {
         val cel = original ?: checkNotNull(preview).cel
         refreshRenderSnapshot()
         var resolved = false
+        // Fill boundaries come from the reference (ink) layer's cel at this frame.
+        val referenceSurfaceId = scene.layers
+            .firstOrNull { it.isReference && it.id != layer.id }
+            ?.celAt(currentFrame)?.surfaceId ?: -1L
         return CanvasView.StrokeConfig(
             targetSurfaceId = cel.surfaceId,
             brush = brush,
             color = color,
             isLayerLocked = false,
+            symmetryMode = symmetryMode,
+            symmetryCenter = Vec2(project.canvas.widthPx * 0.5f, project.canvas.heightPx * 0.5f),
+            radialCopies = symmetryRadialCopies,
+            selectionMask = selectionMask,
+            alphaLock = layer.alphaLock,
+            quickShape = quickShapeEnabled,
+            fillTolerance = fillTolerance,
+            fillGapClosing = fillGapClosing,
+            fillReferenceSurfaceId = referenceSurfaceId,
             onPixelsCommitted = {
                 if (preview != null && !preview.committed) {
                     preview.committed = true
@@ -365,7 +421,10 @@ class StudioState : ViewModel() {
         for (layer in scene.layers) {
             if (!layer.visible) continue
             val cel = layer.celAt(frame) ?: continue
-            specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
+            specs += PaintEngine.LayerDrawSpec(
+                cel.surfaceId, layer.opacity, layer.blendMode.ordinal,
+                clippingMask = layer.clippingMask,
+            )
         }
         return specs
     }
@@ -376,13 +435,17 @@ class StudioState : ViewModel() {
             if (!layer.visible) continue
             if (!isPlaying && layer.id == activeLayerId) {
                 val currentSurface = (previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame))?.surfaceId
-                val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin, currentSurface) { frame ->
-                    layer.cels[frame]?.surfaceId
-                }
+                val ghosts = OnionSkinPlanner.plan(
+                    currentFrame, onionSkin, currentSurface,
+                    frameCount = scene.frameCount,
+                ) { frame -> layer.cels[frame]?.surfaceId }
                 for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
             }
             val cel = previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame) ?: continue
-            specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
+            specs += PaintEngine.LayerDrawSpec(
+                cel.surfaceId, layer.opacity, layer.blendMode.ordinal,
+                clippingMask = layer.clippingMask,
+            )
         }
         return specs
     }
@@ -766,6 +829,131 @@ class StudioState : ViewModel() {
     }
     fun setLayerBlendMode(id: String, mode: BlendMode) = undoable("Layer Blend") {
         updateScene { LayerOps.setBlendMode(it, id, mode) }
+    }
+
+    /** Reference (ink) layer: its pixels bound flood fills on other layers. */
+    fun setLayerReference(id: String, reference: Boolean) = undoable("Layer Reference") {
+        updateScene { LayerOps.setReference(it, id, reference) }
+    }
+
+    /** Alpha lock: paint/fill confined to the layer's existing silhouette. */
+    fun setLayerAlphaLock(id: String, locked: Boolean) = undoable("Layer Alpha Lock") {
+        updateScene { LayerOps.setAlphaLock(it, id, locked) }
+    }
+
+    /** Clip-to-below: layer shows only where the layer beneath it has alpha. */
+    fun setLayerClippingMask(id: String, clipping: Boolean) = undoable("Layer Clipping Mask") {
+        updateScene { LayerOps.setClippingMask(it, id, clipping) }
+    }
+
+    // ---- Selection -------------------------------------------------------------
+
+    fun setSelection(mask: SelectionMask?) {
+        selectionMask = mask?.takeIf {
+            it.width == project.canvas.widthPx && it.height == project.canvas.heightPx
+        }
+    }
+
+    fun clearSelection() {
+        selectionMask = null
+    }
+
+    fun selectAll() {
+        val m = SelectionMask(project.canvas.widthPx, project.canvas.heightPx)
+        m.fillRect(0, 0, m.width, m.height)
+        selectionMask = m
+    }
+
+    fun invertSelection() {
+        val cur = selectionMask ?: return
+        selectionMask = cur.copied().also { it.invert() }
+    }
+
+    fun featherSelection(radius: Int) {
+        val cur = selectionMask ?: return
+        selectionMask = cur.copied().also { it.feather(radius) }
+    }
+
+    fun expandSelection(radius: Int) {
+        val cur = selectionMask ?: return
+        selectionMask = cur.copied().also { it.expand(radius) }
+    }
+
+    fun contractSelection(radius: Int) {
+        val cur = selectionMask ?: return
+        selectionMask = cur.copied().also { it.contract(radius) }
+    }
+
+    private fun SelectionMask.copied(): SelectionMask =
+        SelectionMask(width, height).also { System.arraycopy(alpha, 0, it.alpha, 0, alpha.size) }
+
+    // ---- Adjustments on the active cel ------------------------------------------
+
+    /**
+     * Applies a per-pixel ARGB adjustment to the active cel on the GL thread
+     * (confined to the selection when one is active). Undoable via the engine
+     * history. Returns true when the edit was dispatched.
+     */
+    fun applyActiveAdjustment(transform: (Int) -> Int, label: String): Boolean {
+        if (refuseIfLocked(activeLayer)) return false
+        val cel = activeLayer.celAt(currentFrame) ?: run {
+            reportProblem("NOTHING TO ADJUST ON THIS FRAME")
+            return false
+        }
+        val eng = engine ?: run {
+            reportProblem("CANVAS NOT READY")
+            return false
+        }
+        val poster = postEngineWork ?: run {
+            reportProblem("CANVAS NOT READY")
+            return false
+        }
+        val surfaceId = cel.surfaceId
+        val mask = selectionMask
+        poster { gl -> if (gl === eng) gl.applyAdjustment(surfaceId, transform, label, mask) }
+        return true
+    }
+
+    fun applyActiveCurves(curves: AdjustmentMath.Curves): Boolean =
+        applyActiveAdjustment(curves::applyToArgb, "Curves")
+
+    fun applyActiveLevels(levels: AdjustmentMath.Levels): Boolean =
+        applyActiveAdjustment(levels::applyToArgb, "Levels")
+
+    /** Contrast S-curve on the luminance channel (undoable). */
+    fun applyActiveSCurve(): Boolean =
+        applyActiveAdjustment(
+            AdjustmentMath.Curves(
+                luminance = AdjustmentMath.ToneCurve(
+                    listOf(
+                        Vec2(0f, 0f), Vec2(0.25f, 0.18f), Vec2(0.5f, 0.5f),
+                        Vec2(0.75f, 0.82f), Vec2(1f, 1f),
+                    ),
+                ),
+            )::applyToArgb,
+            "S-Curve",
+        )
+
+    /** Gaussian blur on the active cel; [radius] 1..256. */
+    fun applyActiveBlur(radius: Int): Boolean {
+        if (refuseIfLocked(activeLayer)) return false
+        val cel = activeLayer.celAt(currentFrame) ?: run {
+            reportProblem("NOTHING TO BLUR ON THIS FRAME")
+            return false
+        }
+        val eng = engine ?: run {
+            reportProblem("CANVAS NOT READY")
+            return false
+        }
+        val poster = postEngineWork ?: run {
+            reportProblem("CANVAS NOT READY")
+            return false
+        }
+        val surfaceId = cel.surfaceId
+        val mask = selectionMask
+        val r = radius.coerceIn(1, 256)
+        poster { gl -> if (gl === eng) gl.applyBlur(surfaceId, r, "Blur", mask) }
+        return true
     }
 
     fun duplicateLayer(id: String) {
