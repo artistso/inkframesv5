@@ -10,7 +10,9 @@ uniform vec2 uCanvasSize;   // canvas size in pixels
 uniform vec4 uInv;          // inverse affine: (iax, iay, ibx, iby)
 uniform int uShowChecker;
 uniform int uIsCircular;
+uniform int uMirrorView;
 uniform vec3 uBackground;
+uniform vec3 uSurround;
 
 out vec4 fragColor;
 
@@ -24,13 +26,16 @@ vec3 checker(vec2 screenPx) {
 void main() {
     // Screen pixel in top-left origin (gl_FragCoord is bottom-left origin).
     vec2 vp = vec2(gl_FragCoord.x, uScreenSize.y - gl_FragCoord.y);
+    if (uMirrorView == 1) {
+        vp.x = uScreenSize.x - vp.x;
+    }
 
     // Inverse transform: canvas = (iax + i*iay) * view + (ibx + i*iby)
     vec2 cp;
     cp.x = uInv.x * vp.x - uInv.y * vp.y + uInv.z;
     cp.y = uInv.y * vp.x + uInv.x * vp.y + uInv.w;
 
-    vec3 stageMatte = vec3(0.09, 0.01, 0.07);
+    vec3 stageMatte = uSurround;
     vec2 norm = cp / uCanvasSize;
 
     bool outside = (norm.x < 0.0 || norm.x > 1.0 || norm.y < 0.0 || norm.y > 1.0);

@@ -174,6 +174,20 @@ class CanvasView(
         }
     }
 
+    fun setMirrorView(mirror: Boolean) {
+        if (renderer.mirrorView != mirror) {
+            renderer.mirrorView = mirror
+            requestRender()
+        }
+    }
+
+    fun setSurroundColor(color: RgbaColor) {
+        if (renderer.surroundColor != color) {
+            renderer.surroundColor = color
+            requestRender()
+        }
+    }
+
     @Volatile private var circularMask = false
 
     fun setCircularMask(circular: Boolean) {
@@ -637,7 +651,10 @@ class CanvasView(
         return Vec2(c1.x - c0.x, c1.y - c0.y)
     }
 
-    private fun toCanvas(vx: Float, vy: Float): Vec2 = viewport.viewToCanvas(Vec2(vx, vy))
+    private fun toCanvas(vx: Float, vy: Float): Vec2 {
+        val effX = if (renderer.mirrorView && width > 0) width - vx else vx
+        return viewport.viewToCanvas(Vec2(effX, vy))
+    }
 
     private fun toolLabel(toolType: Int): String = when (toolType) {
         MotionEvent.TOOL_TYPE_STYLUS -> "STYLUS"

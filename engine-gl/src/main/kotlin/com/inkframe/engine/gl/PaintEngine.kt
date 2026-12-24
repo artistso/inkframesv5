@@ -620,6 +620,8 @@ class PaintEngine(
         backgroundColor: RgbaColor,
         invCoeffs: FloatArray,
         isCircular: Boolean = false,
+        mirrorView: Boolean = false,
+        surroundColor: RgbaColor = Compositor.DEFAULT_SURROUND,
     ) {
         // If a stroke is wet, show a preview (cel + scratch) in place of its cel. The first
         // preview of a stroke covers the whole canvas. After that, only the rectangle the new
@@ -678,7 +680,12 @@ class PaintEngine(
             )
         }
         val flat = compositor.flatten(frameDraws, previewSurface, previewSinceStamp, previewDamage)
-        compositor.present(flat, screenW, screenH, showChecker, backgroundColor, invCoeffs, isCircular)
+        compositor.present(
+            flat, screenW, screenH, showChecker, backgroundColor, invCoeffs,
+            isCircular = isCircular,
+            mirrorView = mirrorView,
+            surroundColor = surroundColor,
+        )
     }
 
     /**

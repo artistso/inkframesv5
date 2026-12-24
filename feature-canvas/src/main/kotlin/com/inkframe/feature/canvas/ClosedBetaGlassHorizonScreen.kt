@@ -34,6 +34,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -382,10 +388,34 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 
+    LaunchedEffect(canvasView, state.mirrorViewEnabled, state.canvasSurroundColor) {
+        canvasView?.setMirrorView(state.mirrorViewEnabled)
+        canvasView?.setSurroundColor(state.canvasSurroundColor)
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.violet)
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.isAltPressed) {
+                    when (event.key) {
+                        Key.S -> {
+                            state.toggleSoloLayerView()
+                            canvasView?.requestRender()
+                            true
+                        }
+                        Key.T -> {
+                            state.toggleTraceLayerView()
+                            canvasView?.requestRender()
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
             .pointerInput(openNode) {
                 if (openNode != null) {
                     detectTapGestures { openNode = null }
@@ -957,6 +987,24 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         canvasView?.requestRender()
                     },
                     BetaAction(
+                        id = "solo",
+                        label = "SOLO",
+                        icon = ActionIconKind.ZEN_EYE,
+                        selected = state.layerViewMode == LayerViewMode.SOLO,
+                    ) {
+                        state.toggleSoloLayerView()
+                        canvasView?.requestRender()
+                    },
+                    BetaAction(
+                        id = "trace",
+                        label = "TRACE",
+                        icon = ActionIconKind.ONION_SKIN,
+                        selected = state.layerViewMode == LayerViewMode.TRACE,
+                    ) {
+                        state.toggleTraceLayerView()
+                        canvasView?.requestRender()
+                    },
+                    BetaAction(
                         id = "lock",
                         label = if (state.activeLayer.locked) "UNLOCK" else "LOCK",
                         icon = if (state.activeLayer.locked) ActionIconKind.LOCK_CLOSED else ActionIconKind.LOCK_OPEN,
@@ -1098,6 +1146,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         if (cel != null && !state.activeLayer.locked) {
                             canvasView?.applyCelTransform(surfaceId = cel.surfaceId, flipH = true)
                         }
+                    },
+                    BetaAction(
+                        id = "mirror_view",
+                        label = "MIRROR",
+                        icon = ActionIconKind.FLIP_H,
+                        selected = state.mirrorViewEnabled,
+                    ) {
+                        state.toggleMirrorView()
                     },
                     BetaAction(id = "flip_v", label = "FLIP V", icon = ActionIconKind.FLIP_V) {
                         val cel = state.activeLayer.cels[state.currentFrame]
@@ -1377,6 +1433,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             palette = palette,
             prefs = state.panelBehavior,
             onChange = { state.panelBehavior = it },
+            surroundColor = state.canvasSurroundColor,
+            onSurroundColorChange = { state.canvasSurroundColor = it },
+            radialSymmetry = state.radialSymmetry,
+            onRadialSymmetryChange = { state.radialSymmetry = it },
             onDismiss = { state.showPanelPrefs = false },
         )
     }

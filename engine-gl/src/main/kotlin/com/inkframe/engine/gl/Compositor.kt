@@ -45,7 +45,9 @@ class Compositor(context: Context, width: Int, height: Int) {
     private val pInv = GLES30.glGetUniformLocation(presentProgram, "uInv")
     private val pChecker = GLES30.glGetUniformLocation(presentProgram, "uShowChecker")
     private val pCircular = GLES30.glGetUniformLocation(presentProgram, "uIsCircular")
+    private val pMirrorView = GLES30.glGetUniformLocation(presentProgram, "uMirrorView")
     private val pBackground = GLES30.glGetUniformLocation(presentProgram, "uBackground")
+    private val pSurround = GLES30.glGetUniformLocation(presentProgram, "uSurround")
 
     // Fullscreen quad: pos.xy, uv.xy
     private val quad = floatBuffer(
@@ -227,6 +229,8 @@ class Compositor(context: Context, width: Int, height: Int) {
         backgroundColor: RgbaColor,
         invCoeffs: FloatArray,
         isCircular: Boolean = false,
+        mirrorView: Boolean = false,
+        surroundColor: RgbaColor = DEFAULT_SURROUND,
     ) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, screenW, screenH)
@@ -241,9 +245,15 @@ class Compositor(context: Context, width: Int, height: Int) {
         GLES30.glUniform4f(pInv, invCoeffs[0], invCoeffs[1], invCoeffs[2], invCoeffs[3])
         GLES30.glUniform1i(pChecker, if (showChecker) 1 else 0)
         if (pCircular >= 0) GLES30.glUniform1i(pCircular, if (isCircular) 1 else 0)
+        if (pMirrorView >= 0) GLES30.glUniform1i(pMirrorView, if (mirrorView) 1 else 0)
         GLES30.glUniform3f(pBackground, backgroundColor.r, backgroundColor.g, backgroundColor.b)
+        if (pSurround >= 0) GLES30.glUniform3f(pSurround, surroundColor.r, surroundColor.g, surroundColor.b)
 
         drawQuad(presentProgram)
+    }
+
+    companion object {
+        val DEFAULT_SURROUND = RgbaColor(0.09f, 0.01f, 0.07f, 1f)
     }
 
     private fun drawQuad(@Suppress("UNUSED_PARAMETER") program: Int) {
