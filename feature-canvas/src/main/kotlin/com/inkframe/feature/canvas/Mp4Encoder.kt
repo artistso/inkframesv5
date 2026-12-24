@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import com.inkframe.core.common.ExportMatte
 import com.inkframe.core.common.video.YuvConverter
 import com.inkframe.core.model.ExportPlanner.ExportPlan
 import java.io.File
@@ -20,8 +21,8 @@ import java.nio.ByteBuffer
  * Timing: a held frame is submitted once per exposure tick, so the video has a constant
  * frame rate with exact timestamps. That also gives the last frame its full hold, which a
  * single sample cannot express, and repeated identical frames compress to almost nothing.
- * Pixels are rendered and converted only once per authored frame. Dimensions are forced
- * even (a YUV 4:2:0 requirement) by cropping one pixel if needed.
+ * Pixels are rendered and converted only once per authored frame. The original image stays at (0, 0).
+ * The video matte fills any right or bottom padding required by the encoder.
  *
  * Must run off the main thread (callers route it through the GL/engine thread, which also
  * supplies frame pixels via `renderFrameToArgb`).
@@ -55,21 +56,17 @@ class Mp4Encoder private constructor(
 
     fun interface Progress { fun onProgress(done: Int, total: Int) }
 
-    private val width = plan.widthPx and 1.inv()   // force even
-    private val height = plan.heightPx and 1.inv()
+    private data class Target(val name: String, val width: Int, val height: Int, val color: Int, val rate: Int)
 
-    /**
-     * Renders & encodes the whole plan. [frameRenderer] maps a timeline frame index to
-     * top-down ARGB pixels (already canvas-sized; cropped to even dims here).
-     */
+    /** Encode full-size document pixels without resizing or changing the document mask. */
     fun encode(frameRenderer: (frameIndex: Int) -> IntArray, progress: Progress? = null) {
-        require(width >= 2 && height >= 2) { "Canvas too small for video: ${width}x$height" }
-
         val mime = MediaFormat.MIMETYPE_VIDEO_AVC
-        val codecName = selectEncoder(mime) ?: error("No H.264 encoder available on this device")
-        val codec = MediaCodec.createByCodecName(codecName)
-
-        val colorFormat = selectColorFormat(codec.codecInfo, mime)
+        val target = selectEncoder(mime) ?: error(
+            "No AVC encoder supports ${plan.widthPx}×${plan.heightPx} at ${plan.fps} fps. Try PNG sequence.",
+        )
+        val width = target.width
+        val height = target.height
+        val colorFormat = target.color
         val layout = when (colorFormat) {
             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar -> YuvConverter.Layout.NV12
             else -> YuvConverter.Layout.I420 // Planar (and flexible) -> I420
@@ -77,7 +74,7 @@ class Mp4Encoder private constructor(
 
         val format = MediaFormat.createVideoFormat(mime, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+            setInteger(MediaFormat.KEY_BIT_RATE, target.rate)
             setInteger(MediaFormat.KEY_FRAME_RATE, plan.fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             // Describe the YUV that YuvConverter writes. Without this, players guess BT.709 for
@@ -87,16 +84,19 @@ class Mp4Encoder private constructor(
             setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
         }
 
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        codec.start()
-
         val yuv = ByteArray(YuvConverter.bufferSize(width, height))
-        val output = Output(codec, muxerFactory())
-        var tick = 0L
+        val padding = ExportMatte.videoPadding(plan.paperArgb, plan.circular)
+        val codec = MediaCodec.createByCodecName(target.name)
+        var activeOutput: Output? = null
         try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            val output = Output(codec, muxerFactory())
+            activeOutput = output
+            var tick = 0L
             plan.frames.forEachIndexed { index, pf ->
-                val argb = cropToEven(frameRenderer(pf.frameIndex))
-                YuvConverter.convert(argb, width, height, layout, yuv, plan.paperArgb)
+                YuvConverter.convert(frameRenderer(pf.frameIndex), width, height, layout, yuv,
+                    padding, plan.widthPx, plan.heightPx)
                 repeat(pf.exposureTicks) {
                     submit(codec, output, yuv, tickToUs(tick), flags = 0)
                     tick++
@@ -109,7 +109,7 @@ class Mp4Encoder private constructor(
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }
-            output.close()
+            activeOutput?.close()
         }
     }
 
@@ -185,19 +185,21 @@ class Mp4Encoder private constructor(
 
     private enum class Drained { NOTHING, MORE, END }
 
-    /** Crops a canvas-sized ARGB frame down to the even [width]×[height] if needed. */
-    private fun cropToEven(src: IntArray): IntArray {
-        if (width == plan.widthPx && height == plan.heightPx) return src
-        val out = IntArray(width * height)
-        for (y in 0 until height) {
-            System.arraycopy(src, y * plan.widthPx, out, y * width, width)
-        }
-        return out
-    }
-
-    private fun selectEncoder(mime: String): String? {
+    private fun selectEncoder(mime: String): Target? {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        return list.codecInfos.firstOrNull { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }?.name
+        return list.codecInfos.mapNotNull { info ->
+            if (!info.isEncoder || info.supportedTypes.none { it.equals(mime, true) }) return@mapNotNull null
+            runCatching {
+                val video = checkNotNull(info.getCapabilitiesForType(mime).videoCapabilities)
+                val w = YuvConverter.paddedDimension(plan.widthPx, video.widthAlignment,
+                    video.supportedWidths.lower, video.supportedWidths.upper)
+                val h = YuvConverter.paddedDimension(plan.heightPx, video.heightAlignment,
+                    video.supportedHeights.lower, video.supportedHeights.upper)
+                YuvConverter.bufferSize(w, h)
+                check(video.areSizeAndRateSupported(w, h, plan.fps.toDouble()))
+                Target(info.name, w, h, selectColorFormat(info, mime), video.bitrateRange.clamp(bitRate))
+            }.getOrNull()
+        }.minByOrNull { it.width.toLong() * it.height }
     }
 
     private fun selectColorFormat(info: MediaCodecInfo, mime: String): Int {
@@ -210,8 +212,7 @@ class Mp4Encoder private constructor(
         for (want in preferred) {
             if (caps.colorFormats.any { it == want }) return want
         }
-        // Fall back to the first format the encoder reports.
-        return caps.colorFormats.firstOrNull() ?: MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+        error("AVC encoder has no YUV420 input")
     }
 
     private companion object {

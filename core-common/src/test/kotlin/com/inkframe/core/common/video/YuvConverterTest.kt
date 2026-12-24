@@ -1,5 +1,6 @@
 package com.inkframe.core.common.video
 
+import com.inkframe.core.common.ExportMatte
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -136,5 +137,51 @@ class YuvConverterTest {
         assertEquals(((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128, out[4].toInt() and 0xFF)
         assertEquals(((112 * r - 94 * g - 18 * b + 128) shr 8) + 128, out[5].toInt() and 0xFF)
         assertEquals("clear pixel shows white paper", 235, out[3].toInt() and 0xFF)
+    }
+
+    @Test fun oddDocumentKeepsLastRowAndColumnAndPadsWithPaper() {
+        val source = IntArray(513 * 511) { i ->
+            if (i % 513 == 512 || i / 513 == 510) 0xff000000.toInt() else -1
+        }
+        val original = source.copyOf()
+        val paper = 0xffff0000.toInt()
+        for (width in listOf(514, 528)) for (layout in YuvConverter.Layout.values()) {
+            val bytes = ByteArray(YuvConverter.bufferSize(width, 512))
+            YuvConverter.convert(source, width, 512, layout, bytes, paper, 513, 511)
+            for (y in 0..511) for (x in 0 until width) {
+                val expected = when {
+                    x >= 513 || y >= 511 -> 82
+                    x == 512 || y == 510 -> 16
+                    else -> 235
+                }
+                assertEquals(expected, u(bytes[y * width + x]))
+            }
+        }
+        assertTrue(source.contentEquals(original))
+    }
+
+    @Test fun circleUsesOriginalEllipseAndExtendsItsBlackSurround() {
+        val paper = 0xffff0000.toInt()
+        val frame = IntArray(513 * 511)
+        ExportMatte.apply(frame, 513, 511, ExportMatte.Mode.OPAQUE, paper, circular = true)
+        val result = ByteArray(YuvConverter.bufferSize(528, 512))
+        YuvConverter.convert(frame, 528, 512, YuvConverter.Layout.I420, result,
+            ExportMatte.videoPadding(paper, true), 513, 511)
+        assertEquals(16, u(result[0]))
+        assertEquals(82, u(result[255 * 528 + 512]))
+        assertEquals(16, u(result[255 * 528 + 513]))
+        assertEquals(82, u(result[510 * 528 + 256]))
+        assertEquals(16, u(result[511 * 528 + 256]))
+        assertEquals(paper, ExportMatte.videoPadding(paper, false))
+    }
+
+    @Test fun alignmentBoundsAndBufferOverflowAreCheckedBeforeAllocation() {
+        assertEquals(514, YuvConverter.paddedDimension(513, 2, 2, 4096))
+        assertEquals(528, YuvConverter.paddedDimension(513, 16, 2, 4096))
+        assertEquals(512, YuvConverter.paddedDimension(512, 16, 2, 4096))
+        assertEquals(16, YuvConverter.paddedDimension(1, 2, 16, 4096))
+        assertTrue(runCatching { YuvConverter.paddedDimension(513, 16, 2, 520) }.isFailure)
+        assertTrue(runCatching { YuvConverter.paddedDimension(Int.MAX_VALUE, 2, 2, Int.MAX_VALUE) }.isFailure)
+        assertTrue(runCatching { YuvConverter.bufferSize(65536, 65536) }.isFailure)
     }
 }

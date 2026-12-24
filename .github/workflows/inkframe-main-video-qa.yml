@@ -1,0 +1,83 @@
+name: InkFrame main MP4 edges QA
+on:
+  push:
+    branches: [qa/inkframe-main-video-edges-20261224]
+permissions:
+  contents: read
+jobs:
+  pre-push:
+    name: test lint assemble
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android API 36
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
+          sdkmanager --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Native boundary
+        run: python3 tools/check_native_boundary.py
+
+      - name: Test, lint, and assemble debug
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew test :app:lintDebug :app:assembleDebug :app:compileReleaseKotlin :core-model:legacyWebTest \
+            --stacktrace --console=plain
+
+      - name: Verify debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/debug/*.apk)
+          if (( ${#apks[@]} != 1 )); then
+            echo "expected one debug apk, found ${#apks[@]}" >&2
+            printf '%s\n' "${apks[@]:-}" >&2
+            exit 1
+          fi
+          APK="${apks[0]}"
+          test -s "$APK"
+          BT="${ANDROID_HOME}/build-tools/35.0.0"
+          BADGING="$RUNNER_TEMP/debug-badging.txt"
+          "$BT/aapt" dump badging "$APK" | tee "$BADGING"
+          grep -F "package: name='com.inkframe.studio'" "$BADGING"
+          if "$BT/aapt" dump xmltree "$APK" AndroidManifest.xml | grep -Fq 'android.permission.INTERNET'; then
+            echo 'Debug APK unexpectedly requests INTERNET.' >&2
+            exit 1
+          fi
+          if unzip -l "$APK" | grep -Eq 'assets/index\.html|assets/brush-engine-v2/|\.js$|\.html$'; then
+            echo 'Debug APK unexpectedly packages retired web assets.' >&2
+            exit 1
+          fi
+          abis="$(unzip -l "$APK" | grep -oE 'lib/[^/]+/' | sort -u || true)"
+          if [[ -n "$abis" ]]; then
+            echo "$abis"
+            echo "$abis" | grep -qx 'lib/arm64-v8a/' || {
+              echo 'Debug APK is missing lib/arm64-v8a.' >&2
+              exit 1
+            }
+          fi
+          cp "$APK" "$RUNNER_TEMP/app-debug.apk"
+          sha256sum "$APK" | awk '{print $1}' > "$RUNNER_TEMP/debug-apk.sha256"

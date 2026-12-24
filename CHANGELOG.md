@@ -6,6 +6,9 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Fixed — Video export
+- Preserve the last row and column of odd-sized artwork. MP4 fills any required right and bottom padding with the project paper color for rectangles and the existing black surround for circles.
+
 ### Fixed — Canvas and timeline
 - Resizing a zoomed or rotated view keeps the same artwork point centred.
 - Frame drops cancel outside the destination radius.

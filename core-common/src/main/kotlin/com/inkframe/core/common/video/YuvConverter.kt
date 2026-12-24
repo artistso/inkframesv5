@@ -30,10 +30,24 @@ object YuvConverter {
     }
 
     /** Bytes needed for a [width]×[height] YUV 4:2:0 frame (any layout). */
-    fun bufferSize(width: Int, height: Int): Int = width * height * 3 / 2
+    fun bufferSize(width: Int, height: Int): Int {
+        require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
+        val pixels = width.toLong() * height
+        require(pixels + pixels / 2 <= Int.MAX_VALUE) { "Video frame exceeds buffer limits" }
+        return (pixels + pixels / 2).toInt()
+    }
+
+    /** Smallest device-supported multiple of both chroma block size and codec alignment. */
+    fun paddedDimension(pixels: Int, alignment: Int, min: Int, max: Int): Int {
+        require(pixels > 0 && alignment > 0 && min in 1..max)
+        val step = if (alignment % 2 == 0) alignment.toLong() else 2L * alignment
+        val result = ((maxOf(pixels, min) + step - 1L) / step) * step
+        require(result <= max) { "Padded dimension exceeds encoder limit" }
+        return result.toInt()
+    }
 
     /**
-     * Converts [argb] (top-down, row-major, size width*height) into [out] using [layout].
+     * Converts a top-down [sourceWidth] by [sourceHeight] image, padding right and bottom with paper.
      * Transparent pixels are composited over [backgroundArgb] (alpha ignored on it).
      */
     fun convert(
@@ -43,10 +57,12 @@ object YuvConverter {
         layout: Layout,
         out: ByteArray,
         backgroundArgb: Int = 0xFFFFFFFF.toInt(),
+        sourceWidth: Int = width,
+        sourceHeight: Int = height,
     ) {
-        require(width % 2 == 0 && height % 2 == 0) { "YUV420 needs even dimensions ($width×$height)" }
-        require(argb.size == width * height) { "argb size ${argb.size} != ${width}x$height" }
-        require(out.size >= bufferSize(width, height)) { "out too small: ${out.size}" }
+        require(out.size >= bufferSize(width, height)) { "Video buffer too small" }
+        require(sourceWidth in 1..width && sourceHeight in 1..height &&
+            argb.size.toLong() == sourceWidth.toLong() * sourceHeight) { "Invalid source dimensions" }
 
         val bgR = (backgroundArgb shr 16) and 0xFF
         val bgG = (backgroundArgb shr 8) and 0xFF
@@ -66,8 +82,11 @@ object YuvConverter {
             while (x < width) {
                 var rSum = 0; var gSum = 0; var bSum = 0
                 for (k in 0 until 4) {
-                    val p = (y + (k shr 1)) * width + x + (k and 1)
-                    val c = argb[p]
+                    val px = x + (k and 1)
+                    val py = y + (k shr 1)
+                    val p = py * width + px
+                    // Apply the document mask before padding. Alpha zero resolves to paper below.
+                    val c = if (px < sourceWidth && py < sourceHeight) argb[py * sourceWidth + px] else 0
                     val a = c ushr 24
                     var r = (c shr 16) and 0xFF
                     var g = (c shr 8) and 0xFF

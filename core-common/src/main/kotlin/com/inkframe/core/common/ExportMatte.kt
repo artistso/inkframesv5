@@ -25,6 +25,9 @@ object ExportMatte {
 
     private const val OPAQUE_BLACK = 0xFF000000.toInt()
 
+    /** Padding is outside the document. Continue the video mask instead of adding a paper stripe. */
+    fun videoPadding(paperArgb: Int, circular: Boolean): Int = if (circular) OPAQUE_BLACK else paperArgb
+
     /** Alpha at or below this is treated as clear by [Mode.BINARY_ALPHA]. */
     const val CLEAR_ALPHA_MAX = 8
 
