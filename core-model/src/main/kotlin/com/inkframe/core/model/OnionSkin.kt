@@ -70,14 +70,14 @@ object OnionSkinPlanner {
         currentFrame: Int,
         settings: OnionSkinSettings,
         surfaceAt: (frame: Int) -> Long?,
-    ): List<OnionGhost> = plan(currentFrame, settings, surfaceAt(currentFrame), surfaceAt)
+    ): List<OnionGhost> = plan(currentFrame, settings, surfaceAt(currentFrame), surfaceAt = surfaceAt)
 
     fun plan(
         currentFrame: Int,
         settings: OnionSkinSettings,
         currentSurfaceId: Long?,
-        surfaceAt: (frame: Int) -> Long?,
         frameCount: Int = 0,
+        surfaceAt: (frame: Int) -> Long?,
     ): List<OnionGhost> {
         if (!settings.enabled) return emptyList()
         val ghosts = ArrayList<OnionGhost>()

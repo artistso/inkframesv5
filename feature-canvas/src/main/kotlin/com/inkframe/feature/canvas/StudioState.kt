@@ -435,9 +435,10 @@ class StudioState : ViewModel() {
             if (!layer.visible) continue
             if (!isPlaying && layer.id == activeLayerId) {
                 val currentSurface = (previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame))?.surfaceId
-                val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin, currentSurface, { frame ->
-                    layer.cels[frame]?.surfaceId
-                }, frameCount = scene.frameCount)
+                val ghosts = OnionSkinPlanner.plan(
+                    currentFrame, onionSkin, currentSurface,
+                    frameCount = scene.frameCount,
+                ) { frame -> layer.cels[frame]?.surfaceId }
                 for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
             }
             val cel = previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame) ?: continue

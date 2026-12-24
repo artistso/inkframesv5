@@ -35,14 +35,17 @@ class SpritesheetAndLayerFlagsTest {
         val json = parseJson(
             SpritesheetExporter.metadataJson(sheet, frameDurationsMs = listOf(100, 200)),
         )
-        assertEquals("spritesheet.png", json["image"].asString())
-        assertEquals(4, json["width"].asInt())
-        assertEquals(2, json["height"].asInt())
-        val entries = json["frames"].let { (it as JsonValue.Arr).items }
+        val root = json as JsonValue.Obj
+        assertEquals("spritesheet.png", root.entries.getValue("image").asString())
+        assertEquals(4, root.entries.getValue("width").asInt())
+        assertEquals(2, root.entries.getValue("height").asInt())
+        val entries = (root.entries.getValue("frames") as JsonValue.Arr).items
         assertEquals(2, entries.size)
-        assertEquals(100, entries[0]["durationMs"].asInt())
-        assertEquals(200, entries[1]["durationMs"].asInt())
-        assertEquals(2, entries[1]["x"].asInt())
+        fun field(index: Int, key: String): JsonValue =
+            (entries[index] as JsonValue.Obj).entries.getValue(key)
+        assertEquals(100, field(0, "durationMs").asInt())
+        assertEquals(200, field(1, "durationMs").asInt())
+        assertEquals(2, field(1, "x").asInt())
     }
 
     private fun sceneWithFlags(): Scene {
