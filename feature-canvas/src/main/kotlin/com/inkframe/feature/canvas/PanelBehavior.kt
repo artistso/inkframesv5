@@ -103,3 +103,32 @@ object PanelSnapper {
         return snappedX to snappedY
     }
 }
+
+/**
+ * Canonical Actions sheet tabs, each with its own accent color.
+ */
+enum class ActionsTab(val label: String, val accentHex: Long) {
+    ADD("Add", 0xFFFF8A5C),
+    CANVAS("Canvas", 0xFF4DF3FF),
+    SHARE("Share", 0xFF6EE7A8),
+    VIDEO("Video", 0xFFFF5CA8),
+    PREFS("Prefs", 0xFFFFD166),
+    HELP("Help", 0xFF7FB2FF),
+    PLUGINS("Plugins", 0xFFB794F6),
+}
+
+/**
+ * Individually switchable interface look, notices, video, and plugin options.
+ */
+data class InterfacePrefs(
+    val uiScaleFactor: Float = 1.0f,
+    val showUndoRedoNotices: Boolean = true,
+    val frostedGlassSliders: Boolean = true,
+    val coloredBrushPreviews: Boolean = true,
+    val lassoFillEnabled: Boolean = false,
+    val timeLapseRecording: Boolean = true,
+    val pluginsEnabled: Boolean = true,
+    val activeActionsTab: ActionsTab = ActionsTab.PLUGINS,
+) {
+    fun withScale(scale: Float): InterfacePrefs = copy(uiScaleFactor = scale.coerceIn(0.8f, 1.35f))
+}

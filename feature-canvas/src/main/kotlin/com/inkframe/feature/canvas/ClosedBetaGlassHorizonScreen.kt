@@ -410,6 +410,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                             canvasView?.requestRender()
                             true
                         }
+                        Key.F -> {
+                            state.toggleLassoFill()
+                            true
+                        }
                         else -> false
                     }
                 } else {
@@ -1196,6 +1200,15 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         openNode = null
                         state.showPanelPrefs = true
                     },
+                    BetaAction(
+                        id = "actions_menu",
+                        label = "MENU",
+                        icon = ActionIconKind.INFO,
+                        selected = state.showActionsSheet,
+                    ) {
+                        openNode = null
+                        state.showActionsSheet = true
+                    },
                 ),
                 baseX = rightX,
                 baseY = topStart + step,
@@ -1438,6 +1451,26 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             radialSymmetry = state.radialSymmetry,
             onRadialSymmetryChange = { state.radialSymmetry = it },
             onDismiss = { state.showPanelPrefs = false },
+        )
+    }
+
+    if (state.showActionsSheet) {
+        GlassActionsSheet(
+            state = state,
+            palette = palette,
+            onImport = { openLauncher.launch(arrayOf("*/*")) },
+            onAddLayer = {
+                state.addLayer()
+                canvasView?.requestRender()
+            },
+            onAddFrame = { navigate.insert() },
+            onExportPng = { launchExport(ExportManager.ExportFormat.PNG_SEQUENCE) },
+            onExportGif = { launchExport(ExportManager.ExportFormat.GIF) },
+            onExportVideo = { launchExport(ExportManager.ExportFormat.MP4) },
+            onOpenHelp = { showHelp = true },
+            onOpenAbout = { showAbout = true },
+            onRequestRender = { canvasView?.requestRender() },
+            onDismiss = { state.showActionsSheet = false },
         )
     }
 

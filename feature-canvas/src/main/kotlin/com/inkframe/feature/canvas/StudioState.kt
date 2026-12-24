@@ -68,6 +68,8 @@ class StudioState : ViewModel() {
     var collapsedDepthGroups by mutableStateOf(emptySet<DepthGroup>())
         private set
     var panelBehavior by mutableStateOf(PanelBehaviorPrefs())
+    var interfacePrefs by mutableStateOf(InterfacePrefs())
+    var showActionsSheet by mutableStateOf(false)
     var showPanelPrefs by mutableStateOf(false)
     var popupPaletteOpen by mutableStateOf(false)
     var popupPaletteAnchorX by mutableStateOf(0f)
@@ -1182,6 +1184,11 @@ class StudioState : ViewModel() {
 
     fun toggleMirrorView() {
         mirrorViewEnabled = !mirrorViewEnabled
+    }
+
+    fun toggleLassoFill() {
+        interfacePrefs = interfacePrefs.copy(lassoFillEnabled = !interfacePrefs.lassoFillEnabled)
+        statusMessage = if (interfacePrefs.lassoFillEnabled) "Lasso fill on (Alt+F)" else "Lasso fill off"
     }
 
     companion object {
