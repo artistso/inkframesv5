@@ -5,9 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -418,27 +416,23 @@ internal fun ClosedBetaFrameBoard(
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     if (draggingIndex != -1) return@awaitEachGesture
-                                    val start = awaitTouchSlopOrCancellation(down.id) { change, _ ->
-                                        if (change.id == down.id && draggingIndex == -1) change.consume()
-                                    } ?: return@awaitEachGesture
-                                    if (state.isPlaying) state.stop()
-                                    draggingIndex = index
-                                    // Keep the original grab offset, including travel before touch slop.
-                                    dragDelta = start.position - down.position
-                                    dropIndex = targets.target(slot, dragDelta.x, dragDelta.y) ?: -1
                                     try {
-                                        val released = drag(start.id) { change ->
-                                            change.consume()
-                                            dragDelta += change.position - change.previousPosition
-                                            dropIndex = targets.target(slot, dragDelta.x, dragDelta.y) ?: -1
+                                        val destination = dragFrameMarker(
+                                            down, state, slot, targets, { draggingIndex == -1 },
+                                        ) { delta, target ->
+                                            draggingIndex = index
+                                            dragDelta = delta
+                                            dropIndex = target ?: -1
                                         }
-                                        if (released && dropIndex >= 0 && state.scene.frameCount == frameCount) {
-                                            moveFrame(index, firstFrame + dropIndex)
+                                        if (destination != null && state.scene.frameCount == frameCount) {
+                                            moveFrame(index, firstFrame + destination)
                                         }
                                     } finally {
-                                        draggingIndex = -1
-                                        dropIndex = -1
-                                        dragDelta = Offset.Zero
+                                        if (draggingIndex == index) {
+                                            draggingIndex = -1
+                                            dropIndex = -1
+                                            dragDelta = Offset.Zero
+                                        }
                                     }
                                 }
                             }
@@ -611,14 +605,7 @@ internal fun FloatingGlassTimeline(
                 .height(26.dp)
                 .pointerInput(state, track) {
                     awaitEachGesture {
-                        val down = awaitFirstDown()
-                        down.consume()
-                        if (state.isPlaying) state.stop()
-                        track.seek(down.position.x, size.width.toFloat(), state.currentFrame)?.let(seek)
-                        drag(down.id) { change ->
-                            change.consume()
-                            track.seek(change.position.x, size.width.toFloat(), state.currentFrame)?.let(seek)
-                        }
+                        scrubFrames(awaitFirstDown(), state, track, seek)
                     }
                 },
             contentAlignment = Alignment.CenterStart,

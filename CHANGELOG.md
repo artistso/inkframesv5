@@ -6,6 +6,9 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Workspace timeline
+- Use the actual release position for frame drops and the floating scrub rail. Lifting away cancels a previewed move. Interrupted drags and project changes cannot commit an old drop.
+
 ### Workspace export
 - Keep the full sheet in MP4, including odd-sized edges. Add only the right and bottom padding required by the encoder, using the same white matte as transparent pixels.
 - Keep GIF timing aligned with the animation by rounding cumulative exposure times. Preserve each held tick in PNG sequences.
