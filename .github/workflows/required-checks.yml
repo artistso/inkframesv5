@@ -60,10 +60,12 @@ jobs:
           if (( status != 0 )); then
             python3 - "$RUNNER_TEMP/gradle.log" <<'PYEOF'
           import re, sys
-          lines = open(sys.argv[1], errors="replace").read().splitlines()
+          raw = open(sys.argv[1], errors="replace").read()
+          raw = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+          lines = raw.splitlines()
           emitted = 0
           for ln in lines:
-              m = re.match(r"e: (?:file://)?(\S+?):(\d+):(\d+): (.*)", ln)
+              m = re.search(r"e: (?:file://)?(\S+?\.kt):(\d+):(\d+): (.*)", ln)
               if m and emitted < 40:
                   path, line, _col, msg = m.groups()
                   path = path.rsplit("/inkframesv5/", 1)[-1]

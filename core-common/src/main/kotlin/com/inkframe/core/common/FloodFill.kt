@@ -94,8 +94,12 @@ object FloodFill {
                 null
             }
 
+        val mask = selectionMask?.takeIf { it.width == width && it.height == height }
+        if (mask != null && mask[seedX, seedY] < 128) return FillResult(false, 0, 0, 0, 0, 0)
+
         fun passable(index: Int): Boolean {
             if (argb[index] == fillArgb) return false // already filled this pass
+            if (mask != null && mask.alpha[index].toInt() and 0xFF < 128) return false
             // With gap closing active the closed barrier decides passability
             // outright: a matching-colour pixel inside the bridged barrier (the
             // white gap in black line art) must stay blocked, or the fill leaks
@@ -121,13 +125,13 @@ object FloodFill {
             val rowBase = py * width
 
             // Skip if this pixel was already handled.
-            if (!matches(argb[rowBase + px])) continue
+            if (!passable(rowBase + px)) continue
 
             // Expand left and right to find the span bounds.
             var left = px
-            while (left - 1 >= 0 && matches(argb[rowBase + left - 1])) left--
+            while (left - 1 >= 0 && passable(rowBase + left - 1)) left--
             var right = px
-            while (right + 1 < width && matches(argb[rowBase + right + 1])) right++
+            while (right + 1 < width && passable(rowBase + right + 1)) right++
 
             // Fill the span and record dirty bounds.
             for (x in left..right) {
