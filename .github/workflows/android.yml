@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
-          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;25.2.9519653" "cmake;3.22.1" "ndk;25.2.9519653" "cmake;3.22.1"
+          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
       - name: Compile release Kotlin and run tests
@@ -158,7 +158,7 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
-          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;25.2.9519653" "cmake;3.22.1" "ndk;25.2.9519653" "cmake;3.22.1"
+          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
       - name: Generate stable public QA signing identity
@@ -353,7 +353,7 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
-          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;25.2.9519653" "cmake;3.22.1" "ndk;25.2.9519653" "cmake;3.22.1"
+          sdkmanager --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
       - name: Restore permanent InkFrame signing key

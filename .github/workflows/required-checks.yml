@@ -39,7 +39,7 @@ jobs:
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?ANDROID_HOME is not set}}"
           sdkmanager --sdk_root="$SDK_ROOT" --install \
-            "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;25.2.9519653" "cmake;3.22.1" "ndk;25.2.9519653" "cmake;3.22.1"
+            "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;25.2.9519653" "cmake;3.22.1"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -71,6 +71,11 @@ jobs:
                   path = path.rsplit("/inkframesv5/", 1)[-1]
                   print(f"::error file={path},line={line}::{msg}")
                   emitted += 1
+          if emitted == 0:
+              for ln in lines:
+                  if ".kt:" in ln and emitted < 40:
+                      print(f"::error::{ln.strip()}")
+                      emitted += 1
           if emitted == 0:
               for ln in lines:
                   if re.search(r"(FAILED|What went wrong|Execution failed|error:|Exception)", ln) and emitted < 40:
