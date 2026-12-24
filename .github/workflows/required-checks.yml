@@ -52,8 +52,18 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x ./gradlew
+          set +e
           ./gradlew test :app:lintDebug :app:assembleDebug :core-model:legacyWebTest \
-            --stacktrace --console=plain
+            --stacktrace --console=plain 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if (( status != 0 )); then
+            {
+              echo "### Gradle failure excerpt"
+              grep -E "^e: |error:|FAILED|What went wrong|Execution failed" -A 3 "$RUNNER_TEMP/gradle.log" | head -n 160 || true
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Verify debug APK
         shell: bash
