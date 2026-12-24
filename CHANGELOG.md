@@ -6,6 +6,14 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Workspace creative tools
+
+- Save and share named Brush Lab presets as .inkbrush files. Mix RGB or hex colors and pin favorites.
+- Import an image as a new layer. Flip authored cels horizontally or vertically, cut with confirmation, rename projects and export the current frame as a transparent PNG.
+- Open nested timing, brush and action menus. Detach shortcuts and retain their positions across display sizes.
+- Preview cyan trails during drawing or playback. Save onion, trail and checkerboard choices locally.
+- Keep the previous autosave and access it through Gallery → Recover. Fall back to it when the newest file is missing or fails initial archive checks.
+
 ### Workspace timeline
 - Use the actual release position for frame drops and the floating scrub rail. Lifting away cancels a previewed move. Interrupted drags and project changes cannot commit an old drop.
 

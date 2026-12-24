@@ -36,6 +36,13 @@ object ExportPlanner {
         }
     }
 
+    /** One drawing, independent of its exposure and the animation's in/out points. */
+    fun still(scene: Scene, canvas: CanvasSpec, index: Int): ExportPlan {
+        require(index in 0 until scene.frameCount)
+        return ExportPlan(canvas.widthPx, canvas.heightPx, canvas.fps,
+            listOf(PlannedFrame(index, (1000 / canvas.fps).coerceAtLeast(1), 1, 1)), false)
+    }
+
     /** Which frames of a scene to export. */
     enum class Range { PLAYBACK, ALL }
 

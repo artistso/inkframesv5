@@ -78,8 +78,12 @@ internal data class BetaAction(
     val selected: Boolean = false,
     val color: Color? = null,
     val onLongClick: (() -> Unit)? = null,
-    val onClick: () -> Unit,
+    val navigation: Boolean = false,
+    val children: List<BetaAction> = emptyList(),
+    val onClick: (() -> Unit)? = null,
 ) {
+    init { require(children.isEmpty() == (onClick != null)) }
+
     fun stableKey(node: BetaNode, index: Int): String =
         "${node.name}_${if (id.isNotBlank()) id else "${label}_$index"}"
 }
@@ -324,8 +328,13 @@ internal fun ClosedBetaNode(
         (currentCenterY + offset.y).coerceIn(safeTop, (workspaceH - safeBottom).coerceAtLeast(safeTop)) - currentCenterY,
     )
 
-    val attachedIndices = remember(actions, detachedOffsetsPx, node) {
-        actions.indices.filter { idx -> !detachedOffsetsPx.containsKey(actions[idx].stableKey(node, idx)) }
+    var route by remember(node, open) { mutableStateOf(emptyList<String>()) }
+    androidx.activity.compose.BackHandler(enabled = open && route.isNotEmpty()) {
+        route = route.dropLast(1)
+    }
+    val page = radialPage(actions, route) { route = it }
+    val attachedIndices = page.indices.filter { idx ->
+        !detachedOffsetsPx.containsKey(page[idx].stableKey(node, idx))
     }
 
     Box(
@@ -382,7 +391,7 @@ internal fun ClosedBetaNode(
 
             // 2. Attached feature pucks opening toward available space
             attachedIndices.forEachIndexed { slot, actionIndex ->
-                val action = actions[actionIndex]
+                val action = page[actionIndex]
                 val actionKey = action.stableKey(node, actionIndex)
                 val target = targets.getOrNull(slot) ?: return@forEachIndexed
                 val childScale = 0.36f + 0.64f * openProgress
@@ -404,7 +413,7 @@ internal fun ClosedBetaNode(
         }
 
         // 3. Detached feature pucks stay independently pinned on screen when the menu closes.
-        actions.forEachIndexed { actionIndex, action ->
+        actions.radialLeaves().forEachIndexed { actionIndex, action ->
             val actionKey = action.stableKey(node, actionIndex)
             val detachedOff = detachedOffsetsPx[actionKey]
             if (detachedOff != null) {
@@ -437,7 +446,7 @@ internal fun ClosedBetaNode(
 
         // Clear persistent uppercase label right below the concave puck
         Text(
-            text = node.label,
+            text = if (route.isEmpty()) node.label else route.last().uppercase(),
             color = Color.White.copy(alpha = 0.92f),
             fontSize = 8.5.sp,
             fontWeight = FontWeight.Black,
@@ -489,6 +498,7 @@ internal fun ClosedBetaKid(
                 .clip(CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 88.dp)
                 .pointerInput(action.id, detached, reattachThresholdPx) {
+                    if (action.navigation) return@pointerInput
                     var origin = Offset.Zero
                     detectDragGestures(
                         onDragStart = {
@@ -512,7 +522,7 @@ internal fun ClosedBetaKid(
                     )
                 }
                 .combinedClickable(
-                    onClick = action.onClick,
+                    onClick = checkNotNull(action.onClick),
                     onLongClick = action.onLongClick,
                 ),
             contentAlignment = Alignment.Center,

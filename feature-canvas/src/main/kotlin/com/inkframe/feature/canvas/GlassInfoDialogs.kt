@@ -103,32 +103,37 @@ internal fun GlassQuickHelpDialog(
     ) {
         InfoBlock(
             heading = "DRAWING & S PEN",
-            body = "Draw with finger or S Pen. Pressure controls size/flow and tilt/orientation modulates calligraphic brushes. Flip or press hardware eraser to erase without switching tools. Open Brush Lab from the top pill or right rail.",
+            body = "Draw with finger or S Pen. Pressure controls size/flow and tilt/orientation modulates calligraphic brushes. Flip or press hardware eraser to erase without switching tools. Go to Tools → Brush → Lab to tune a brush, save a named preset or exchange .inkbrush files.",
             palette = palette,
         )
         InfoBlock(
             heading = "MULTI-FINGER GESTURES",
-            body = "Pinch and drag with two fingers to pan and zoom. Quick two-finger tap undoes the last stroke; quick three-finger tap redoes.",
+            body = "Pinch, pan or rotate the whole sheet with two fingers. The frame board stays in reach at the edges. Tap with two fingers to undo a stroke or three to redo.",
             palette = palette,
         )
         InfoBlock(
             heading = "FRAMES & TIMING",
-            body = "Tap any slot on the perimeter frame board or drag across the bottom scrub rail. Use TIMING to adjust holds (1–8), apply Twos, Reverse and Ping-Pong, or open PREVIEW for FPS, loop range and onion skin controls.",
+            body = "Tap a perimeter marker or drag the scrub rail. Frames → Cels offers copy, cut, paste and duplicate. Frames → Timing sets holds, FPS, playback range and cycles. Open Studio there to adjust onion skin and the cyan Ghost Trail.",
+            palette = palette,
+        )
+        InfoBlock(
+            heading = "COLOR & SHORTCUTS",
+            body = "Color → Mix accepts RGB or hex. Pin up to 12 favorite colors. Drag a command away to keep it handy, then drag it back to its parent to return it. Studio → Reset UI restores the layout.",
             palette = palette,
         )
         InfoBlock(
             heading = "LAYERS & ARTWORK",
-            body = "Open Layers → Stack to select, rename, reorder, lock, hide, blend and adjust a layer. Locked and hidden layers cannot receive paint, erase or fill. Destructive cel, frame and layer edits ask before replacing artwork.",
+            body = "Open Layers → Stack to select, rename, reorder, lock, hide, blend and adjust a layer. Layers → Image adds a picture on its own layer at the selected frame. Select → Flip mirrors an authored cel. Unlock and show the layer before editing.",
             palette = palette,
         )
         InfoBlock(
             heading = "HISTORY",
-            body = "Open History for document Undo/Redo (frames, holds, layers and cels). Brush Undo/Redo remains separate; new pixel changes discard document redo. History belongs to the open project session.",
+            body = "Open History for document Undo/Redo (frames, holds, layers and cels). Stroke and flip Undo use the pixel history. New pixel changes discard document redo. History belongs to the open project session.",
             palette = palette,
         )
         InfoBlock(
             heading = "PROJECTS & EXPORT",
-            body = "Crash-safe recovery autosaves locally. Use Project Gallery to switch between saved projects, or export portable .inkframe archives, GIF, MP4, and PNG sequences.",
+            body = "Studio → Rename changes the document title. Save an .inkframe copy before using Gallery → Recover to open the previous autosave. Gallery → Export saves the current frame as a PNG still or the playback range as GIF, video or a PNG ZIP.",
             palette = palette,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -172,7 +177,7 @@ internal fun GlassReportDialog(
 }
 
 @Composable
-private fun GlassModalShell(
+internal fun GlassModalShell(
     title: String,
     subtitle: String,
     palette: BetaPalette,
@@ -266,7 +271,7 @@ private fun InfoBlock(heading: String, body: String, palette: BetaPalette) {
 }
 
 @Composable
-private fun ModalPill(
+internal fun ModalPill(
     label: String,
     palette: BetaPalette,
     selected: Boolean,
@@ -359,6 +364,31 @@ internal fun GlassAnimationDialog(
             ModalPill("+", palette, false) { state.adjustCurrentHold(1); onRender() }
             ModalPill("▶", palette, false) { seek(state.currentFrame + 1) }
         }
+        val trail = state.ghostTrail
+        Text("GHOST TRAIL", color = palette.rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ModalPill(if (trail.enabled) "TRAIL ON" else "TRAIL OFF", palette, trail.enabled) {
+                state.updateGhostTrail { it.copy(enabled = !it.enabled) }
+            }
+            ModalPill("DURING PLAY", palette, trail.duringPlayback && trail.enabled) {
+                state.updateGhostTrail { it.copy(enabled = true, duringPlayback = !it.duringPlayback || !it.enabled) }
+            }
+            ModalPill("PREVIEW", palette, state.isPlaying) {
+                state.togglePlay()
+                onRender()
+                if (state.isPlaying) onDismiss()
+            }
+        }
+        Text("Cyan afterimages replace past onions while enabled. Exports stay clean.",
+            color = Color.White, fontSize = 12.sp)
+        if (trail.enabled) {
+            AnimationSlider("Look back · ${trail.depth} frames", trail.depth.toFloat(), 1f..8f, palette, steps = 6) {
+                value -> state.updateGhostTrail { it.copy(depth = value.roundToInt()) }
+            }
+            AnimationSlider("Trail strength · ${(trail.strength * 100).roundToInt()}%", trail.strength, .05f..1f, palette) {
+                value -> state.updateGhostTrail { it.copy(strength = value) }
+            }
+        }
         Text("ONION SKIN", color = palette.rose, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
@@ -374,7 +404,7 @@ internal fun GlassAnimationDialog(
         }
         if (onion.enabled) {
             val maxRange = OnionSkinSettings.MAX_RANGE.toFloat()
-            AnimationSlider("Past (red) · ${onion.framesBefore}", onion.framesBefore.toFloat(), 0f..maxRange, palette,
+            if (!trail.enabled) AnimationSlider("Past (red) · ${onion.framesBefore}", onion.framesBefore.toFloat(), 0f..maxRange, palette,
                 steps = OnionSkinSettings.MAX_RANGE - 1) { v ->
                 state.updateOnionSkin { it.copy(framesBefore = v.roundToInt()) }
             }
@@ -397,7 +427,7 @@ internal fun GlassAnimationDialog(
 }
 
 @Composable
-private fun AnimationSlider(
+internal fun AnimationSlider(
     label: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,

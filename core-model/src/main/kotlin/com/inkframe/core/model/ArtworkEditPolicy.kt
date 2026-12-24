@@ -2,7 +2,7 @@ package com.inkframe.core.model
 
 /** Commands whose effect on the active cel, layer or scene needs an explicit safety decision. */
 enum class ArtworkEdit {
-    CLEAR_CEL, DELETE_FRAME, DELETE_LAYER, DUPLICATE_CEL, PASTE_CEL,
+    CLEAR_CEL, CUT_CEL, DELETE_FRAME, DELETE_LAYER, DUPLICATE_CEL, PASTE_CEL,
 }
 
 sealed interface ArtworkEditDecision {
@@ -49,6 +49,14 @@ object ArtworkEditPolicy {
         if (layer.locked) return ArtworkEditDecision.Blocked("Unlock ${layer.name} to edit it.")
         if (!layer.visible) return ArtworkEditDecision.Blocked("Show ${layer.name} to edit it.")
         return when (kind) {
+            ArtworkEdit.CUT_CEL -> if (cel == null) {
+                ArtworkEditDecision.Blocked("Only an authored cel can be cut.")
+            } else {
+                ArtworkEditDecision.Confirm(
+                    "Cut the drawing from ${layer.name}, frame ${frame + 1}? An earlier held drawing may appear.",
+                    "CUT CEL",
+                )
+            }
             ArtworkEdit.CLEAR_CEL -> if (cel == null) {
                 ArtworkEditDecision.Blocked("There is no authored cel on this frame.")
             } else {

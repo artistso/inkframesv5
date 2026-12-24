@@ -34,6 +34,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import com.inkframe.core.model.InkBrushFile
+import com.inkframe.core.model.MediaTypes
+import com.inkframe.core.model.NamedBrushPreset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.inkframe.core.model.BrushAdjustments
 import com.inkframe.core.model.BrushLabPresets
 
@@ -64,6 +73,58 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
             .apply()
     }
     val brushSession = remember(state) { BrushLabSessionRegistry.forState(state) }
+    val scope = rememberCoroutineScope()
+    var pendingBrush by rememberSaveable { mutableStateOf<String?>(null) }
+    var labNotice by rememberSaveable { mutableStateOf("") }
+    fun feedback(message: String) {
+        labNotice = message
+        state.statusMessage = message
+    }
+    fun useBrush(entry: NamedBrushPreset) {
+        state.chooseBrush(brushSession.record(entry.brush))
+    }
+    val writeBrush = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val frozen = pendingBrush
+        pendingBrush = null
+        if (uri == null || frozen == null) {
+            feedback("Brush export cancelled")
+        } else scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
+                        it.write(frozen.toByteArray(Charsets.UTF_8))
+                    }
+                }
+            }
+            feedback(if (result.isSuccess) "Brush exported" else "Could not write brush. Try a different folder.")
+        }
+    }
+    val readBrush = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) {
+            feedback("Brush import cancelled")
+        } else scope.launch {
+            val active = state.brush
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    checkNotNull(context.contentResolver.openInputStream(uri)).buffered().use {
+                        InkBrushFile.read(it, active)
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = { imported ->
+                    val entry = imported.preset
+                    persistPresets(listOf(entry) + savedPresets)
+                    useBrush(entry)
+                    feedback(if (imported.legacy) "Imported compatible legacy settings · ${entry.name}"
+                        else "Imported and selected · ${entry.name}")
+                },
+                onFailure = { feedback("Could not load brush. Choose one valid .inkbrush up to 64 KiB.") },
+            )
+        }
+    }
     var showBrushLab by rememberSaveable { mutableStateOf(false) }
     var showProjectCreator by rememberSaveable { mutableStateOf(false) }
     var blankCanvasGeneration by rememberSaveable { mutableLongStateOf(0L) }
@@ -121,6 +182,12 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
         GlassBrushLabDialog(
             brush = state.brush,
             savedPresets = savedPresets,
+            notice = labNotice,
+            onImportPreset = { readBrush.launch(arrayOf("*/*")) },
+            onExportPreset = { entry ->
+                pendingBrush = InkBrushFile.encode(entry)
+                writeBrush.launch(MediaTypes.sanitizeBaseName(entry.name) + ".inkbrush")
+            },
             onChange = { transform ->
                 state.updateBrush { current -> brushSession.record(transform(current)) }
             },
@@ -128,30 +195,30 @@ fun HoldAwareGlassHorizonScreen(state: StudioState = viewModel()) {
                 state.updateBrush { current ->
                     brushSession.record(BrushLabPresets.apply(current, preset))
                 }
-                state.statusMessage = "BRUSH LAB · ${preset.displayName.uppercase()}"
+                feedback("Feel · ${preset.displayName}")
             },
-            onSavePreset = {
+            onSavePreset = { name ->
                 val normalized = BrushAdjustments.normalized(state.brush)
-                val label = "${normalized.name} #${savedPresets.size + 1}"
+                val label = name.trim().ifBlank { "${normalized.name} #${savedPresets.size + 1}" }.take(80)
                 val entry = com.inkframe.core.model.NamedBrushPreset(
                     id = java.util.UUID.randomUUID().toString(),
                     name = label,
                     brush = normalized,
                 )
                 persistPresets(listOf(entry) + savedPresets)
-                state.statusMessage = "SAVED PRESET · ${label.uppercase()}"
+                feedback("Saved · $label")
             },
             onApplyNamedPreset = { preset ->
-                state.updateBrush { brushSession.record(preset.brush) }
-                state.statusMessage = "PRESET · ${preset.name.uppercase()}"
+                useBrush(preset)
+                feedback("Using · ${preset.name}")
             },
             onDeletePreset = { preset ->
                 persistPresets(savedPresets.filterNot { it.id == preset.id })
-                state.statusMessage = "DELETED PRESET · ${preset.name.uppercase()}"
+                feedback("Deleted · ${preset.name}")
             },
             onReset = {
                 state.updateBrush { current -> brushSession.reset(current) }
-                state.statusMessage = "BRUSH LAB · RESET ${state.brush.name.uppercase()}"
+                feedback("Reset · ${state.brush.name}")
             },
             onDismiss = { showBrushLab = false },
         )

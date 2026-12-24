@@ -4,12 +4,10 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import com.inkframe.core.model.Project
-import com.inkframe.core.model.ProjectPackage
 import java.io.File
-import java.io.FileInputStream
 
 /**
- * Owns the single local crash-recovery archive for the active native project.
+ * Owns two generations of local crash recovery for the active native project.
  *
  * Saves are debounced while the artist is drawing, serialized through [CanvasView]'s GL queue,
  * and committed atomically. At most one follow-up save is retained while a write is in flight,
@@ -21,9 +19,8 @@ internal class ProjectRecoveryController(
     private val shouldRestore: () -> Boolean,
     private val onStatus: (String) -> Unit,
 ) {
-    private val recoveryDirectory = File(context.applicationContext.filesDir, "recovery")
-    private val recoveryFile = File(recoveryDirectory, "current.inkframe")
-    private val invalidFile = File(recoveryDirectory, "invalid-recovery.inkframe")
+    private val files = RecoveryGenerations(File(context.applicationContext.filesDir, "recovery"))
+    private var lastSaved: Project? = null
     private val handler = Handler(Looper.getMainLooper())
     private val saveRunnable = Runnable { saveNow() }
 
@@ -35,7 +32,7 @@ internal class ProjectRecoveryController(
 
     fun attach(view: CanvasView) {
         canvas = view
-        if (shouldRestore()) restoreIfPresent(view)
+        if (shouldRestore() && (files.current.exists() || files.previous.exists())) restore(view, false)
     }
 
     fun schedule(delayMs: Long = AUTOSAVE_DELAY_MS) {
@@ -57,11 +54,12 @@ internal class ProjectRecoveryController(
         }
 
         val snapshot = projectProvider()
-        if (snapshot === protectedProject) return
+        if (snapshot === protectedProject || snapshot === lastSaved) return
         saveInFlight = true
-        view.saveProjectAtomically(snapshot, recoveryFile) { result ->
+        view.saveRecovery(snapshot, files) { result ->
             view.post {
                 saveInFlight = false
+                if (result.isSuccess) lastSaved = snapshot
                 result.exceptionOrNull()?.let { error ->
                     onStatus("AUTOSAVE FAILED · ${error.message ?: "UNKNOWN ERROR"}")
                 }
@@ -79,33 +77,42 @@ internal class ProjectRecoveryController(
         canvas = null
     }
 
-    private fun restoreIfPresent(view: CanvasView) {
-        if (!recoveryFile.isFile || recoveryFile.length() == 0L) return
-
-        val document = runCatching {
-            FileInputStream(recoveryFile).buffered().use { input ->
-                ProjectPackage.readDocumentOnly(input)
-            }
-        }.getOrElse { error ->
-            if (!quarantineInvalidRecovery()) protectedProject = projectProvider()
-            onStatus("IGNORED INVALID RECOVERY · ${error.message ?: "CORRUPT ARCHIVE"}")
-            return
+    fun restorePrevious() {
+        val view = canvas ?: return onStatus("CANVAS NOT READY")
+        when {
+            saveInFlight || restoreInFlight -> onStatus("RECOVERY BUSY · TRY AGAIN")
+            !files.previous.isFile -> onStatus("NO PREVIOUS AUTOSAVE YET")
+            else -> restore(view, true)
         }
+    }
 
+    private fun restore(view: CanvasView, manual: Boolean) {
+        handler.removeCallbacks(saveRunnable)
         restoreInFlight = true
-        onStatus("RESTORING ${document.name.uppercase()}…")
+        onStatus("RESTORING AUTOSAVE…")
         val startup = projectProvider()
-        view.loadProject(recoveryFile) { result ->
-            if (canvas !== view) return@loadProject
+        var previous = manual
+        // Inspection and the open share a single cancellable ticket on the GL queue.
+        view.openArchive(view.beginOpen(), {
+            val source = if (manual) files.previous else files.choose()
+            previous = source == files.previous
+            source.inputStream()
+        }, null) { result ->
+            if (canvas !== view) return@openArchive
             restoreInFlight = false
             result.fold(
                 onSuccess = { project ->
-                    onStatus("RECOVERED ${project.name.uppercase()}")
+                    protectedProject = null
+                    lastSaved = if (manual) null else project
+                    val label = if (previous) "RECOVERED PREVIOUS" else "RECOVERED"
+                    onStatus("$label · ${project.name}")
+                    if (manual) schedule()
                 },
                 onFailure = { error ->
-                    // A transient upload failure or cancellation must not quarantine a
-                    // valid archive, nor let startup autosave replace it with a blank doc.
-                    protectedProject = startup
+                    if (!manual) {
+                        protectedProject = startup
+                        files.protectAfterFailure()
+                    } else schedule()
                     onStatus("RECOVERY FAILED · ${error.message ?: "UNKNOWN ERROR"}")
                 },
             )
@@ -114,13 +121,6 @@ internal class ProjectRecoveryController(
                 schedule(0L)
             }
         }
-    }
-
-    private fun quarantineInvalidRecovery(): Boolean {
-        val destination = if (invalidFile.exists()) {
-            File(recoveryDirectory, "invalid-${java.util.UUID.randomUUID()}.inkframe")
-        } else invalidFile
-        return recoveryFile.renameTo(destination)
     }
 
     private companion object {

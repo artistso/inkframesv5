@@ -220,6 +220,29 @@ class CanvasView(
         requestRender()
     }
 
+    internal fun flipCel(id: Long, horizontal: Boolean, onStatus: (String) -> Unit) {
+        cancelOpen()
+        val version = documentVersion
+        val epoch = renderer.contextEpoch
+        runOnEngine { engine ->
+            val result = runCatching {
+                check(version == documentVersion && epoch == renderer.contextEpoch) { "Canvas changed" }
+                engine.flipCel(id, horizontal)
+            }
+            post {
+                if (version == documentVersion) onStatus(result.fold(
+                    onSuccess = { changed ->
+                        if (changed) {
+                            onArtworkChanged?.invoke()
+                            if (horizontal) "Flipped left to right" else "Flipped top to bottom"
+                        } else "No visible change"
+                    },
+                    onFailure = { it.message ?: "Could not flip cel" },
+                ))
+            }
+        }
+    }
+
     private fun floodFillAtView(vx: Float, vy: Float, cfg: StrokeConfig) {
         val canvas = toCanvas(vx, vy)
         val px = canvas.x.toInt()
@@ -261,6 +284,16 @@ class CanvasView(
                 }
             }
             onResult(result)
+        }
+    }
+
+    internal fun saveRecovery(project: Project, files: RecoveryGenerations, onResult: (Result<Unit>) -> Unit) {
+        val version = documentVersion
+        runOnEngine { engine ->
+            onResult(runCatching {
+                check(version == documentVersion) { "Project changed before autosave" }
+                files.write { ProjectPackage.write(project, engine.celImageIO(), it) }
+            })
         }
     }
 
@@ -321,6 +354,8 @@ class CanvasView(
                         ExportManager.exportMp4(frozen, file, frameFn, progress)
                     ExportManager.ExportFormat.GIF ->
                         FileOutputStream(file).use { out -> ExportManager.exportGif(frozen, out, frameFn, progress) }
+                    ExportManager.ExportFormat.PNG_STILL ->
+                        FileOutputStream(file).use { ExportManager.exportStill(frozen, it, frameFn) }
                     ExportManager.ExportFormat.PNG_SEQUENCE ->
                         FileOutputStream(file).use { out ->
                             ExportManager.exportPngSequence(frozen, out, frameRenderer = frameFn, progress = progress)
@@ -378,6 +413,40 @@ class CanvasView(
                         // Projection notifications are presentation work, outside document commit.
                         runCatching { fitToScreen() }
                     }
+                }
+            }
+            post {
+                if (opening === ticket) opening = null
+                onResult(result)
+                requestRender()
+            }
+        }
+    }
+
+    /** Stage into a fresh surface and publish only to the initiating project and frame. */
+    internal fun openImageLayer(
+        ticket: ArchiveHandoff, id: Long, pixels: IntArray,
+        install: () -> Unit, onResult: (Result<Unit>) -> Unit,
+    ) {
+        runOnEngine { engine ->
+            val epoch = renderer.contextEpoch
+            val result = runCatching {
+                check(opening === ticket && !engine.isStroking && engine.surface(id) == null) { "Image import interrupted" }
+                val w = engine.canvasWidth
+                val h = engine.canvasHeight
+                check(pixels.size == w * h) { "Canvas changed during import" }
+                val upload = com.inkframe.engine.gl.PixelConvert.argbTopDownToRgbaBottomUp(pixels, w, h)
+                try {
+                    engine.getOrCreateSurface(id).writePixels(0, 0, w, h, upload)
+                    check(android.opengl.GLES30.glGetError() == android.opengl.GLES30.GL_NO_ERROR) { "Image upload failed" }
+                    ticket.publish({ task -> post { task() } }) {
+                        check(epoch == renderer.contextEpoch && ownsOpen(ticket) &&
+                            mode == Mode.IDLE && pendingFinger == null) { "Project changed during import" }
+                        install()
+                    }
+                } catch (error: Throwable) {
+                    engine.releaseSurface(id)
+                    throw error
                 }
             }
             post {

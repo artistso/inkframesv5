@@ -20,6 +20,13 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import com.inkframe.core.model.NamedBrushPreset
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,21 +58,17 @@ private val LabRose = Color(0xFFF7CAC9)
 private val LabBlush = Color(0xFFFFF0F3)
 private val LabAccent = Color(0xFFBB0037)
 
-/**
- * Native tablet-first Brush Lab for the Glass Horizon runtime.
- *
- * This intentionally ports the first behavioral slice only: size, minimum pressure size,
- * opacity, hardness, spacing, smoothing, pressure response, build-up, and the three primary
- * Direct/Balanced/Smooth presets. Advanced ghost-trail and diagnostic controls remain out of
- * scope until their native engine behavior exists.
- */
+/** Edit live settings and exchange individual, named profiles through the Android picker. */
 @Composable
 internal fun GlassBrushLabDialog(
     brush: Brush,
     savedPresets: List<com.inkframe.core.model.NamedBrushPreset> = emptyList(),
     onChange: (((Brush) -> Brush) -> Unit),
     onPreset: (BrushLabPreset) -> Unit,
-    onSavePreset: () -> Unit = {},
+    notice: String,
+    onImportPreset: () -> Unit,
+    onExportPreset: (NamedBrushPreset) -> Unit,
+    onSavePreset: (String) -> Unit,
     onApplyNamedPreset: (com.inkframe.core.model.NamedBrushPreset) -> Unit = {},
     onDeletePreset: (com.inkframe.core.model.NamedBrushPreset) -> Unit = {},
     onReset: () -> Unit,
@@ -74,6 +77,8 @@ internal fun GlassBrushLabDialog(
     // Defensive normalization keeps label, slider thumb, and actual pressure response aligned
     // even when a brush was previously changed by a shortcut outside BrushAdjustments.
     val displayBrush = BrushAdjustments.normalized(brush)
+    var presetName by rememberSaveable(brush.id) { mutableStateOf("") }
+    var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -155,6 +160,13 @@ internal fun GlassBrushLabDialog(
                     onValue = { value -> onChange { BrushAdjustments.withOpacity(it, value) } },
                 )
                 LabSliderRow(
+                    label = "Flow",
+                    value = displayBrush.flow,
+                    range = BrushAdjustments.FLOW_RANGE,
+                    valueText = percent(displayBrush.flow),
+                    onValue = { value -> onChange { BrushAdjustments.withFlow(it, value) } },
+                )
+                LabSliderRow(
                     label = "Hard / soft",
                     value = displayBrush.hardness,
                     range = BrushAdjustments.HARDNESS_RANGE,
@@ -200,17 +212,29 @@ internal fun GlassBrushLabDialog(
                     title = "SAVED PRESETS",
                     subtitle = "Saved locally on this device (${savedPresets.size})",
                 )
-                Row(
+                OutlinedTextField(
+                    value = presetName, onValueChange = { raw -> presetName = raw.filterNot(Char::isISOControl).take(60) },
+                    label = { Text("Preset name", color = LabRose) }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    LabAction(
-                        label = "SAVE CURRENT PRESET",
-                        selected = false,
-                        modifier = Modifier.weight(1f),
-                        onClick = onSavePreset,
-                    )
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = LabBlush, unfocusedTextColor = LabBlush,
+                        focusedBorderColor = LabRose, unfocusedBorderColor = LabRose.copy(alpha = .45f),
+                        cursorColor = LabRose,
+                    ),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LabAction("SAVE", true, Modifier.weight(1f)) {
+                        onSavePreset(presetName)
+                        presetName = ""
+                    }
+                    LabAction("IMPORT", false, Modifier.weight(1f), onImportPreset)
+                    LabAction("EXPORT", false, Modifier.weight(1f)) {
+                        val name = presetName.trim().ifBlank { displayBrush.name }
+                        onExportPreset(NamedBrushPreset("current", name, displayBrush))
+                    }
                 }
+                Text("Share one .inkbrush file. Import adds a new preset and selects it.", color = LabRose, fontSize = 12.sp)
+                if (notice.isNotBlank()) Text(notice, color = LabBlush, fontSize = 13.sp)
                 savedPresets.forEach { saved ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -221,13 +245,21 @@ internal fun GlassBrushLabDialog(
                             label = "${saved.name.uppercase()} · ${saved.brush.sizePx.roundToInt()}PX",
                             selected = false,
                             modifier = Modifier.weight(1f),
-                            onClick = { onApplyNamedPreset(saved) },
+                            onClick = {
+                                deleteId = null
+                                onApplyNamedPreset(saved)
+                            },
                         )
-                        LabAction(
-                            label = "DEL",
-                            selected = false,
-                            onClick = { onDeletePreset(saved) },
-                        )
+                        if (deleteId == saved.id) {
+                            LabAction("KEEP", false) { deleteId = null }
+                            LabAction("DELETE", true) {
+                                deleteId = null
+                                onDeletePreset(saved)
+                            }
+                        } else {
+                            LabAction("FILE", false) { onExportPreset(saved) }
+                            LabAction("DEL", false) { deleteId = saved.id }
+                        }
                     }
                 }
 
@@ -405,8 +437,8 @@ private fun LabToggleRow(label: String, checked: Boolean, onChecked: (Boolean) -
 @Composable
 private fun LabAction(
     label: String,
-    modifier: Modifier = Modifier,
     selected: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val fill = if (selected) {

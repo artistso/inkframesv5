@@ -20,6 +20,7 @@ object MediaTypes {
         PROJECT("application/zip", ProjectPackage.EXTENSION),
         MP4("video/mp4", "mp4"),
         GIF("image/gif", "gif"),
+        PNG_STILL("image/png", "png"),
         PNG_SEQUENCE("application/zip", "zip"),
     }
 

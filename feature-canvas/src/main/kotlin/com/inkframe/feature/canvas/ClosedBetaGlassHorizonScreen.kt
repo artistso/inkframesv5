@@ -70,6 +70,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     val themePreferences = remember(context) {
         context.getSharedPreferences("glass-horizon-world", android.content.Context.MODE_PRIVATE)
     }
+    RememberCreativeChoices(state, themePreferences)
     val storedTheme = remember(themePreferences) {
         themePreferences.getString("theme", BetaTheme.PLUM.name)
     }
@@ -79,6 +80,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var timelineOpen by rememberSaveable { mutableStateOf(false) }
     var resizing by rememberSaveable { mutableStateOf(false) }
     var timingOpen by rememberSaveable { mutableStateOf(false) }
+    var showPrevious by rememberSaveable { mutableStateOf(false) }
+    var showRename by rememberSaveable { mutableStateOf(false) }
     var showAnimation by rememberSaveable { mutableStateOf(false) }
     var showLayers by rememberSaveable { mutableStateOf(false) }
     var exportFailure by rememberSaveable { mutableStateOf<String?>(null) }
@@ -245,6 +248,64 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         }
     }
 
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val view = canvasView
+        when {
+            uri == null -> state.statusMessage = "Image import cancelled"
+            view == null -> state.statusMessage = "Canvas not ready"
+            state.isBusy -> state.statusMessage = "Finish the current operation first"
+            else -> {
+                val target = state.reserveImageLayer()
+                val size = state.project.canvas
+                val ticket = view.beginOpen()
+                state.setBusy(true)
+                state.statusMessage = "Importing image as a new layer…"
+                importScope.launch {
+                    val decoded = try {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                checkNotNull(resolver.openInputStream(uri)) { "Cannot open image" }.use {
+                                    decodeImageLayer(it, size.widthPx, size.heightPx)
+                                }
+                            }
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        if (view.ownsOpen(ticket)) view.cancelOpen()
+                        state.setBusy(false)
+                        throw cancelled
+                    }
+                    if (!view.ownsOpen(ticket)) {
+                        state.setBusy(false)
+                        state.statusMessage = "Image import interrupted"
+                        return@launch
+                    }
+                    decoded.fold(
+                        onSuccess = { pixels ->
+                            view.openImageLayer(ticket, target.cels.values.single().surfaceId, pixels,
+                                install = { state.placeImageLayer(target) }) { result ->
+                                state.setBusy(false)
+                                state.statusMessage = result.fold(
+                                    onSuccess = { "Imported · ${target.name} · Undo in History" },
+                                    onFailure = { it.message ?: "Image import failed" },
+                                )
+                            }
+                        },
+                        onFailure = {
+                            view.cancelOpen()
+                            state.setBusy(false)
+                            state.statusMessage = "Import failed · ${it.message ?: "Unreadable image"}"
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun chooseImage() {
+        state.stop()
+        imagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+    }
+
     fun runExport(format: ExportManager.ExportFormat, uri: android.net.Uri?) {
         if (uri == null) {
             state.statusMessage = "EXPORT CANCELLED"
@@ -254,7 +315,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             state.statusMessage = "CANVAS NOT READY"
             return
         }
-        val plan = ExportPlanner.plan(state.scene, state.project.canvas, ExportPlanner.Range.PLAYBACK)
+        val plan = if (format == ExportManager.ExportFormat.PNG_STILL) {
+            ExportPlanner.still(state.scene, state.project.canvas, state.currentFrame)
+        } else ExportPlanner.plan(state.scene, state.project.canvas, ExportPlanner.Range.PLAYBACK)
         state.setBusy(true)
         val initialTotal = if (format == ExportManager.ExportFormat.PNG_SEQUENCE) {
             plan.pngSequenceFrameCount
@@ -291,6 +354,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     val saveGif = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(MediaTypes.DocumentKind.GIF.mimeType),
     ) { runExport(ExportManager.ExportFormat.GIF, it) }
+    val saveStill = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(MediaTypes.DocumentKind.PNG_STILL.mimeType),
+    ) { runExport(ExportManager.ExportFormat.PNG_STILL, it) }
     val savePngs = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(MediaTypes.DocumentKind.PNG_SEQUENCE.mimeType),
     ) { runExport(ExportManager.ExportFormat.PNG_SEQUENCE, it) }
@@ -299,10 +365,15 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     ) { runExport(ExportManager.ExportFormat.MP4, it) }
 
     fun launchExport(format: ExportManager.ExportFormat) {
-        val name = MediaTypes.suggestedFileName(state.project.name, format.kind)
+        state.stop()
+        val base = if (format == ExportManager.ExportFormat.PNG_STILL) {
+            "${state.project.name}-${state.currentFrame + 1}"
+        } else state.project.name
+        val name = MediaTypes.suggestedFileName(base, format.kind)
         when (format) {
             ExportManager.ExportFormat.MP4 -> saveVideo.launch(name)
             ExportManager.ExportFormat.GIF -> saveGif.launch(name)
+            ExportManager.ExportFormat.PNG_STILL -> saveStill.launch(name)
             ExportManager.ExportFormat.PNG_SEQUENCE -> savePngs.launch(name)
         }
     }
@@ -327,6 +398,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 canvasView?.requestRender()
             }
         }
+    }
+
+    fun flipDrawing(horizontal: Boolean) {
+        val id = state.editableDrawing() ?: return
+        val view = canvasView
+        if (view == null) state.statusMessage = "CANVAS NOT READY"
+        else view.flipCel(id, horizontal) { state.statusMessage = it }
     }
 
     fun togglePlayback() {
@@ -459,15 +537,19 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         var timelineOffset by remember(maxWidth, maxHeight, railHome, px) {
             mutableStateOf(restore("floating_timeline", railHome, railX, railTravelY))
         }
-        var detachedActionOffsets by remember {
+        var detachedActionOffsets by remember(maxWidth, maxHeight, px) {
             mutableStateOf(
                 buildMap<String, androidx.compose.ui.geometry.Offset> {
                     val keys = themePreferences.getStringSet("detached_action_keys", emptySet()).orEmpty()
                     keys.forEach { key ->
-                        val dx = themePreferences.getFloat("detach_${key}_dx", Float.NaN)
-                        val dy = themePreferences.getFloat("detach_${key}_dy", Float.NaN)
-                        if (!dx.isNaN() && !dy.isNaN()) {
-                            put(key, androidx.compose.ui.geometry.Offset(dx, dy))
+                        val u = themePreferences.getFloat("detach_${key}_u", Float.NaN)
+                        val v = themePreferences.getFloat("detach_${key}_v", Float.NaN)
+                        if (u.isFinite() && v.isFinite()) {
+                            put(key, Offset(u * maxWidth.value, v * maxHeight.value) * px)
+                        } else {
+                            val dx = themePreferences.getFloat("detach_${key}_dx", Float.NaN)
+                            val dy = themePreferences.getFloat("detach_${key}_dy", Float.NaN)
+                            if (dx.isFinite() && dy.isFinite()) put(key, Offset(dx, dy))
                         }
                     }
                 },
@@ -486,8 +568,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             detachedActionOffsets = next
             themePreferences.edit()
                 .putStringSet("detached_action_keys", next.keys.toSet())
-                .putFloat("detach_${key}_dx", offset.x)
-                .putFloat("detach_${key}_dy", offset.y)
+                .putFloat("detach_${key}_u", offset.x / (maxWidth.value * px).coerceAtLeast(1f))
+                .putFloat("detach_${key}_v", offset.y / (maxHeight.value * px).coerceAtLeast(1f))
+                .remove("detach_${key}_dx").remove("detach_${key}_dy")
                 .apply()
         }
         fun reattachAction(key: String) {
@@ -495,6 +578,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             detachedActionOffsets = next
             themePreferences.edit()
                 .putStringSet("detached_action_keys", next.keys.toSet())
+                .remove("detach_${key}_u").remove("detach_${key}_v")
                 .remove("detach_${key}_dx")
                 .remove("detach_${key}_dy")
                 .apply()
@@ -506,6 +590,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 editor.remove("node_${n.name}_dx").remove("node_${n.name}_dy")
             }
             detachedActionOffsets.keys.forEach { key ->
+                editor.remove("detach_${key}_u").remove("detach_${key}_v")
                 editor.remove("detach_${key}_dx").remove("detach_${key}_dy")
             }
             editor.remove("detached_action_keys")
@@ -664,13 +749,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         glyph = brush.name.take(2),
                         selected = state.brush.id == brush.id,
                         onLongClick = {
-                            state.brush = brush
+                            state.chooseBrush(if (state.brush.id == brush.id) state.brush else brush)
                             state.showBrushSettings = true
                         },
                     ) {
-                        state.brush = brush
+                        state.chooseBrush(if (state.brush.id == brush.id) state.brush else brush)
                     }
-                },
+                } + brushBranch(state),
                 baseX = homes.getValue(BetaNode.TOOLS).x.dp,
                 baseY = homes.getValue(BetaNode.TOOLS).y.dp,
                 maxWidth = maxWidth,
@@ -732,14 +817,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "rail", label = "TIMELINE", glyph = "TL", selected = timelineOpen) { timelineOpen = !timelineOpen },
                     BetaAction(id = "play", label = "PLAY", glyph = "▶", selected = state.isPlaying) { togglePlayback() },
                     BetaAction(id = "add", label = "ADD", glyph = "+") { navigate.insert() },
-                    BetaAction(id = "dup", label = "DUP", glyph = "DP") { requestArtworkEdit(ArtworkEdit.DUPLICATE_CEL) },
-                    BetaAction(id = "copy", label = "COPY", glyph = "CP") {
-                        state.copyCel()
-                        android.widget.Toast.makeText(context, state.statusMessage ?: "CEL COPIED", android.widget.Toast.LENGTH_SHORT).show()
-                    },
-                    BetaAction(id = "paste", label = "PASTE", glyph = "PS", selected = state.canPaste) { requestArtworkEdit(ArtworkEdit.PASTE_CEL) },
-                    BetaAction(id = "del", label = "DEL", glyph = "×") { requestArtworkEdit(ArtworkEdit.DELETE_FRAME) },
-                    BetaAction(id = "loop", label = "LOOP", glyph = "∞", selected = state.scene.loop) { state.toggleLoop() },
+                    branch("cels", "CE", listOf(
+                        BetaAction("dup", "DUP", "DP") { requestArtworkEdit(ArtworkEdit.DUPLICATE_CEL) },
+                        BetaAction("copy", "COPY", "CP") { state.copyCel() },
+                        BetaAction("cut", "CUT", "CT") { requestArtworkEdit(ArtworkEdit.CUT_CEL) },
+                        BetaAction("paste", "PASTE", "PS", state.canPaste) { requestArtworkEdit(ArtworkEdit.PASTE_CEL) },
+                        BetaAction("del", "DELETE", "×") { requestArtworkEdit(ArtworkEdit.DELETE_FRAME) },
+                    )),
+                    timingBranch(state) { showAnimation = true },
                 ),
                 baseX = homes.getValue(BetaNode.FRAMES).x.dp,
                 baseY = homes.getValue(BetaNode.FRAMES).y.dp,
@@ -763,6 +848,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         showLayers = true
                     },
                     BetaAction(id = "add", label = "ADD", glyph = "+") { state.addLayer(); canvasView?.requestRender() },
+                    BetaAction("image", "IMAGE", "IM") { chooseImage() },
                     BetaAction(id = "next", label = "NEXT", glyph = "NX") {
                         val layers = state.scene.layers
                         val current = layers.indexOfFirst { it.id == state.activeLayerId }.coerceAtLeast(0)
@@ -800,6 +886,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 open = openNode == BetaNode.STUDIO,
                 onToggle = { openNode = openNode.toggle(BetaNode.STUDIO) },
                 actions = listOf(
+                    BetaAction("name", "RENAME", "Aa") { showRename = true },
                     BetaAction(id = "about", label = "ABOUT", glyph = "i") { showAbout = true },
                     BetaAction(id = "help", label = "HELP", glyph = "?") { showHelp = true },
                     BetaAction(id = "zen", label = "ZEN", glyph = "ZN", selected = state.zenMode) {
@@ -836,7 +923,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         state.commitColor(RgbaColor.fromArgb(argb))
                         canvasView?.requestRender()
                     }
-                },
+                } + BetaAction("mix", "MIX", "+") { state.showColorPicker = true },
                 baseX = homes.getValue(BetaNode.COLOR).x.dp,
                 baseY = homes.getValue(BetaNode.COLOR).y.dp,
                 maxWidth = maxWidth,
@@ -862,6 +949,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         state.fillActive = false
                         state.eyedropperActive = !state.eyedropperActive
                     },
+                    branch("flip", "↔", listOf(
+                        BetaAction("flip_x", "FLIP X", "↔") { flipDrawing(true) },
+                        BetaAction("flip_y", "FLIP Y", "↕") { flipDrawing(false) },
+                    )),
                     BetaAction(id = "rot_l", label = "ROT -15°", glyph = "↺") { canvasView?.rotateByDegrees(-15f) },
                     BetaAction(id = "rot_r", label = "ROT +15°", glyph = "↻") { canvasView?.rotateByDegrees(15f) },
                     BetaAction(id = "rot_0", label = "ROT 0°", glyph = "0°") { canvasView?.snapRotationZero() },
@@ -924,9 +1015,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "save", label = "SAVE", glyph = "SV") {
                         saveLauncher.launch(MediaTypes.suggestedFileName(state.project.name, MediaTypes.DocumentKind.PROJECT))
                     },
-                    BetaAction(id = "gif", label = "GIF", glyph = "GF") { launchExport(ExportManager.ExportFormat.GIF) },
-                    BetaAction(id = "mp4", label = "VIDEO", glyph = "MP") { launchExport(ExportManager.ExportFormat.MP4) },
-                    BetaAction(id = "png", label = "PNG", glyph = "PN") { launchExport(ExportManager.ExportFormat.PNG_SEQUENCE) },
+                    BetaAction("image", "IMAGE", "IM") { chooseImage() },
+                    BetaAction("previous", "RECOVER", "↶") { showPrevious = true },
+                    branch("export", "EX", listOf(
+                        BetaAction("gif", "GIF", "GF") { launchExport(ExportManager.ExportFormat.GIF) },
+                        BetaAction("mp4", "VIDEO", "MP") { launchExport(ExportManager.ExportFormat.MP4) },
+                        BetaAction("still", "STILL", "PN") { launchExport(ExportManager.ExportFormat.PNG_STILL) },
+                        BetaAction("png", "PNG ZIP", "ZP") { launchExport(ExportManager.ExportFormat.PNG_SEQUENCE) },
+                    )),
                 ),
                 baseX = homes.getValue(BetaNode.GALLERY).x.dp,
                 baseY = homes.getValue(BetaNode.GALLERY).y.dp,
@@ -945,6 +1041,21 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 open = openNode == BetaNode.REPORT,
                 onToggle = { openNode = openNode.toggle(BetaNode.REPORT) },
                 actions = listOf(
+                    branch("view", "VW", listOf(
+                        BetaAction("fit", "FIT", "FT") { canvasView?.fitToScreen() },
+                        BetaAction("actual", "100%", "1:1") { canvasView?.resetZoom() },
+                        branch("rotate", "↻", listOf(-90, -15, 15, 90).map { angle ->
+                            BetaAction("turn_$angle", "$angle°", if (angle < 0) "↶" else "↷") {
+                                canvasView?.rotateByDegrees(angle.toFloat())
+                            }
+                        }),
+                    )),
+                    branch("export", "EX", listOf(
+                        BetaAction("still", "STILL", "PN") { launchExport(ExportManager.ExportFormat.PNG_STILL) },
+                        BetaAction("gif", "GIF", "GF") { launchExport(ExportManager.ExportFormat.GIF) },
+                        BetaAction("video", "VIDEO", "MP") { launchExport(ExportManager.ExportFormat.MP4) },
+                        BetaAction("sequence", "PNG ZIP", "ZP") { launchExport(ExportManager.ExportFormat.PNG_SEQUENCE) },
+                    )),
                     BetaAction(id = "history", label = "HISTORY", glyph = "HI") {
                         state.stop()
                         showHistory = true
@@ -1029,6 +1140,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             }
         }
 
+        StudioFeedback(state, palette, Modifier.align(Alignment.BottomCenter).offset(y = (-78).dp).zIndex(8f))
+
         // Full-screen zero-latency prismatic fluid-mesh tap ripple overlay (never consumes input)
         PrismaticFluidMeshOverlay(
             controller = rippleController,
@@ -1081,6 +1194,23 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         )
     }
 
+    if (state.showColorPicker) ColorMixer(state, palette, themePreferences)
+    if (showRename) RenameProject(state, palette) { showRename = false }
+
+    if (showPrevious) {
+        GlassModalShell("Previous autosave", "LOCAL RECOVERY", palette, { showPrevious = false }) {
+            androidx.compose.material3.Text(
+                "Replace this project with the previous autosave? Unsaved changes and undo history will be lost. Save a copy first if you need them.",
+                color = Color.White,
+            )
+            ModalPill("RESTORE PREVIOUS", palette, true) {
+                showPrevious = false
+                state.stop()
+                recoveryController.restorePrevious()
+            }
+            ModalPill("CANCEL", palette, false) { showPrevious = false }
+        }
+    }
     if (showAnimation) {
         GlassAnimationDialog(
             state = state,

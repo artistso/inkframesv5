@@ -24,8 +24,20 @@ object ExportManager {
 
     enum class ExportFormat(val kind: MediaTypes.DocumentKind) {
         GIF(MediaTypes.DocumentKind.GIF),
+        PNG_STILL(MediaTypes.DocumentKind.PNG_STILL),
         PNG_SEQUENCE(MediaTypes.DocumentKind.PNG_SEQUENCE),
         MP4(MediaTypes.DocumentKind.MP4),
+    }
+
+    fun exportStill(plan: ExportPlan, out: OutputStream, render: (Int) -> IntArray) {
+        val argb = render(plan.frames.single().frameIndex)
+        val bitmap = Bitmap.createBitmap(plan.widthPx, plan.heightPx, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.setPixels(argb, 0, plan.widthPx, 0, 0, plan.widthPx, plan.heightPx)
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "Cannot encode PNG image" }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     /** Progress callback: (framesDone, framesTotal). */

@@ -257,6 +257,36 @@ class PaintEngine(
         return true
     }
 
+    /** Mirror actual pixels about the document centre. Keep the original until upload
+     * succeeds and use the same pixel Undo stack as the brush and flood fill. */
+    fun flipCel(surfaceId: Long, horizontal: Boolean): Boolean {
+        check(!isStroking) { "Finish drawing first" }
+        val cel = surfaces[surfaceId] ?: return false
+        val w = canvasWidth
+        val h = canvasHeight
+        val available = Runtime.getRuntime().run { maxMemory() - totalMemory() + freeMemory() }
+        check(12L * w * h <= available) { "Insufficient memory for flip and Undo" }
+        val before = cel.readPixels(0, 0, w, h)
+        check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "Could not read this drawing" }
+        val after = ByteBuffer.allocateDirect(before.capacity()).order(before.order())
+        val source = before.asIntBuffer()
+        val target = after.asIntBuffer()
+        for (y in 0 until h) {
+            val row = (if (horizontal) y else h - 1 - y) * w
+            for (x in 0 until w) target.put(source.get(row + if (horizontal) w - 1 - x else x))
+        }
+        if (before == after) return false
+        val command = StrokeCommand(
+            StrokeSnapshot(surfaceId, IntRect(0, 0, w, h), before, after), restore = ::restorePixels,
+            label = if (horizontal) "Flip horizontal" else "Flip vertical",
+        )
+        cel.writePixels(0, 0, w, h, after)
+        check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "Could not flip drawing" }
+        undoStack.pushAlreadyApplied(command)
+        onHistoryChanged?.invoke()
+        return true
+    }
+
     /** Uploads the [rect] sub-region of a top-down ARGB array into [cel] (RGBA, bottom-up). */
     private fun uploadArgbRegion(cel: GlSurface, argb: IntArray, rect: IntRect) {
         val region = IntArray(rect.w * rect.h)

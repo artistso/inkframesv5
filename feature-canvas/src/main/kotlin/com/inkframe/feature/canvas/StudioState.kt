@@ -13,6 +13,7 @@ import com.inkframe.core.model.CanvasSpec
 import com.inkframe.core.model.Cel
 import com.inkframe.core.model.DefaultBrushes
 import com.inkframe.core.model.DocumentEditHistory
+import com.inkframe.core.model.GhostTrail
 import com.inkframe.core.model.Layer
 import com.inkframe.core.model.LayerOps
 import com.inkframe.core.model.OnionGhost
@@ -59,6 +60,22 @@ class StudioState : ViewModel() {
     }
 
     var onionSkin by mutableStateOf(OnionSkinSettings())
+    var ghostTrail by mutableStateOf(GhostTrail())
+        private set
+
+    fun updateGhostTrail(transform: (GhostTrail) -> GhostTrail) {
+        val next = transform(ghostTrail)
+        if (next == ghostTrail) return
+        ghostTrail = next
+        refreshRenderSnapshot()
+        onUiInvalidate?.invoke()
+    }
+
+    fun restoreColors(active: RgbaColor, recent: List<RgbaColor>) {
+        color = active
+        recentColors = RecentColors.of(recent)
+    }
+
     var showOnionSettings by mutableStateOf(false)
     var isPlaying by mutableStateOf(false)
         private set
@@ -191,6 +208,14 @@ class StudioState : ViewModel() {
         }
     }
 
+    internal fun editableDrawing(): Long? {
+        if (!allowActiveLayerEdit()) return null
+        stop()
+        val id = activeLayer.cels[currentFrame]?.surfaceId
+        if (id == null) statusMessage = "Select an authored cel or paste a drawing here first."
+        return id
+    }
+
     fun ensureActiveCel(): Long? {
         // Do not allocate hidden or locked cels, even for eraser and fill gestures.
         if (!allowActiveLayerEdit()) return null
@@ -225,11 +250,23 @@ class StudioState : ViewModel() {
         for (layer in scene.layers) {
             if (!layer.visible) continue
             val cel = if (preview != null && layer.id == activeLayerId) preview else layer.celAt(currentFrame)
-            if (!isPlaying && (layer.id == activeLayerId || onionSkin.allVisibleLayers)) {
-                val ghosts = OnionSkinPlanner.plan(currentFrame, onionSkin, cel?.surfaceId) { frame ->
-                    layer.cels[frame]?.surfaceId
+            if (layer.id == activeLayerId || onionSkin.allVisibleLayers) {
+                // Trail owns the past while active. Future onion ghosts remain editing-only.
+                val trail = ghostTrail.enabled && (!isPlaying || ghostTrail.duringPlayback)
+                val past = if (trail) {
+                    val range = if (isPlaying) scene.playbackRange else 0 until scene.frameCount
+                    ghostTrail.plan(layer, currentFrame, cel?.surfaceId, range, isPlaying && scene.loop)
+                } else emptyList()
+                for (g in past) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
+                if (!isPlaying && onionSkin.enabled) {
+                    val skin = if (trail) onionSkin.copy(framesBefore = 0) else onionSkin
+                    val ghosts = OnionSkinPlanner.plan(currentFrame, skin, cel?.surfaceId) { frame ->
+                        layer.cels[frame]?.surfaceId
+                    }
+                    for (g in ghosts) {
+                        if (past.none { it.surfaceId == g.surfaceId }) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
+                    }
                 }
-                for (g in ghosts) specs += g.toSpec(layer.opacity, layer.blendMode.ordinal)
             }
             if (cel == null) continue
             specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
@@ -429,6 +466,20 @@ class StudioState : ViewModel() {
 
     fun adjustCurrentHold(delta: Int) = setCurrentHold(currentHold + delta)
 
+    internal fun reserveImageLayer(): Layer {
+        stop()
+        return Layer(name = "Image ${scene.layers.size + 1}",
+            cels = mapOf(currentFrame to Cel(surfaceId = surfaceIds.getAndIncrement())))
+    }
+
+    internal fun placeImageLayer(layer: Layer) {
+        check(layer.cels.keys.single() == currentFrame) { "Frame changed during import" }
+        documentEdit("Import image") {
+            updateScene("Import image") { it.copy(layers = it.layers + layer) }
+            selectLayer(layer.id)
+        }
+    }
+
     fun addLayer(name: String = "Layer ${scene.layers.size + 1}") = documentEdit("Add layer") {
         val layer = Layer(name = name)
         updateScene("Add layer") { it.copy(layers = it.layers + layer) }
@@ -477,12 +528,27 @@ class StudioState : ViewModel() {
         if (decision is ArtworkEditDecision.Blocked || (decision is ArtworkEditDecision.Confirm && !confirmed)) return false
         when (kind) {
             ArtworkEdit.CLEAR_CEL -> clearCelAtCurrentFrame()
+            ArtworkEdit.CUT_CEL -> cutCel()
             ArtworkEdit.DELETE_FRAME -> removeFrame()
             ArtworkEdit.DELETE_LAYER -> deleteLayer(activeLayerId)
             ArtworkEdit.DUPLICATE_CEL -> duplicateCelToNextFrame()
             ArtworkEdit.PASTE_CEL -> pasteCel()
         }
         return true
+    }
+
+    fun renameProject(name: String) = documentEdit("Rename project") {
+        val title = name.trim().filterNot(Char::isISOControl).take(80)
+        if (title.isEmpty() || title == project.name) return@documentEdit
+        stop()
+        project = project.copy(name = title, modifiedAtEpochMs = nextModifiedAt())
+        statusMessage = "Renamed · $title"
+    }
+
+    fun chooseBrush(next: Brush) {
+        fillActive = false
+        eyedropperActive = false
+        brush = next
     }
 
     fun updateBrush(transform: (Brush) -> Brush) {

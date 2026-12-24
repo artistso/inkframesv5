@@ -1,9 +1,9 @@
 # InkFrame native Android status
 
 Status: **binding current repository status**  
-Last reviewed: 2026-07-19
+Last reviewed: 2026-12-24
 
-InkFrame Android development is now a **native Kotlin / Jetpack Compose / OpenGL ES** application.
+InkFrame for Android is a native Kotlin / Jetpack Compose / OpenGL ES application. The historical web app is retained only as a Glass Horizon reference and is not packaged or executed by Android.
 
 The Android application must not be described as a WebView wrapper, a browser runtime, or a packaged copy of `web/index.html`.
 
@@ -13,7 +13,7 @@ The Android application must not be described as a WebView wrapper, a browser ru
 - QA package: `com.inkframe.studio.qa`
 - Isolated Workspace package: `com.inkframe.studio.workspace` · [build-out and verification checklist](WORKSPACE_BUILDOUT.md)
 - Native metadata source: `gradle/inkframe-app.properties`
-- Current native version line: `0.5.0-native-mainline1`
+- Native version defaults come from the metadata file. The isolated Workspace workflow overrides the version and application ID.
 - Current Android target SDK: API 36
 - Minimum Android version: API 26
 - Application shell: Kotlin + Jetpack Compose
@@ -27,7 +27,7 @@ The active Kotlin runtime currently includes these bounded parity slices:
 - pressure-responsive native stroke processing with spacing, smoothing, pressure response, and S Pen eraser routing;
 - explicit per-frame hold values from 1 through 8, including hold-aware playback and export timing;
 - the first native Brush Lab surface with Direct, Balanced, and Smooth stroke-feel presets;
-- live Brush Lab controls for size, minimum pressure size, opacity, hardness, spacing, smoothing, pressure response, and build-up;
+- live Brush Lab controls for size, minimum pressure size, opacity, hardness, flow, spacing, smoothing, pressure response, and build-up.
 - independent per-brush tuning retained while switching tools during the current studio session;
 - six native project starters: Classic sketch, HD animation, Square social, Phone vertical, Pixel art, and Neon loop;
 - a native custom-canvas creator with validated dimensions, FPS, starter frames, paper selection, preview, and explicit replacement action;
@@ -43,7 +43,7 @@ The active Kotlin runtime currently includes these bounded parity slices:
 - stylus tilt and orientation dynamics in `StrokeProcessor` and `CanvasView`;
 - persistent named Brush Lab presets (`BrushPresetCodec`) and persisted Circular Canvas mode with a round paper mask and an edge-aware frame orbit.
 
-`.inkbrush` file import/export, Ghost Trail, nested radial branches, eight-node drag persistence, and final physical-tablet acceptance remain pending before public Google Play publication.
+The Workspace editor adds named .inkbrush exchange, a saved color palette, image layers, reversible cel flips, cut, PNG stills, Ghost Trail, multi-level radial commands and two autosave generations. Primary controls and detached shortcuts keep normalized positions. See the [workflow matrix](WORKSPACE_BUILDOUT.md) for entry points, file limits and the remaining device checks. Physical tablet acceptance remains open.
 
 ## Web reference boundary
 
