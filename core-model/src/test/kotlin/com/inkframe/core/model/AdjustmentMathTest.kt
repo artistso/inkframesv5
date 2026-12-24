@@ -53,7 +53,7 @@ class AdjustmentMathTest {
         val out = curves.applyToArgb(0x80FF8040.toInt())
         assertEquals(0x80, (out ushr 24) and 0xFF)
         assertEquals(128, (out ushr 16) and 0xFF) // 255 * 0.5 = 127.5 -> 127 or 128
-        assertEquals(0x80, out and 0xFF)
+        assertEquals(0x40, out and 0xFF) // blue identity: 0x40 unchanged
     }
 
     @Test
