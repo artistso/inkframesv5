@@ -185,11 +185,17 @@ without core changes.
 
 - Run here: C++20 host build + tests (**141/141 pass**, `-Werror` clean),
   shader dispatch parity scripted check, `tools/check_native_boundary.py`.
-- Not runnable here (no JDK/Android SDK/NDK, release downloads blocked):
-  `./gradlew test`, `:app:lintDebug`, `assembleRelease`/`bundleRelease`,
-  glslang SPIR-V compilation. These are PR-CI gates for this branch; if CI
-  reports a Kotlin/NDK/SPIR-V error, the 3-strike rule applies per error —
-  log file/line/message and fix or halt, no retry spirals.
+- Not runnable in the authoring sandbox (no JDK/Android SDK/NDK, release
+  downloads blocked), since verified by PR CI (run 51581677338, 3m14s):
+  `./gradlew test :app:lintDebug :app:assembleDebug :core-model:legacyWebTest`
+  **all pass** — including the first NDK/CMake build of
+  `libinkframe_engine.so` (`:engine-native`, arm64-v8a) via `assembleDebug`.
+  CI iteration surfaced and fixed: stale `matches()` calls in `FloodFill`,
+  planner parameter ordering (trailing-lambda break), `StrokeConfig.finish`
+  no longer last, Kasa circle-fit RHS sign, missing `ProjectCodec` flag
+  decode, and three wrong test expectations. Still unverified:
+  `assembleRelease`/`bundleRelease` (runs on main via `main-ci.yml`),
+  glslang SPIR-V compilation (no CI step yet), and on-device acceptance.
 - Kotlin in this change is deliberately conservative: 1.9-compatible
   stdlib-only code in the pure JVM modules (`core-common`, `core-model`),
   surgical signature-compatible edits in `engine-gl`/`feature-canvas` seams,
@@ -197,9 +203,10 @@ without core changes.
 
 ## Suggested landing order after this change
 
-1. PR CI green (`test`, `lintDebug`, `assembleDebug`, `legacyWebTest`,
-   native boundary) on a Tab S10+ QA build. ← **next gate** (no JDK/NDK in the
-   authoring sandbox; this is the first real compile of the Kotlin/GL/JNI seams)
+1. ~~PR CI green (`test`, `lintDebug`, `assembleDebug`, `legacyWebTest`,
+   native boundary)~~ **Done** — all green on PR #196 (first real
+   Kotlin/NDK compile of the seams; see verification ledger above).
+   Remaining on this step: Tab S10+ QA build on device.
 2. ~~Wire selection/Symmetry/Guides/QuickShape/adjustments into `CanvasView`/
    `PaintEngine`~~ **Done (Phase 2):** per-copy `StrokeProcessor` symmetry,
    QuickShape dab replacement at stroke end, selection/alpha-lock factors at

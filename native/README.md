@@ -20,7 +20,7 @@ the NDK build in CI to go green). Promotion criteria, in order:
 
 1. Host tests green (`native/engine/tests/host_test.cpp`, 141 checks). ✓
 2. NDK build of `libinkframe_engine.so` green on `arm64-v8a` — wired via
-   `:engine-native`; first CI run with the NDK is the acceptance test.
+   `:engine-native`. ✓ Verified by PR CI (`assembleDebug`, run 51581677338).
 3. Vulkan shaders (`native/engine/shaders/`) compiled with glslang/glslc to
    SPIR-V in CI and validated against the GL `composite.frag` dispatch table
    (the ordinal-dispatch parity test in `engine-gl` covers the GL side). ✗ pending CI
