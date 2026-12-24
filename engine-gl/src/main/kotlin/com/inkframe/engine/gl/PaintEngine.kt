@@ -602,6 +602,9 @@ class PaintEngine(
         val tintB: Float = 0f,
         /** 0 = normal layer, >0 = onion-skin ghost tinted toward (tintR,tintG,tintB). */
         val tintStrength: Float = 0f,
+        /** Screen-only UV shift for depth-rail parallax preview. Zero for exports and normal view. */
+        val offsetX: Float = 0f,
+        val offsetY: Float = 0f,
     )
 
     /**
@@ -670,6 +673,7 @@ class PaintEngine(
                 Compositor.LayerDraw(
                     surf, spec.opacity, spec.blendOrdinal,
                     spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
+                    spec.offsetX, spec.offsetY,
                 ),
             )
         }

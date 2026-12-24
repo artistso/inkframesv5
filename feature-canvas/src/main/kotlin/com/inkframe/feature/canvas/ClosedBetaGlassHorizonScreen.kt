@@ -88,6 +88,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var openNode by rememberSaveable { mutableStateOf<BetaNode?>(null) }
     var showAllRings by rememberSaveable { mutableStateOf(true) }
     var timelineOpen by rememberSaveable { mutableStateOf(false) }
+    var depthRailsOffset by remember { mutableStateOf(Offset.Zero) }
     var theme by rememberSaveable {
         mutableStateOf(BetaTheme.entries.firstOrNull { it.name == storedTheme } ?: BetaTheme.PLUM)
     }
@@ -673,13 +674,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         onClick = { canvasView?.snapRotationZero() },
                     )
                 }
-                if (openNode != null || timelineOpen || state.celTransformActive || state.stageTransformActive) {
+                if (openNode != null || timelineOpen || state.depthRailsOpen || state.celTransformActive || state.stageTransformActive) {
                     CollapseAllOrb(
                         palette = palette,
                         rippleController = rippleController,
                         onClick = {
                             openNode = null
                             timelineOpen = false
+                            state.depthRailsOpen = false
                             state.celTransformActive = false
                             state.stageTransformActive = false
                         },
@@ -846,6 +848,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 actions = listOf(
                     BetaAction(id = "rail", label = "TIMELINE", icon = ActionIconKind.TIMELINE_RAIL, selected = timelineOpen) {
                         timelineOpen = !timelineOpen
+                    },
+                    BetaAction(
+                        id = "depth_rails",
+                        label = "RAILS",
+                        icon = ActionIconKind.DEPTH_RAILS,
+                        selected = state.depthRailsOpen || state.isDepthSeparated,
+                    ) {
+                        state.depthRailsOpen = !state.depthRailsOpen
                     },
                     BetaAction(
                         id = "play",
@@ -1015,6 +1025,19 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         state.eyedropperActive = !state.eyedropperActive
                         openNode = null
                     },
+                    BetaAction(
+                        id = "popup_palette",
+                        label = "PALETTE",
+                        icon = ActionIconKind.RINGS_TOGGLE,
+                        selected = state.popupPaletteOpen,
+                    ) {
+                        val densityPx = context.resources.displayMetrics.density
+                        state.openPopupPalette(
+                            anchorXPx = maxWidth.value * densityPx * 0.5f,
+                            anchorYPx = maxHeight.value * densityPx * 0.5f,
+                        )
+                        openNode = null
+                    },
                 ) + colorSwatches.mapIndexed { idx, argb ->
                     val rgba = RgbaColor.fromArgb(argb)
                     BetaAction(
@@ -1107,6 +1130,15 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     ) {
                         openNode = null
                         state.stageTransformActive = !state.stageTransformActive
+                    },
+                    BetaAction(
+                        id = "panel_prefs",
+                        label = "PANELS",
+                        icon = ActionIconKind.LAYER_STACK,
+                        selected = state.showPanelPrefs,
+                    ) {
+                        openNode = null
+                        state.showPanelPrefs = true
                     },
                 ),
                 baseX = rightX,
@@ -1295,12 +1327,57 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     onClose = { timelineOpen = false },
                 )
             }
+
+            if (state.depthRailsOpen) {
+                FloatingDepthRailsPanel(
+                    state = state,
+                    palette = palette,
+                    rippleController = rippleController,
+                    baseX = (maxWidth - 324.dp).coerceAtLeast(16.dp),
+                    baseY = 92.dp,
+                    maxWidth = maxWidth,
+                    maxHeight = maxHeight,
+                    dragOffsetPx = depthRailsOffset,
+                    onDragOffsetChange = { depthRailsOffset = it },
+                    onRequestRender = { canvasView?.requestRender() },
+                    onClose = { state.depthRailsOpen = false },
+                )
+            }
+
+            if (state.popupPaletteOpen) {
+                PopupPaletteOverlay(
+                    anchorPx = Offset(state.popupPaletteAnchorX, state.popupPaletteAnchorY),
+                    maxWidth = maxWidth,
+                    maxHeight = maxHeight,
+                    palette = palette,
+                    currentColor = state.color,
+                    currentBrushId = state.brush.id,
+                    recentColors = state.recentColors.colors,
+                    onSelectColor = { rgba ->
+                        state.commitColor(rgba)
+                        canvasView?.requestRender()
+                    },
+                    onSelectBrush = { chosen ->
+                        state.brush = chosen
+                    },
+                    onDismiss = { state.closePopupPalette() },
+                )
+            }
         }
 
         // Full-screen zero-latency prismatic fluid-mesh tap ripple overlay (never consumes input)
         PrismaticFluidMeshOverlay(
             controller = rippleController,
             modifier = Modifier.fillMaxSize(),
+        )
+    }
+
+    if (state.showPanelPrefs) {
+        GlassPanelPrefsDialog(
+            palette = palette,
+            prefs = state.panelBehavior,
+            onChange = { state.panelBehavior = it },
+            onDismiss = { state.showPanelPrefs = false },
         )
     }
 
