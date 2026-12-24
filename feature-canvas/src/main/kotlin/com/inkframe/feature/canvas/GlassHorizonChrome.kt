@@ -1,6 +1,14 @@
 package com.inkframe.feature.canvas
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -35,6 +43,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush as UiBrush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
@@ -60,15 +69,15 @@ import kotlin.math.roundToInt
  * The eight canonical Glass Horizon primary optical nodes.
  * No permanent title banners or top button toolbars obstruct the horizon.
  */
-internal enum class BetaNode(val label: String) {
-    TOOLS("TOOLS"),
-    LINE("LINE"),
-    FRAMES("FRAMES"),
-    LAYERS("LAYERS"),
-    COLOR("COLOR"),
-    ACTIONS("ACTIONS"),
-    GALLERY("GALLERY"),
-    STUDIO("STUDIO"),
+internal enum class BetaNode(val label: String, val accent: Color) {
+    TOOLS("TOOLS", Color(0xFFFF8A5C)),
+    LINE("LINE", Color(0xFFFFD166)),
+    FRAMES("FRAMES", Color(0xFF4DF3FF)),
+    LAYERS("LAYERS", Color(0xFFB794F6)),
+    COLOR("COLOR", Color(0xFFFF5CA8)),
+    ACTIONS("ACTIONS", Color(0xFF6EE7A8)),
+    GALLERY("GALLERY", Color(0xFF7FB2FF)),
+    STUDIO("STUDIO", Color(0xFFF7A8E8)),
 }
 
 internal data class BetaAction(
@@ -195,6 +204,20 @@ internal fun ClosedBetaNode(
         label = "puck-spiral-${node.name}",
     )
 
+    val puckPressSource = remember { MutableInteractionSource() }
+    val puckPressed by puckPressSource.collectIsPressedAsState()
+    val puckPressScale by animateFloatAsState(
+        targetValue = if (puckPressed) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "puck-press",
+    )
+    val flow = rememberInfiniteTransition(label = "spiral-flow-${node.name}")
+    val flowPhase = flow.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Restart),
+        label = "flow-phase",
+    )
     val puckSizeDp = 56.dp
     val minX = with(density) { (10.dp - baseX).toPx() }
     val maxX = with(density) { (maxWidth - 66.dp - baseX).toPx() }
@@ -243,7 +266,9 @@ internal fun ClosedBetaNode(
                 )
             }
             Canvas(Modifier.size(1.dp)) {
-                val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 8f), 0f)
+                val phase = flowPhase.value
+                // Marching dashes: offset by one dash period per loop so the link flows outward.
+                val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 8f), -phase * 13f * density.density)
                 val splinePath = Path()
                 val steps = 40
                 for (s in 0..steps) {
@@ -278,10 +303,29 @@ internal fun ClosedBetaNode(
                     style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, pathEffect = dash),
                 )
 
+                // Light pulses travelling along the spiral from the parent puck to its tip.
+                val pulses = 3
+                for (i in 0 until pulses) {
+                    val pt = ((phase + i.toFloat() / pulses) % 1f) * openProgress
+                    val (pxDp, pyDp) = GoldenSpiralMath.spiralSplinePoint(
+                        t = pt,
+                        count = attachedIndices.size,
+                        startAngleDeg = startAngleDeg,
+                        clockwise = clockwise,
+                        spiralScale = liveSpiralScale,
+                        spiralRotationDeg = liveSpiralRotDeg,
+                    )
+                    val c = Offset(pxDp.dp.toPx(), pyDp.dp.toPx())
+                    val frac: Float = pt / openProgress.coerceAtLeast(0.01f)
+                    val fade: Float = (1f - kotlin.math.abs(frac - 0.5f) * 2f).coerceIn(0f, 1f)
+                    drawCircle(node.accent.copy(alpha = 0.28f * fade * openProgress), radius = 6.dp.toPx(), center = c)
+                    drawCircle(Color.White.copy(alpha = 0.9f * fade * openProgress), radius = 2.2.dp.toPx(), center = c)
+                }
+
                 animatedTargets.forEach { (dxDp, dyDp) ->
                     val end = Offset(dxDp.toPx(), dyDp.toPx())
                     drawCircle(
-                        color = Color(0x994DF3FF).copy(alpha = 0.45f * openProgress),
+                        color = node.accent.copy(alpha = (0.35f + 0.3f * Math.sin((phase * 6.2831855f).toDouble()).toFloat()) * openProgress),
                         radius = 2.8.dp.toPx(),
                         center = end,
                     )
@@ -305,6 +349,7 @@ internal fun ClosedBetaNode(
                     onDetach = { relOff -> onDetachAction(actionKey, relOff) },
                     onReattach = { onReattachAction(actionKey) },
                     onColorDrop = onColorDrop,
+                    nodeAccent = node.accent,
                     modifier = Modifier
                         .scale(childScale)
                         .alpha(openProgress.coerceIn(0f, 1f)),
@@ -398,6 +443,7 @@ internal fun ClosedBetaNode(
                     onDetach = { relOff -> onDetachAction(actionKey, relOff) },
                     onReattach = { onReattachAction(actionKey) },
                     onColorDrop = onColorDrop,
+                    nodeAccent = node.accent,
                 )
             }
         }
@@ -406,8 +452,10 @@ internal fun ClosedBetaNode(
         Box(
             modifier = Modifier
                 .size(puckSizeDp)
+                .scale(puckPressScale)
                 .concaveFrostedPuck(palette = palette, active = open || isDragging)
                 .clip(CircleShape)
+                .border(1.6.dp, node.accent.copy(alpha = if (open) 0.95f else 0.6f), CircleShape)
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 128.dp)
                 .pointerInput(node, minX, maxX, minY, maxY) {
                     detectDragGestures(
@@ -427,7 +475,7 @@ internal fun ClosedBetaNode(
                         },
                     )
                 }
-                .clickable(onClick = onToggle),
+                .clickable(interactionSource = puckPressSource, indication = null, onClick = onToggle),
             contentAlignment = Alignment.Center,
         ) {
             GlassNodeVectorIcon(node = node, size = 24.dp, tint = Color.White)
@@ -456,7 +504,7 @@ internal fun ClosedBetaNode(
         // Clear persistent uppercase label right below the concave puck
         Text(
             text = node.label,
-            color = Color.White.copy(alpha = 0.92f),
+            color = node.accent,
             fontSize = 8.5.sp,
             fontWeight = FontWeight.Black,
             letterSpacing = 1.2.sp,
@@ -481,8 +529,16 @@ internal fun ClosedBetaKid(
     onDetach: (Offset) -> Unit,
     onReattach: () -> Unit,
     onColorDrop: ((rootPoint: Offset, color: RgbaColor) -> Boolean)? = null,
+    nodeAccent: Color = Color.White,
     modifier: Modifier = Modifier,
 ) {
+    val pressSource = remember { MutableInteractionSource() }
+    val pressed by pressSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.9f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "kid-press",
+    )
     var dragging by remember { mutableStateOf(false) }
     var dragDeltaX by remember { mutableFloatStateOf(0f) }
     var dragDeltaY by remember { mutableFloatStateOf(0f) }
@@ -498,6 +554,7 @@ internal fun ClosedBetaKid(
         Box(
             modifier = Modifier
                 .size(46.dp)
+                .scale(pressScale)
                 .onGloballyPositioned { coords ->
                     val pos = coords.positionInRoot()
                     puckRootCenter = Offset(pos.x + coords.size.width * 0.5f, pos.y + coords.size.height * 0.5f)
@@ -508,6 +565,11 @@ internal fun ClosedBetaKid(
                     accentColor = action.color,
                 )
                 .clip(CircleShape)
+                .border(
+                    1.2.dp,
+                    nodeAccent.copy(alpha = if (action.selected || dragging) 0.95f else 0.55f),
+                    CircleShape,
+                )
                 .prismaticTapFeedback(rippleController, maxRadiusDp = 88.dp)
                 .pointerInput(baseOffsetPx, detached, action.dropColor, action.onScrubDelta, action.onScrubEnd) {
                     detectDragGestures(
@@ -558,6 +620,8 @@ internal fun ClosedBetaKid(
                     )
                 }
                 .combinedClickable(
+                    interactionSource = pressSource,
+                    indication = null,
                     onClick = action.onClick,
                     onLongClick = action.onLongClick,
                 ),
@@ -595,7 +659,7 @@ internal fun ClosedBetaKid(
         // Clear label on every spiral feature puck
         Text(
             text = action.label,
-            color = Color.White.copy(alpha = 0.90f),
+            color = lerp(Color.White, nodeAccent, 0.7f).copy(alpha = 0.95f),
             fontSize = 7.5.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.8.sp,
