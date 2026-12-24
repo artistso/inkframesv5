@@ -92,7 +92,7 @@ object AdjustmentMath {
             }.sortedBy { it.x }
             lut = IntArray(256) { i ->
                 val x = i / 255f
-                (sampleCurve(sorted, x) * 255f).toInt().coerceIn(0, 255)
+                (sampleCurve(sorted, x) * 255f + 0.5f).toInt().coerceIn(0, 255)
             }
         }
 

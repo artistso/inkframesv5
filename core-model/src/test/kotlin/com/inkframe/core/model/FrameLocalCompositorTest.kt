@@ -57,9 +57,10 @@ class FrameLocalCompositorTest {
 
     @Test
     fun unsupportedBlendFailsClosed() {
-        val error = runCatching { FrameLocalCompositor.requireSupportedKey("color-dodge") }.exceptionOrNull()
+        // "linear-light" has no native compositor equivalent (color-dodge does).
+        val error = runCatching { FrameLocalCompositor.requireSupportedKey("linear-light") }.exceptionOrNull()
         assertTrue(error is FrameLocalCompositor.UnsupportedBlendException)
-        assertTrue(error!!.message!!.contains("color-dodge"))
+        assertTrue(error!!.message!!.contains("linear-light"))
     }
 
     private fun source(

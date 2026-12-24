@@ -161,6 +161,9 @@ object ProjectCodec {
         locked = v.optional("locked")?.asBool() ?: false,
         blendMode = runCatching { BlendMode.valueOf(v["blendMode"].asString()) }.getOrDefault(BlendMode.NORMAL),
         holdPrevious = v.optional("holdPrevious")?.asBool() ?: true,
+        isReference = v.optional("isReference")?.asBool() ?: false,
+        alphaLock = v.optional("alphaLock")?.asBool() ?: false,
+        clippingMask = v.optional("clippingMask")?.asBool() ?: false,
         cels = v["cels"].asArr().items.associate { decodeCel(it) },
     )
 

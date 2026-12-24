@@ -274,10 +274,11 @@ object QuickShapeFitter {
         }
         val n = points.size.toDouble()
         // Normal equations for x^2 + y^2 + D*x + E*y + F = 0 (Gaussian elimination, 3x3).
+        // Minimising sum((z + D*x + E*y + F)^2) puts the negated sums on the RHS.
         val a = arrayOf(
-            doubleArrayOf(sxx, sxy, sx, sxz),
-            doubleArrayOf(sxy, syy, sy, syz),
-            doubleArrayOf(sx, sy, n, sz),
+            doubleArrayOf(sxx, sxy, sx, -sxz),
+            doubleArrayOf(sxy, syy, sy, -syz),
+            doubleArrayOf(sx, sy, n, -sz),
         )
         for (col in 0 until 3) {
             var pivot = col
