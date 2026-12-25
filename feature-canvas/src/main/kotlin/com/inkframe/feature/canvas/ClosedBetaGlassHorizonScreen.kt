@@ -95,6 +95,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var canvasView by remember { mutableStateOf<CanvasView?>(null) }
     var openNode by rememberSaveable { mutableStateOf<BetaNode?>(null) }
     var showAllRings by rememberSaveable { mutableStateOf(true) }
+    var showExposureSheet by rememberSaveable(state.project.id) { mutableStateOf(false) }
     var timelineOpen by rememberSaveable { mutableStateOf(false) }
     var depthRailsOffset by remember { mutableStateOf(Offset.Zero) }
     var theme by rememberSaveable {
@@ -958,6 +959,12 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "rail", label = "TIMELINE", icon = ActionIconKind.TIMELINE_RAIL, selected = timelineOpen) {
                         timelineOpen = !timelineOpen
                     },
+                    BetaAction(id = "xsheet", label = "X-SHEET", icon = ActionIconKind.HOLD_CLOCK) {
+                        openNode = null
+                        state.stop()
+                        canvasView?.requestRender()
+                        showExposureSheet = true
+                    },
                     BetaAction(
                         id = "depth_rails",
                         label = "RAILS",
@@ -1778,6 +1785,16 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 if (state.posterizeActiveLayerFlatSteps()) canvasView?.requestRender()
             },
             onDismiss = { state.showLayerStudio = false },
+        )
+    }
+
+    if (showExposureSheet) {
+        GlassExposureSheet(
+            state = state,
+            palette = palette,
+            onSelect = navigate::select,
+            onRender = { canvasView?.requestRender() },
+            onDismiss = { showExposureSheet = false },
         )
     }
 
