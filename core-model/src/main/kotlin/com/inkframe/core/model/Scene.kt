@@ -20,7 +20,14 @@ data class Scene(
     val playbackRange: IntRange = 0 until frameCount,
     val loop: Boolean = true,
     val holds: List<Int> = List(frameCount) { 1 },
+    val camera: MotionTrack = MotionTrack(),
 ) {
+    internal val motionTicks by lazy {
+        LongArray(frameCount + 1).also { offsets ->
+            holds.forEachIndexed { i, hold -> offsets[i + 1] = offsets[i] + hold }
+        }
+    }
+
     init {
         require(frameCount >= 1) { "A scene needs at least one frame" }
         require(holds.size == frameCount) {
@@ -96,6 +103,7 @@ data class Layer(
     val cels: Map<Int, Cel> = emptyMap(),
     /** Optional depth rail bucket (Foreground / Middle ground / Background). */
     val depthGroup: DepthGroup = DepthGroup.MIDDLEGROUND,
+    val motion: MotionTrack = MotionTrack(),
 ) {
     init {
         require(opacity in 0f..1f) { "opacity must be 0..1" }

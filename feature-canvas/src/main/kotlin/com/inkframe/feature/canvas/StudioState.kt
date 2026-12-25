@@ -17,6 +17,8 @@ import com.inkframe.core.model.DefaultBrushes
 import com.inkframe.core.model.DepthGroup
 import com.inkframe.core.model.Layer
 import com.inkframe.core.model.LayerOps
+import com.inkframe.core.model.MotionRig
+import com.inkframe.core.model.MotionTrack
 import com.inkframe.core.model.OnionGhost
 import com.inkframe.core.model.OnionSkinPlanner
 import com.inkframe.core.model.OnionSkinSettings
@@ -52,6 +54,8 @@ class StudioState : ViewModel() {
         private set
     var showColorPicker by mutableStateOf(false)
     var showLayerStudio by mutableStateOf(false)
+    var motionOpen by mutableStateOf(false)
+        private set
     var celTransformActive by mutableStateOf(false)
     var stageTransformActive by mutableStateOf(false)
     var eyedropperActive by mutableStateOf(false)
@@ -389,17 +393,48 @@ class StudioState : ViewModel() {
 
     fun ensureActiveCel(): Long = prepareActiveCel().surfaceId
 
-    fun buildExportDrawList(frame: Int): List<PaintEngine.LayerDrawSpec> {
+    fun buildExportDrawList(frame: Int): List<PaintEngine.LayerDrawSpec> = motionDrawList(scene, frame)
+
+    private fun motionDrawList(source: Scene, frame: Int): List<PaintEngine.LayerDrawSpec> {
         val specs = ArrayList<PaintEngine.LayerDrawSpec>()
-        for (layer in scene.layers) {
+        for (layer in source.layers) {
             if (!layer.visible) continue
             val cel = layer.celAt(frame) ?: continue
-            specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal)
+            specs += PaintEngine.LayerDrawSpec(cel.surfaceId, layer.opacity, layer.blendMode.ordinal,
+                motion = MotionRig.uv(source, project.canvas, layer, frame))
         }
         return specs
     }
 
+    fun showMotion(open: Boolean) {
+        motionOpen = open
+        stop()
+    }
+
+    // Preview only in the render snapshot. Autosave and undo never see intermediate slider positions.
+    fun editMotion(layerId: String?, track: MotionTrack, commit: Boolean) {
+        val original = scene
+        val candidate = if (layerId == null) {
+            original.copy(camera = track)
+        } else {
+            val layer = original.layerById(layerId) ?: return
+            if (layer.locked || !MotionRig.canParent(original, layerId, track.parent)) return
+            original.copy(layers = original.layers.map { if (it.id == layerId) it.copy(motion = track) else it })
+        }
+        if (!commit) {
+            drawSpecsSnapshot = motionDrawList(candidate, currentFrame)
+        } else if (candidate != original) {
+            undoable(if (layerId == null) "Camera motion" else "Layer rig") { updateScene { candidate } }
+        } else {
+            refreshRenderSnapshot()
+        }
+    }
+
     fun buildDrawList(): List<PaintEngine.LayerDrawSpec> {
+        if (motionOpen || (isPlaying && (scene.camera.keys.isNotEmpty() ||
+                scene.layers.any { it.motion.keys.isNotEmpty() }))) {
+            return motionDrawList(scene, currentFrame)
+        }
         val specs = ArrayList<PaintEngine.LayerDrawSpec>()
         val useParallax = parallaxPreviewEnabled && (parallaxX != 0f || parallaxY != 0f)
         for (layer in scene.layers) {
@@ -489,6 +524,7 @@ class StudioState : ViewModel() {
     }
 
     fun replaceProject(loaded: Project) {
+        motionOpen = false
         document = Any()
         previews.clear()
         fallbackStructuralHistory.clear()
@@ -890,6 +926,12 @@ class StudioState : ViewModel() {
         val upper = scene.layers[idx]
         val lower = scene.layers[idx - 1]
         if (refuseIfLocked(upper, lower)) return false
+        if (upper.motion != MotionTrack() || lower.motion != MotionTrack() ||
+            scene.layers.any { it.motion.parent == upper.id || it.motion.parent == lower.id } ||
+            (upper.depthGroup != lower.depthGroup && scene.camera.keys.any { it.depth > 0f })) {
+            reportProblem("CLEAR LAYER MOTION AND MATCH DEPTH BEFORE MERGING")
+            return false
+        }
         val before = captureScene()
         val mergeOps = ArrayList<Pair<Long, Long>>()
         var updatedLowerCels = lower.cels

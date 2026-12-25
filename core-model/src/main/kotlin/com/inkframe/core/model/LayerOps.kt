@@ -62,7 +62,9 @@ object LayerOps {
         if (scene.layers.size <= 1) return scene
         val remaining = scene.layers.filterNot { it.id == id }
         if (remaining.size == scene.layers.size) return scene // id not found
-        return scene.copy(layers = remaining)
+        return scene.copy(layers = remaining.map {
+            if (it.motion.parent == id) it.copy(motion = it.motion.copy(parent = null)) else it
+        })
     }
 
     /**

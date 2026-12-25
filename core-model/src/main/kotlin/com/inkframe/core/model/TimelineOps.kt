@@ -95,7 +95,8 @@ object TimelineOps {
     fun insertFrames(scene: Scene, at: Int, count: Int = 1): Scene {
         require(count >= 1) { "count must be >= 1" }
         val clampedAt = at.coerceIn(0, scene.frameCount)
-        val layers = scene.layers.map { shiftCels(it, clampedAt, count) }
+        fun shift(f: Int) = if (f >= clampedAt) f + count else f
+        val layers = scene.layers.map { shiftCels(it, clampedAt, count).copy(motion = it.motion.remap(::shift)) }
         val newCount = scene.frameCount + count
         val holds = scene.holds.toMutableList().apply {
             repeat(count) { add(clampedAt, Scene.MIN_HOLD) }
@@ -103,6 +104,7 @@ object TimelineOps {
         return scene.copy(
             layers = layers,
             frameCount = newCount,
+            camera = scene.camera.remap(::shift),
             holds = holds,
             playbackRange = expandRange(scene.playbackRange, clampedAt, count, newCount),
         )
@@ -120,6 +122,11 @@ object TimelineOps {
         val keepCount = (scene.frameCount - removable).coerceAtLeast(1)
         if (removable <= 0 || keepCount == scene.frameCount) return scene
 
+        fun shift(f: Int): Int? = when {
+            f < clampedAt -> f
+            f < clampedAt + removable -> null
+            else -> f - removable
+        }
         val layers = scene.layers.map { layer ->
             val result = HashMap<Int, Cel>()
             for ((k, v) in layer.cels) {
@@ -129,7 +136,7 @@ object TimelineOps {
                     else -> result[k - removable] = v
                 }
             }
-            layer.copy(cels = result)
+            layer.copy(cels = result, motion = layer.motion.remap(::shift))
         }
 
         val holds = scene.holds.toMutableList().apply {
@@ -143,6 +150,7 @@ object TimelineOps {
         return scene.copy(
             layers = layers,
             frameCount = keepCount,
+            camera = scene.camera.remap(::shift),
             holds = holds,
             playbackRange = clampRange(scene.playbackRange, keepCount),
         )
@@ -186,10 +194,11 @@ object TimelineOps {
             for ((k, v) in layer.cels) {
                 if (k in 0 until n) remapped[n - 1 - k] = v
             }
-            layer.copy(cels = remapped)
+            layer.copy(cels = remapped, motion = layer.motion.remap { n - 1 - it })
         }
         return scene.copy(
             layers = reversedLayers,
+            camera = scene.camera.remap { n - 1 - it },
             holds = scene.holds.reversed(),
         )
     }
@@ -210,11 +219,12 @@ object TimelineOps {
             mirrorIndices.forEachIndexed { offset, srcFrame ->
                 layer.cels[srcFrame]?.let { cel -> remapped[n + offset] = cel }
             }
-            layer.copy(cels = remapped)
+            layer.copy(cels = remapped, motion = layer.motion.mirrored(scene, mirrorIndices))
         }
         val mirroredHolds = scene.holds + mirrorIndices.map { scene.holdAt(it) }
         return scene.copy(
             layers = mirroredLayers,
+            camera = scene.camera.mirrored(scene, mirrorIndices),
             frameCount = newCount,
             holds = mirroredHolds,
             playbackRange = 0 until newCount,
@@ -241,11 +251,12 @@ object TimelineOps {
             for ((k, v) in layer.cels) {
                 if (k in 0 until n) remapped[newIndexOf[k]] = v
             }
-            layer.copy(cels = remapped)
+            layer.copy(cels = remapped, motion = layer.motion.remap { newIndexOf[it] })
         }
         val remappedHolds = order.map { oldIdx -> scene.holdAt(oldIdx) }
         return scene.copy(
             layers = remappedLayers,
+            camera = scene.camera.remap { newIndexOf[it] },
             holds = remappedHolds,
         )
     }
