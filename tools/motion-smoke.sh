@@ -44,17 +44,33 @@ pkg=com.inkframe.studio.motion
 adb shell am start -W -n "$pkg/com.inkframe.studio.SplashActivity"
 mkdir -p proof
 sleep 14
-adb exec-out screencap -p > proof/workspace.png
+# The API 34 emulator shows a first-use immersive tip over the toolbar.
+# At 1920x1200 and 240 dpi the "Got it" action is at (1118,304).
+adb shell input tap 1118 304
+sleep 3
+capture() {
+  adb exec-out screencap -p > "proof/$1.png"
+  adb shell pidof "$pkg" || { adb logcat -d -b crash | tail -100; exit 1; }
+}
+capture workspace
 sleep 1
-adb exec-out screencap -p > proof/playback.png
-# Rig is the center shortcut on the tablet layout.
-adb shell input tap 947 48
-sleep 5
-adb exec-out screencap -p > proof/rig.png
+capture playback
+if cmp -s proof/workspace.png proof/playback.png; then
+  echo 'No visible change during first-launch playback'
+  exit 1
+fi
+# Coordinates are for the fixed tablet layout configured above.
+check_panel() {
+  adb shell input tap "$1" 48
+  sleep 5
+  capture "$2"
+  adb shell input keyevent KEYCODE_BACK
+  sleep 2
+}
+check_panel 948 rig
+check_panel 810 exposure
+check_panel 1096 weights
+check_panel 1236 mouth
+check_panel 656 camera
+check_panel 1355 new
 adb logcat -d -b crash | tail -80
-adb shell pidof "$pkg" || { adb logcat -d | tail -140; exit 1; }
-adb shell input keyevent KEYCODE_BACK
-sleep 2
-adb shell input tap 840 48
-sleep 4
-adb exec-out screencap -p > proof/exposure.png
