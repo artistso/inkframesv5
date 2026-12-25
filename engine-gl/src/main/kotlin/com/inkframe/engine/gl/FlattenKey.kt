@@ -1,5 +1,7 @@
 package com.inkframe.engine.gl
 
+import com.inkframe.core.model.MotionUv
+
 /**
  * Remembers what the compositor last flattened so it can tell whether the next request
  * needs no work, one damaged rectangle, or a full pass. Reuses its arrays between frames.
@@ -46,6 +48,7 @@ internal class FlattenKey {
         tintStrength: Float,
         offsetX: Float = 0f,
         offsetY: Float = 0f,
+        motion: MotionUv = MotionUv.Identity,
     ) {
         val i = index++
         if (i == stamps.size) {
@@ -70,6 +73,12 @@ internal class FlattenKey {
         param(p + 5, tintStrength)
         param(p + 6, offsetX)
         param(p + 7, offsetY)
+        param(p + 8, motion.xx)
+        param(p + 9, motion.xy)
+        param(p + 10, motion.tx)
+        param(p + 11, motion.yx)
+        param(p + 12, motion.yy)
+        param(p + 13, motion.ty)
     }
 
     private fun param(at: Int, value: Float) {
@@ -90,6 +99,6 @@ internal class FlattenKey {
     }
 
     private companion object {
-        const val PARAMS = 8
+        const val PARAMS = 14
     }
 }

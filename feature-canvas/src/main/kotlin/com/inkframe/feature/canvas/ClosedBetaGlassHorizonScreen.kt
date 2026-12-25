@@ -1001,6 +1001,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         state.applyAllHolds(2)
                         canvasView?.requestRender()
                     },
+                    BetaAction(id = "motion", label = "MOTION", icon = ActionIconKind.TWEEN_INBETWEEN) {
+                        openNode = null
+                        state.showMotion(true)
+                        canvasView?.requestRender()
+                    }
                     BetaAction(id = "pingpong", label = "PING-PONG", icon = ActionIconKind.PING_PONG) {
                         state.pingPongScene()
                         canvasView?.requestRender()
@@ -1862,6 +1867,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             },
             onDismiss = { showGallery = false },
         )
+    }
+
+    if (state.motionOpen) {
+        MotionStudio(state, palette) { canvasView?.requestRender() }
     }
 
     if (showAbout) {
