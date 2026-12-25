@@ -126,6 +126,7 @@ data class InterfacePrefs(
     val frostedGlassSliders: Boolean = true,
     val coloredBrushPreviews: Boolean = true,
     val lassoFillEnabled: Boolean = false,
+    val eyedropperCurrentLayerOnly: Boolean = false,
     val timeLapseRecording: Boolean = true,
     val pluginsEnabled: Boolean = true,
     val activeActionsTab: ActionsTab = ActionsTab.PLUGINS,

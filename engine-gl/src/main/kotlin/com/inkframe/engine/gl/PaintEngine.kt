@@ -120,6 +120,34 @@ class PaintEngine(
     }
 
     /**
+     * Synthesizes an in-between ("tween") cel into [dstId] from [fromId] and [toId] at
+     * blend fraction [t] (`0..1`, default `0.5`) by sliding both drawings along their
+     * centroid delta and cross-fading them. If only one source exists, fades it smoothly.
+     * GL thread only.
+     */
+    fun synthesizeTweenSurface(fromId: Long?, toId: Long?, dstId: Long, t: Float = 0.5f) {
+        val srcA = fromId?.let { surfaces[it] }
+        val srcB = toId?.let { surfaces[it] }
+        val dst = getOrCreateSurface(dstId)
+        dst.clear(0f, 0f, 0f, 0f)
+        if (srcA == null && srcB == null) return
+        val empty by lazy {
+            java.nio.ByteBuffer.allocateDirect(canvasWidth * canvasHeight * 4)
+                .order(java.nio.ByteOrder.nativeOrder())
+        }
+        val bufA = srcA?.readPixels(0, 0, canvasWidth, canvasHeight) ?: empty
+        val bufB = srcB?.readPixels(0, 0, canvasWidth, canvasHeight) ?: empty
+        val blended = CelPixelTransform.tweenSlideAndFadeBottomUpRgba(
+            fromBottomUp = bufA,
+            toBottomUp = bufB,
+            width = canvasWidth,
+            height = canvasHeight,
+            t = t,
+        )
+        dst.writePixels(0, 0, canvasWidth, canvasHeight, blended)
+    }
+
+    /**
      * Undoable 2D cel transformation (translate, scale, 360-degree rotate, horizontal/vertical flip)
      * applied around the canvas center. Registers a [StrokeCommand] on [undoStack]. GL thread only.
      */

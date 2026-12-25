@@ -903,6 +903,15 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         canvasView?.requestRender()
                     },
                     BetaAction(
+                        id = "tween",
+                        label = "IN-BETWEEN",
+                        icon = ActionIconKind.TWEEN_INBETWEEN,
+                    ) {
+                        if (state.insertInBetweenFrame()) {
+                            canvasView?.requestRender()
+                        }
+                    },
+                    BetaAction(
                         id = "hold",
                         label = "HOLD",
                         icon = ActionIconKind.HOLD_CLOCK,
@@ -1071,7 +1080,17 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         id = "pick",
                         label = "PICK",
                         icon = ActionIconKind.EYEDROPPER,
+                        badgeText = if (state.interfacePrefs.eyedropperCurrentLayerOnly) "LYR" else "ALL",
                         selected = state.eyedropperActive,
+                        onLongClick = {
+                            val next = !state.interfacePrefs.eyedropperCurrentLayerOnly
+                            state.interfacePrefs = state.interfacePrefs.copy(eyedropperCurrentLayerOnly = next)
+                            state.statusMessage = if (next) {
+                                "Eyedropper: current layer only"
+                            } else {
+                                "Eyedropper: all visible layers"
+                            }
+                        },
                     ) {
                         state.fillActive = false
                         state.eyedropperActive = !state.eyedropperActive

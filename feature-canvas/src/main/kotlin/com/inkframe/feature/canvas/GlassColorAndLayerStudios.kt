@@ -76,6 +76,7 @@ internal fun GlassColorStudioDialog(
     onActivateEyedropper: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val initialColor = remember { currentColor }
     var hsv by remember { mutableStateOf(Hsv.fromRgba(currentColor)) }
     val liveColor = hsv.toRgba()
     val hex = "#%06X".format(liveColor.toArgb() and 0xFFFFFF)
@@ -120,13 +121,30 @@ internal fun GlassColorStudioDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
+                        // Split comparison swatch: colour as panel opened (left, tap to revert) beside current colour (right)
+                        Row(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(liveColor.toArgb()))
-                                .border(1.5.dp, Color.White, CircleShape),
-                        )
+                                .size(width = 62.dp, height = 38.dp)
+                                .clip(RoundedCornerShape(19.dp))
+                                .border(1.5.dp, Color.White, RoundedCornerShape(19.dp)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .background(Color(initialColor.toArgb()))
+                                    .clickable {
+                                        hsv = Hsv.fromRgba(initialColor)
+                                        onColorChange(initialColor)
+                                    },
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .background(Color(liveColor.toArgb())),
+                            )
+                        }
                         Column {
                             Text(
                                 text = "COLOR SPECTRUM",
@@ -182,27 +200,71 @@ internal fun GlassColorStudioDialog(
                     )
                 }
 
-                // Pigment Alpha slider
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(StudioRowShape)
-                        .background(Color(0x16FFF0F3))
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("PIGMENT ALPHA", color = palette.rose, fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
-                        Text("${(hsv.a * 100f).roundToInt()}%", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                    }
-                    Slider(
-                        value = hsv.a,
-                        onValueChange = { a ->
-                            hsv = hsv.withAlpha(a)
-                            onColorChange(hsv.toRgba())
-                        },
-                        valueRange = 0.05f..1f,
-                    )
-                }
+                // Precision sliders with 1-unit end-tap steppers (- / +)
+                SteppedColorSliderRow(
+                    label = "HUE",
+                    valueText = "${hsv.h.roundToInt()}°",
+                    value = hsv.h,
+                    range = 0f..360f,
+                    palette = palette,
+                    onStep = { delta ->
+                        val nextH = ((hsv.h + delta) % 360f + 360f) % 360f
+                        hsv = hsv.withHue(nextH)
+                        onColorChange(hsv.toRgba())
+                    },
+                    onValueChange = { h ->
+                        hsv = hsv.withHue(h)
+                        onColorChange(hsv.toRgba())
+                    },
+                )
+                SteppedColorSliderRow(
+                    label = "SATURATION",
+                    valueText = "${(hsv.s * 100f).roundToInt()}%",
+                    value = hsv.s,
+                    range = 0f..1f,
+                    palette = palette,
+                    onStep = { delta ->
+                        val nextS = (hsv.s + delta * 0.01f).coerceIn(0f, 1f)
+                        hsv = hsv.withSaturation(nextS)
+                        onColorChange(hsv.toRgba())
+                    },
+                    onValueChange = { s ->
+                        hsv = hsv.withSaturation(s)
+                        onColorChange(hsv.toRgba())
+                    },
+                )
+                SteppedColorSliderRow(
+                    label = "BRIGHTNESS",
+                    valueText = "${(hsv.v * 100f).roundToInt()}%",
+                    value = hsv.v,
+                    range = 0f..1f,
+                    palette = palette,
+                    onStep = { delta ->
+                        val nextV = (hsv.v + delta * 0.01f).coerceIn(0f, 1f)
+                        hsv = hsv.withValue(nextV)
+                        onColorChange(hsv.toRgba())
+                    },
+                    onValueChange = { v ->
+                        hsv = hsv.withValue(v)
+                        onColorChange(hsv.toRgba())
+                    },
+                )
+                SteppedColorSliderRow(
+                    label = "PIGMENT ALPHA",
+                    valueText = "${(hsv.a * 100f).roundToInt()}%",
+                    value = hsv.a,
+                    range = 0.05f..1f,
+                    palette = palette,
+                    onStep = { delta ->
+                        val nextA = (hsv.a + delta * 0.01f).coerceIn(0.05f, 1f)
+                        hsv = hsv.withAlpha(nextA)
+                        onColorChange(hsv.toRgba())
+                    },
+                    onValueChange = { a ->
+                        hsv = hsv.withAlpha(a)
+                        onColorChange(hsv.toRgba())
+                    },
+                )
 
                 // Recent + Studio Palette Swatches
                 val combinedSwatches = remember(recentColors) {
@@ -233,6 +295,64 @@ internal fun GlassColorStudioDialog(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SteppedColorSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    palette: BetaPalette,
+    onStep: (Int) -> Unit,
+    onValueChange: (Float) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(StudioRowShape)
+            .background(Color(0x16FFF0F3))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = palette.rose, fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+            Text(valueText, color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x28FFFFFF))
+                    .border(0.8.dp, palette.stroke.copy(alpha = 0.55f), CircleShape)
+                    .clickable { onStep(-1) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("−", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
+            }
+            Slider(
+                value = value,
+                onValueChange = onValueChange,
+                valueRange = range,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x28FFFFFF))
+                    .border(0.8.dp, palette.stroke.copy(alpha = 0.55f), CircleShape)
+                    .clickable { onStep(1) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("+", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
             }
         }
     }

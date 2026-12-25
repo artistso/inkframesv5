@@ -151,6 +151,7 @@ internal fun ClosedBetaStage(
                             }
                             view.onContextRestored = { view.requestRender() }
                             view.prepareSave = state::prepareSave
+                            view.eyedropperSpecsProvider = state::buildEyedropperSpecs
                             view.onArtworkChanged = onArtworkChanged
                             view.onColorSampled = { sampled ->
                                 state.eyedropperActive = false
