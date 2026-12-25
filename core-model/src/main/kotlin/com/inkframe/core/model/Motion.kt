@@ -106,7 +106,7 @@ object MotionRig {
             val s = sin(angle) * pose.scale
             val px = w * track.pivotX
             val py = h * track.pivotY
-            val factor = if (camera) 1.0 + layer.depthGroup.parallaxFactor * pose.depth else 1.0
+            val factor = if (camera) 1.0 - layer.depthGroup.parallaxFactor * pose.depth else 1.0
             val dx = x - px
             val dy = y - py
             x = c * dx - s * dy + px + pose.x * w * factor

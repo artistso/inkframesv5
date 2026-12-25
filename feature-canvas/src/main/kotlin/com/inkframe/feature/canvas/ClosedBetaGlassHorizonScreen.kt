@@ -1005,7 +1005,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         openNode = null
                         state.showMotion(true)
                         canvasView?.requestRender()
-                    }
+                    },
                     BetaAction(id = "pingpong", label = "PING-PONG", icon = ActionIconKind.PING_PONG) {
                         state.pingPongScene()
                         canvasView?.requestRender()
