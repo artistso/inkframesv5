@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -398,7 +400,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             .fillMaxSize()
             .background(palette.violet)
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.isAltPressed) {
+                if (event.type == KeyEventType.KeyDown &&
+                    (event.isCtrlPressed || event.isMetaPressed) &&
+                    event.key == Key.K
+                ) {
+                    state.showCommandPalette = !state.showCommandPalette
+                    true
+                } else if (event.type == KeyEventType.KeyDown && event.isAltPressed) {
                     when (event.key) {
                         Key.S -> {
                             state.toggleSoloLayerView()
@@ -426,11 +434,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 }
             },
     ) {
-        GlassHorizonAtmosphere(
-            isBlue = theme == BetaTheme.BLUE,
-            glintAlpha = glintAlpha,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (theme == BetaTheme.PLUM || theme == BetaTheme.BLUE) {
+            GlassHorizonAtmosphere(
+                isBlue = theme == BetaTheme.BLUE,
+                glintAlpha = glintAlpha,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         val density = LocalDensity.current
         var stageWidthDeltaDp by rememberSaveable { mutableFloatStateOf(0f) }
@@ -632,6 +642,63 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             }
         }
 
+        // Playground StageStatusBeacon docked top-left inside the cinema stage:
+        // crisp micro-chips ONLY when an exceptional mode is active; tap any chip to turn it off.
+        val beaconChips = buildList {
+            if (state.mirrorViewEnabled) {
+                add(
+                    StatusBeaconChip("mirror", "Mirror View", BeaconChipTone.CYAN) {
+                        state.toggleMirrorView()
+                        canvasView?.requestRender()
+                    },
+                )
+            }
+            if (state.layerViewMode == LayerViewMode.SOLO) {
+                add(
+                    StatusBeaconChip("solo", "Solo · ${state.activeLayer.name}", BeaconChipTone.AMBER) {
+                        state.toggleSoloLayerView()
+                        canvasView?.requestRender()
+                    },
+                )
+            } else if (state.layerViewMode == LayerViewMode.TRACE) {
+                add(
+                    StatusBeaconChip("trace", "Trace · ${state.activeLayer.name}", BeaconChipTone.VIOLET) {
+                        state.toggleTraceLayerView()
+                        canvasView?.requestRender()
+                    },
+                )
+            }
+            if (state.interfacePrefs.lassoFillEnabled || state.brush.fillStroke) {
+                add(
+                    StatusBeaconChip("lasso_fill", "Lasso Fill", BeaconChipTone.EMERALD) {
+                        if (state.interfacePrefs.lassoFillEnabled) state.toggleLassoFill()
+                        if (state.brush.fillStroke) state.brush = DefaultBrushes.ink
+                    },
+                )
+            }
+            if (state.eyedropperActive && state.interfacePrefs.eyedropperCurrentLayerOnly) {
+                add(
+                    StatusBeaconChip("pick_lyr", "Pick · Layer Only", BeaconChipTone.SKY) {
+                        state.interfacePrefs = state.interfacePrefs.copy(eyedropperCurrentLayerOnly = false)
+                    },
+                )
+            }
+            if (state.parallaxPreviewEnabled) {
+                add(
+                    StatusBeaconChip("parallax", "Parallax Preview", BeaconChipTone.ROSE) {
+                        state.toggleParallaxPreview()
+                        canvasView?.requestRender()
+                    },
+                )
+            }
+        }
+        GlassStageStatusBeacon(
+            chips = beaconChips,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .offset(x = frameLeft + 20.dp, y = frameTop + 20.dp),
+        )
+
         if (state.zenMode) {
             GlassCornerMicroPill(
                 text = "ZEN",
@@ -643,7 +710,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 onClick = { state.zenMode = false },
             )
         } else {
-            // Top-left non-obstructive corner cluster: 1-tap REPORT proof pill + transient active-mode chip
+            // Top-left non-obstructive corner cluster: 1-tap REPORT proof pill + CMD palette + transient active-mode chip
             Row(
                 modifier = Modifier.align(Alignment.TopStart).offset(x = 16.dp, y = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -658,6 +725,14 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                         reportCopied = false
                         showReport = true
                     },
+                )
+                GlassCornerMicroPill(
+                    text = "CMD",
+                    icon = ActionIconKind.CIRCLE_PORTAL,
+                    palette = palette,
+                    rippleController = rippleController,
+                    selected = state.showCommandPalette,
+                    onClick = { state.showCommandPalette = true },
                 )
                 if (state.fillActive) {
                     GlassCornerMicroPill(
@@ -1489,7 +1564,134 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             onOpenHelp = { showHelp = true },
             onOpenAbout = { showAbout = true },
             onRequestRender = { canvasView?.requestRender() },
+            currentTheme = theme,
+            onSelectTheme = ::selectTheme,
             onDismiss = { state.showActionsSheet = false },
+        )
+    }
+
+    if (state.showCommandPalette) {
+        val commandItems = remember(state.brush, theme, state.layerViewMode, state.mirrorViewEnabled, state.interfacePrefs) {
+            buildList {
+                // Brushes & Tools
+                DefaultBrushes.all.forEach { b ->
+                    add(
+                        CommandPaletteItem(
+                            id = "brush_${b.id}",
+                            label = "Brush: ${b.name}",
+                            category = "Brushes",
+                            keywords = "${b.kind.name} ${if (b.fillStroke) "lasso fill" else ""}",
+                            accentHex = 0xFF38BDF8,
+                        ) {
+                            state.fillActive = false
+                            state.eyedropperActive = false
+                            state.brush = b
+                        },
+                    )
+                }
+                add(
+                    CommandPaletteItem("lasso_fill_toggle", "Toggle Lasso Fill", "Tools", "polygon fill stroke", "Alt+F", 0xFF34D399) {
+                        state.toggleLassoFill()
+                    },
+                )
+                add(
+                    CommandPaletteItem("eyedropper_toggle", "Eyedropper Tool", "Tools", "pick sample colour", null, 0xFF38BDF8) {
+                        state.fillActive = false
+                        state.eyedropperActive = !state.eyedropperActive
+                    },
+                )
+                add(
+                    CommandPaletteItem("color_drop_tool", "Smart Flood Fill", "Tools", "bucket fill", null, 0xFFF59E0B) {
+                        state.eyedropperActive = false
+                        state.fillActive = !state.fillActive
+                    },
+                )
+                // View modes
+                add(
+                    CommandPaletteItem("view_mirror", "Toggle Mirror Reference View", "View", "flip horizontal check symmetry", null, 0xFF22D3EE) {
+                        state.toggleMirrorView()
+                        canvasView?.requestRender()
+                    },
+                )
+                add(
+                    CommandPaletteItem("view_solo", "Toggle Solo Layer View", "View", "isolate active layer", "Alt+S", 0xFFF59E0B) {
+                        state.toggleSoloLayerView()
+                        canvasView?.requestRender()
+                    },
+                )
+                add(
+                    CommandPaletteItem("view_trace", "Toggle Trace Layer View", "View", "dim other layers lightbox", "Alt+T", 0xFFA78BFA) {
+                        state.toggleTraceLayerView()
+                        canvasView?.requestRender()
+                    },
+                )
+                add(
+                    CommandPaletteItem("view_depth_rails", "Open Depth Rails & Parallax (FG / MG / BG)", "View", "multiplane camera parallax", null, 0xFFFB7185) {
+                        state.depthRailsOpen = true
+                    },
+                )
+                add(
+                    CommandPaletteItem("view_zen", "Toggle Zen Mode", "View", "hide chrome fullscreen", null, 0xFF94A3B8) {
+                        state.zenMode = !state.zenMode
+                    },
+                )
+                // Layer Fills & Effects
+                add(
+                    CommandPaletteItem("fx_grid", "Layer Fill: Grid", "Fills & FX", "reference grid lines", null, 0xFF4DF3FF) {
+                        if (state.fillActiveLayerGrid()) canvasView?.requestRender()
+                    },
+                )
+                add(
+                    CommandPaletteItem("fx_paper", "Layer Fill: Warm Paper Behind Paint", "Fills & FX", "paper texture grain underlay", null, 0xFFFCD34D) {
+                        if (state.fillActiveLayerPaper()) canvasView?.requestRender()
+                    },
+                )
+                add(
+                    CommandPaletteItem("fx_extract_lines", "Effect: Extract Scanned Lines", "Fills & FX", "remove white paper transparent ink", null, 0xFFA78BFA) {
+                        if (state.extractActiveLayerScannedLines()) canvasView?.requestRender()
+                    },
+                )
+                add(
+                    CommandPaletteItem("fx_outline", "Effect: Outline Paint", "Fills & FX", "stroke ring border", null, 0xFFFB7185) {
+                        if (state.outlineActiveLayer()) canvasView?.requestRender()
+                    },
+                )
+                add(
+                    CommandPaletteItem("fx_flat", "Effect: Flat Steps (Posterize)", "Fills & FX", "quantize flat cel shading", null, 0xFF34D399) {
+                        if (state.posterizeActiveLayerFlatSteps()) canvasView?.requestRender()
+                    },
+                )
+                // Timeline & Tweening
+                add(
+                    CommandPaletteItem("tl_tween", "Insert In-Between Tween Frame", "Timeline", "tween slide fade breakdown", null, 0xFFFF8A5C) {
+                        if (state.insertInBetweenFrame()) canvasView?.requestRender()
+                    },
+                )
+                add(
+                    CommandPaletteItem("tl_toggle", "Toggle Floating Timeline", "Timeline", "frames animation bar", null, 0xFFFF5CA8) {
+                        timelineOpen = !timelineOpen
+                    },
+                )
+                // Studio Themes
+                BetaTheme.entries.forEach { t ->
+                    add(
+                        CommandPaletteItem(
+                            id = "theme_${t.name}",
+                            label = "Theme: ${t.displayName}",
+                            category = "Themes",
+                            keywords = t.shortDesc,
+                            accentHex = t.swatchBar.getOrElse(2) { 0xFF38BDF8 },
+                        ) {
+                            selectTheme(t)
+                        },
+                    )
+                }
+            }
+        }
+        GlassCommandPaletteDialog(
+            palette = palette,
+            items = commandItems,
+            onDismiss = { state.showCommandPalette = false },
         )
     }
 
@@ -1559,6 +1761,21 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             onClearCel = {
                 state.requestArtworkEdit(ArtworkEdit.CLEAR_CEL)
                 canvasView?.requestRender()
+            },
+            onFillGrid = {
+                if (state.fillActiveLayerGrid()) canvasView?.requestRender()
+            },
+            onFillPaper = {
+                if (state.fillActiveLayerPaper()) canvasView?.requestRender()
+            },
+            onExtractLines = {
+                if (state.extractActiveLayerScannedLines()) canvasView?.requestRender()
+            },
+            onApplyOutline = {
+                if (state.outlineActiveLayer()) canvasView?.requestRender()
+            },
+            onApplyFlatSteps = {
+                if (state.posterizeActiveLayerFlatSteps()) canvasView?.requestRender()
             },
             onDismiss = { state.showLayerStudio = false },
         )

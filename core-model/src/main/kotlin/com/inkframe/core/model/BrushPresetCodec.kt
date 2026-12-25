@@ -55,6 +55,7 @@ object BrushPresetCodec {
             "velocityToSize" to JsonValue.of(b.velocityToSize),
             "grainAmount" to JsonValue.of(b.grainAmount),
             "wetEdge" to JsonValue.of(b.wetEdge),
+            "fillStroke" to JsonValue.of(b.fillStroke),
         )
     }
 
@@ -81,6 +82,7 @@ object BrushPresetCodec {
                 velocityToSize = node.optional("velocityToSize")?.asFloat() ?: 0f,
                 grainAmount = node.optional("grainAmount")?.asFloat() ?: 0f,
                 wetEdge = node.optional("wetEdge")?.asFloat() ?: 0f,
+                fillStroke = node.optional("fillStroke")?.asBool() ?: false,
             ),
         )
         NamedBrushPreset(id = id, name = name, brush = brush)

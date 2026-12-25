@@ -64,6 +64,7 @@ class CanvasView(
         val brush: Brush,
         val color: RgbaColor,
         val isLayerLocked: Boolean = false,
+        val lassoFillStroke: Boolean = false,
         val onPixelsCommitted: () -> Unit = {},
         val finish: (Boolean) -> Boolean = { it },
     )
@@ -600,6 +601,7 @@ class CanvasView(
     private val contact = StrokeContact()
     private var lastDrawSample: InputSample? = null
     private var activeStrokeCfg: StrokeConfig? = null
+    private val lassoPoints = ArrayList<Pair<Float, Float>>(256)
     private var pendingFill: Vec2? = null
     private val multiFingerTap = MultiFingerTapDetector(
         maxDriftPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(8f),
@@ -613,6 +615,7 @@ class CanvasView(
     private fun clearDrawTracking() {
         lastDrawSample = null
         activeStrokeCfg = null
+        lassoPoints.clear()
     }
 
     private fun cancelContact() {
@@ -628,12 +631,30 @@ class CanvasView(
 
     private fun commitActiveStroke() {
         val cfg = activeStrokeCfg
+        val capturedLasso = if (cfg?.lassoFillStroke == true && lassoPoints.size >= 3) {
+            ArrayList(lassoPoints)
+        } else {
+            null
+        }
         clearDrawTracking()
         mode = Mode.IDLE
         if (cfg != null) {
             renderer.post(
                 CanvasRenderer.EngineEvent.End { committed ->
                     if (committed) cfg.onPixelsCommitted()
+                    if (committed && capturedLasso != null && cfg.brush.kind != com.inkframe.core.model.BrushKind.ERASER) {
+                        renderer.post(
+                            CanvasRenderer.EngineEvent.Run { eng ->
+                                eng.lassoFillPolygon(
+                                    surfaceId = cfg.targetSurfaceId,
+                                    points = capturedLasso,
+                                    color = cfg.color,
+                                    opacity = cfg.brush.opacity,
+                                )
+                                post { requestRender() }
+                            },
+                        )
+                    }
                     post { if (cfg.finish(committed)) onArtworkChanged?.invoke() }
                 },
             )
@@ -763,6 +784,11 @@ class CanvasView(
                         sample.pos.x, sample.pos.y, canvasW, canvasH, circularMask,
                     )
                 }
+                if (activeStrokeCfg?.lassoFillStroke == true) {
+                    for (s in samples) {
+                        lassoPoints.add(s.pos.x to s.pos.y)
+                    }
+                }
                 if (samples.size == 1) {
                     renderer.post(CanvasRenderer.EngineEvent.Extend(samples[0]))
                 } else if (samples.size > 1) {
@@ -839,10 +865,14 @@ class CanvasView(
                             onLockedLayerTouch?.invoke()
                         } else {
                             activeStrokeCfg = cfg
+                            lassoPoints.clear()
                             mode = Mode.DRAW
                             contact.begin(event.getPointerId(0), toolType)
                             val contactBrush = brushForStylusTool(cfg.brush, toolType)
                             val firstSample = sample(0).also { lastDrawSample = it }
+                            if (cfg.lassoFillStroke) {
+                                lassoPoints.add(firstSample.pos.x to firstSample.pos.y)
+                            }
                             renderer.post(
                                 CanvasRenderer.EngineEvent.Begin(
                                     cfg.targetSurfaceId, contactBrush, cfg.color, firstSample,

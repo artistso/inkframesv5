@@ -195,6 +195,11 @@ internal fun GlassBrushLabDialog(
                     checked = displayBrush.buildUp,
                     onChecked = { enabled -> onChange { BrushAdjustments.withBuildUp(it, enabled) } },
                 )
+                LabToggleRow(
+                    label = "Fill (fill inside closed stroke)",
+                    checked = displayBrush.fillStroke,
+                    onChecked = { enabled -> onChange { BrushAdjustments.withFillStroke(it, enabled) } },
+                )
 
                 LabSectionTitle(
                     title = "NATURAL MEDIA & DYNAMICS",

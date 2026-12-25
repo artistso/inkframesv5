@@ -97,6 +97,9 @@ object BrushAdjustments {
     fun withBuildUp(brush: Brush, enabled: Boolean): Brush =
         brush.copy(buildUp = enabled)
 
+    fun withFillStroke(brush: Brush, enabled: Boolean): Brush =
+        brush.copy(fillStroke = enabled)
+
     /** Restores a brush's parameters to its matching factory default (matched by id). */
     fun resetToDefault(brush: Brush): Brush =
         DefaultBrushes.all.firstOrNull { it.id == brush.id } ?: brush

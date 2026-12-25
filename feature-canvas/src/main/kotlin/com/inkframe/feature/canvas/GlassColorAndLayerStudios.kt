@@ -471,6 +471,11 @@ internal fun GlassLayerStudioDialog(
     onOpacityChangeFinished: () -> Unit = {},
     onBlendModeChange: (String, BlendMode) -> Unit,
     onClearCel: () -> Unit,
+    onFillGrid: () -> Unit = {},
+    onFillPaper: () -> Unit = {},
+    onExtractLines: () -> Unit = {},
+    onApplyOutline: () -> Unit = {},
+    onApplyFlatSteps: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -589,6 +594,24 @@ internal fun GlassLayerStudioDialog(
                                 onBlendModeChange(active.id, mode)
                             }
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "FILLS & FX",
+                            color = palette.dim,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                        )
+                        SheetChip("GRID", palette, selected = false, modifier = Modifier.weight(1f), onClick = onFillGrid)
+                        SheetChip("PAPER", palette, selected = false, modifier = Modifier.weight(1f), onClick = onFillPaper)
+                        SheetChip("LINES", palette, selected = false, modifier = Modifier.weight(1f), onClick = onExtractLines)
+                        SheetChip("OUTLINE", palette, selected = false, modifier = Modifier.weight(1f), onClick = onApplyOutline)
+                        SheetChip("FLAT", palette, selected = false, modifier = Modifier.weight(1f), onClick = onApplyFlatSteps)
                     }
                 }
 

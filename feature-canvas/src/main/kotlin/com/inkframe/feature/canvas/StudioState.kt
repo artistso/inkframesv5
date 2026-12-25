@@ -28,6 +28,7 @@ import com.inkframe.core.model.RgbaColor
 import com.inkframe.core.model.Scene
 import com.inkframe.core.model.TimelineOps
 import com.inkframe.engine.gl.CompositeCommand
+import com.inkframe.engine.gl.LayerEffectsAndFills
 import com.inkframe.engine.gl.PaintEngine
 import java.util.concurrent.atomic.AtomicLong
 
@@ -71,6 +72,7 @@ class StudioState : ViewModel() {
     var interfacePrefs by mutableStateOf(InterfacePrefs())
     var showActionsSheet by mutableStateOf(false)
     var showPanelPrefs by mutableStateOf(false)
+    var showCommandPalette by mutableStateOf(false)
     var popupPaletteOpen by mutableStateOf(false)
     var popupPaletteAnchorX by mutableStateOf(0f)
         private set
@@ -271,6 +273,7 @@ class StudioState : ViewModel() {
             brush = brush,
             color = color,
             isLayerLocked = false,
+            lassoFillStroke = brush.fillStroke || interfacePrefs.lassoFillEnabled,
             onPixelsCommitted = {
                 if (preview != null && !preview.committed) {
                     preview.committed = true
@@ -1270,6 +1273,82 @@ class StudioState : ViewModel() {
         interfacePrefs = interfacePrefs.copy(lassoFillEnabled = !interfacePrefs.lassoFillEnabled)
         statusMessage = if (interfacePrefs.lassoFillEnabled) "Lasso fill on (Alt+F)" else "Lasso fill off"
     }
+
+    /**
+     * Runs an undoable full-layer pixel operation on the active layer's cel at [currentFrame].
+     * When [createCelIfMissing] is true (e.g. Grid or Paper fill), an empty cel is placed and
+     * grouped into the same single Undo step.
+     */
+    private fun applyActiveLayerEffect(
+        label: String,
+        createCelIfMissing: Boolean,
+        op: (argb: IntArray, width: Int, height: Int) -> Boolean,
+    ): Boolean {
+        if (isPlaying) stop()
+        val layer = activeLayer
+        if (refuseIfLocked(layer)) return false
+        val existing = layer.cels[currentFrame]
+        if (existing == null && !createCelIfMissing) {
+            reportProblem("NO PAINT ON ACTIVE CEL")
+            return false
+        }
+        val before = if (existing == null) captureScene() else null
+        val targetCel = existing ?: Cel(surfaceId = surfaceIds.getAndIncrement()).also { created ->
+            updateLayer(layer.id) { it.copy(cels = it.cels + (currentFrame to created)) }
+        }
+        val structureCmd = before?.let { sceneSwapCommand(label, it) }
+        val poster = postEngineWork
+        if (poster != null) {
+            poster { eng ->
+                val changed = eng.applyLayerPixelOp(targetCel.surfaceId, label, op)
+                if (changed && structureCmd != null) {
+                    eng.extendLastCommand(structureCmd)
+                }
+                runOnUiThreadOrInline {
+                    if (changed) {
+                        statusMessage = label
+                        markArtworkModified()
+                    }
+                    onUiInvalidate?.invoke()
+                }
+            }
+        } else {
+            if (structureCmd != null) recordStructuralCommand(structureCmd)
+            statusMessage = label
+        }
+        return true
+    }
+
+    fun fillActiveLayerGrid(spacingPx: Int = 48): Boolean {
+        val strokeColor = color
+        return applyActiveLayerEffect("Grid Fill", createCelIfMissing = true) { argb, w, h ->
+            LayerEffectsAndFills.fillGrid(argb, w, h, strokeColor, spacingPx = spacingPx)
+        }
+    }
+
+    fun fillActiveLayerPaper(): Boolean {
+        val warmPaper = RgbaColor(0.96f, 0.94f, 0.89f, 1f)
+        return applyActiveLayerEffect("Paper Fill", createCelIfMissing = true) { argb, w, h ->
+            LayerEffectsAndFills.fillPaperBehind(argb, w, h, warmPaper)
+        }
+    }
+
+    fun extractActiveLayerScannedLines(): Boolean =
+        applyActiveLayerEffect("Extract Scanned Lines", createCelIfMissing = false) { argb, w, h ->
+            LayerEffectsAndFills.extractScannedLines(argb, w, h)
+        }
+
+    fun outlineActiveLayer(radiusPx: Int = 3): Boolean {
+        val strokeColor = color
+        return applyActiveLayerEffect("Outline Effect", createCelIfMissing = false) { argb, w, h ->
+            LayerEffectsAndFills.applyOutline(argb, w, h, strokeColor, radiusPx = radiusPx)
+        }
+    }
+
+    fun posterizeActiveLayerFlatSteps(steps: Int = 4): Boolean =
+        applyActiveLayerEffect("Flat Steps ($steps)", createCelIfMissing = false) { argb, w, h ->
+            LayerEffectsAndFills.applyFlatSteps(argb, w, h, steps = steps)
+        }
 
     companion object {
         /** Max screen-only UV shift at parallaxX/Y = ±1 before per-group parallaxFactor. */
