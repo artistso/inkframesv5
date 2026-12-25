@@ -36,6 +36,7 @@ adb shell wm size 1200x1920
 adb shell wm density 240
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb install -r preview/app-debug.apk
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 1
@@ -43,11 +44,13 @@ sleep 3
 pkg=com.inkframe.studio.motion
 adb shell am start -W -n "$pkg/com.inkframe.studio.SplashActivity"
 mkdir -p proof
-sleep 14
-# The API 34 emulator shows a first-use immersive tip over the toolbar.
-# At 1920x1200 and 240 dpi the "Got it" action is at (1118,304).
-adb shell input tap 1118 304
-sleep 3
+sleep 20
+# Some SystemUI versions only read the secure preference at startup.
+# Dismiss the system tip on the disposable emulator if it still covers the app.
+if adb shell dumpsys window windows | grep -i 'ImmersiveModeConfirmation' > /dev/null; then
+  adb shell input tap 1118 304
+  sleep 14
+fi
 capture() {
   adb exec-out screencap -p > "proof/$1.png"
   adb shell pidof "$pkg" || { adb logcat -d -b crash | tail -100; exit 1; }
@@ -55,22 +58,46 @@ capture() {
 capture workspace
 sleep 1
 capture playback
+if cmp -s proof/workspace.png proof/playback.png; then sleep 0.55; capture playback; fi
 if cmp -s proof/workspace.png proof/playback.png; then
   echo 'No visible change during first-launch playback'
   exit 1
 fi
+# Check the actual dialog text. A live process alone can be backgrounded.
+panel_visible() {
+  adb shell rm -f /sdcard/motion-screen.xml
+  timeout 25 adb shell uiautomator dump /sdcard/motion-screen.xml >/dev/null || return 1
+  adb exec-out cat /sdcard/motion-screen.xml > "$RUNNER_TEMP/motion-screen.xml" || return 1
+  grep -E "$1" "$RUNNER_TEMP/motion-screen.xml" >/dev/null
+}
 # Coordinates are for the fixed tablet layout configured above.
 check_panel() {
-  adb shell input tap "$1" 48
-  sleep 5
-  capture "$2"
-  adb shell input keyevent KEYCODE_BACK
-  sleep 2
+  for attempt in 1 2; do
+    adb shell input tap "$1" 48
+    sleep 6
+    if panel_visible "$3"; then
+      echo "Verified $2"
+      capture "$2"
+      adb shell input keyevent KEYCODE_BACK
+      sleep 3
+      return 0
+    fi
+    if [[ "$2" == rig && "$attempt" == 1 ]]; then
+      # Older SystemUI builds may use a different window title for the tip.
+      adb shell input tap 1118 304
+      sleep 12
+    fi
+    sleep 4
+  done
+  capture "$2-error"
+  echo "Did not find $2"
+  grep -oE 'text="[^"]+"' "$RUNNER_TEMP/motion-screen.xml" | head -c 1200 || true
+  return 1
 }
-check_panel 948 rig
-check_panel 810 exposure
-check_panel 1096 weights
-check_panel 1236 mouth
-check_panel 656 camera
-check_panel 1355 new
+check_panel 948 rig 'Wave[^"]*IK|IK tip and target pad'
+check_panel 810 exposure 'X-SHEET'
+check_panel 1096 weights 'Wave[^"]*Weights|Paint layer weights'
+check_panel 1236 mouth 'LIP SYNC'
+check_panel 656 camera 'Camera motion'
+check_panel 1355 new 'NEW PROJECT'
 adb logcat -d -b crash | tail -80
