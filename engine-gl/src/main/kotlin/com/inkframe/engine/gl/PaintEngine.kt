@@ -469,6 +469,65 @@ class PaintEngine(
         return true
     }
 
+    /**
+     * Undoable Lasso Fill: fills the closed polygon formed by [points] (`(x, y)` in top-left
+     * canvas pixel space) on [surfaceId] in [color] at [opacity]. Uploads only the modified
+     * bounding rectangle and registers an undoable [StrokeCommand]. GL thread only.
+     */
+    fun lassoFillPolygon(
+        surfaceId: Long,
+        points: List<Pair<Float, Float>>,
+        color: RgbaColor,
+        opacity: Float = 1f,
+    ): Boolean {
+        if (surfaceId < 0L || points.size < 3) return false
+        val cel = getOrCreateSurface(surfaceId)
+        val buffer = cel.readPixels(0, 0, canvasWidth, canvasHeight)
+        val argb = IntArray(canvasWidth * canvasHeight)
+        PixelConvert.rgbaBottomUpToArgbTopDown(buffer, canvasWidth, canvasHeight, argb)
+
+        val rect = LayerEffectsAndFills.fillPolygon(argb, canvasWidth, canvasHeight, points, color, opacity)
+            ?: return false
+        val glRect = topToGlRect(rect)
+        val before = PixelConvert.copyRgbaBlock(buffer, canvasWidth, glRect.x, glRect.y, glRect.w, glRect.h)
+        val after = uploadArgbRegion(cel, argb, rect)
+        after.rewind()
+        pushUndoCommand(
+            StrokeCommand(StrokeSnapshot(surfaceId, glRect, before, after), restore = ::restorePixels, label = "Lasso Fill"),
+        )
+        onHistoryChanged?.invoke()
+        return true
+    }
+
+    /**
+     * Undoable full-layer pixel operation (Grid Fill, Paper Fill behind paint, Extract Scanned Lines,
+     * Outline, or Flat Steps posterize). GL thread only.
+     */
+    fun applyLayerPixelOp(
+        surfaceId: Long,
+        label: String,
+        op: (argb: IntArray, width: Int, height: Int) -> Boolean,
+    ): Boolean {
+        if (surfaceId < 0L) return false
+        val cel = getOrCreateSurface(surfaceId)
+        val before = cel.readPixels(0, 0, canvasWidth, canvasHeight)
+        val argb = IntArray(canvasWidth * canvasHeight)
+        PixelConvert.rgbaBottomUpToArgbTopDown(before, canvasWidth, canvasHeight, argb)
+        if (!op(argb, canvasWidth, canvasHeight)) return false
+        val fullRect = IntRect(0, 0, canvasWidth, canvasHeight)
+        val after = uploadArgbRegion(cel, argb, fullRect)
+        after.rewind()
+        pushUndoCommand(
+            StrokeCommand(
+                StrokeSnapshot(surfaceId, IntRect(0, 0, canvasWidth, canvasHeight), before, after),
+                restore = ::restorePixels,
+                label = label,
+            ),
+        )
+        onHistoryChanged?.invoke()
+        return true
+    }
+
     /** Uploads the [rect] sub-region of a top-down ARGB array into [cel] (RGBA, bottom-up) and returns the uploaded buffer. */
     private fun uploadArgbRegion(cel: GlSurface, argb: IntArray, rect: IntRect): ByteBuffer {
         val region = IntArray(rect.w * rect.h)

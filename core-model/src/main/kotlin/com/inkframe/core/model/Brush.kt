@@ -34,6 +34,8 @@ data class Brush(
     val grainAmount: Float = 0f,
     /** Watercolor / marker edge pigment pooling intensity (0..1). */
     val wetEdge: Float = 0f,
+    /** When true, automatically fills the interior polygon enclosed by each drawn stroke. */
+    val fillStroke: Boolean = false,
 ) {
     /** Effective diameter for a given normalized pressure (0..1). */
     fun diameterForPressure(pressure: Float): Float {
@@ -91,7 +93,12 @@ object DefaultBrushes {
         sizePx = 40f, hardness = 0.7f, opacity = 0.85f,
         grainAmount = 0.12f, wetEdge = 0.22f,
     )
+    val lassoFill = Brush(
+        "lasso_fill", "Lasso Fill", BrushKind.INK,
+        sizePx = 6f, minSizePx = 2f, hardness = 0.95f, spacing = 0.04f,
+        pressureToSize = false, fillStroke = true,
+    )
     val eraser = Brush("eraser", "Eraser", BrushKind.ERASER, sizePx = 40f, hardness = 0.8f)
 
-    val all = listOf(pencil, ink, round, airbrush, marker, eraser)
+    val all = listOf(pencil, ink, round, airbrush, marker, lassoFill, eraser)
 }

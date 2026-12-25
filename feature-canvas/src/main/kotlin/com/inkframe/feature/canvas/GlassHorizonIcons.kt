@@ -95,6 +95,7 @@ internal fun brushIconKind(brushId: String): ActionIconKind = when (brushId) {
     "round" -> ActionIconKind.BRUSH_ROUND
     "airbrush" -> ActionIconKind.BRUSH_AIRBRUSH
     "marker" -> ActionIconKind.BRUSH_MARKER
+    "lasso_fill" -> ActionIconKind.FILL_DROP
     "eraser" -> ActionIconKind.BRUSH_ERASER
     else -> ActionIconKind.BRUSH_ROUND
 }

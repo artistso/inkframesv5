@@ -60,6 +60,8 @@ internal fun GlassActionsSheet(
     onOpenHelp: () -> Unit,
     onOpenAbout: () -> Unit,
     onRequestRender: () -> Unit,
+    currentTheme: BetaTheme = BetaTheme.PLUM,
+    onSelectTheme: (BetaTheme) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val activeTab = state.interfacePrefs.activeActionsTab
@@ -176,7 +178,7 @@ internal fun GlassActionsSheet(
                     ActionsTab.CANVAS -> CanvasTabContent(state, tabAccent, onRequestRender, onDismiss)
                     ActionsTab.SHARE -> ShareTabContent(tabAccent, onExportPng, onExportGif, onDismiss)
                     ActionsTab.VIDEO -> VideoTabContent(state, tabAccent, onExportVideo, onDismiss)
-                    ActionsTab.PREFS -> PrefsTabContent(state, palette, tabAccent)
+                    ActionsTab.PREFS -> PrefsTabContent(state, palette, tabAccent, currentTheme, onSelectTheme)
                     ActionsTab.HELP -> HelpTabContent(tabAccent, onOpenHelp, onOpenAbout, onDismiss)
                     ActionsTab.PLUGINS -> PluginsTabContent(state, tabAccent)
                 }
@@ -269,6 +271,32 @@ private fun CanvasTabContent(
         state.depthRailsOpen = true
         onDismiss()
     }
+    SheetActionRow("Command Palette (Ctrl+K)", "Fuzzy-search tools, brushes, fills, effects, and themes", accent) {
+        state.showCommandPalette = true
+        onDismiss()
+    }
+
+    SheetSectionHeader("Layer Fills & Effects", accent)
+    SheetActionRow("Grid fill", "Draw a crisp reference grid in the active brush colour", accent) {
+        if (state.fillActiveLayerGrid()) onRequestRender()
+        onDismiss()
+    }
+    SheetActionRow("Paper fill", "Place tactile warm paper grain behind existing paint on this cel", accent) {
+        if (state.fillActiveLayerPaper()) onRequestRender()
+        onDismiss()
+    }
+    SheetActionRow("Extract scanned lines", "Strip white paper into transparency while keeping dark ink lines", accent) {
+        if (state.extractActiveLayerScannedLines()) onRequestRender()
+        onDismiss()
+    }
+    SheetActionRow("Outline paint", "Add an outer ring in the active colour around opaque paint", accent) {
+        if (state.outlineActiveLayer()) onRequestRender()
+        onDismiss()
+    }
+    SheetActionRow("Flat steps (Posterize)", "Hold cel colours to 4 crisp flat steps", accent) {
+        if (state.posterizeActiveLayerFlatSteps()) onRequestRender()
+        onDismiss()
+    }
 }
 
 @Composable
@@ -321,9 +349,60 @@ private fun PrefsTabContent(
     state: StudioState,
     palette: BetaPalette,
     accent: Color,
+    currentTheme: BetaTheme,
+    onSelectTheme: (BetaTheme) -> Unit,
 ) {
     val prefs = state.interfacePrefs
     val panelPrefs = state.panelBehavior
+
+    SheetSectionHeader("Studio Themes", accent)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        BetaTheme.entries.forEach { candidate ->
+            val selected = candidate == currentTheme
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) accent.copy(alpha = 0.22f) else Color(0x14FFFFFF))
+                    .border(
+                        1.dp,
+                        if (selected) accent else palette.stroke.copy(alpha = 0.30f),
+                        RoundedCornerShape(12.dp),
+                    )
+                    .clickable { onSelectTheme(candidate) }
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = candidate.displayName,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = candidate.shortDesc,
+                        color = palette.dim,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    candidate.swatchBar.forEach { hex ->
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(Color(hex))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     SheetSectionHeader("Interface Look", accent)
     Column(
