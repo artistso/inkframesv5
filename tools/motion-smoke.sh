@@ -1,15 +1,21 @@
 #!/bin/bash
 # Disposable emulator with no user files or accounts. Capture what a fresh install actually displays.
 set -euo pipefail
-export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
 image="system-images;android-34;google_apis;x86_64"
-sdkmanager --install "emulator" "platform-tools" "$image" > "$RUNNER_TEMP/sdk-install.log"
-if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(whoami):rw" /dev/kvm; fi
+sdkmanager --install "emulator" "platform-tools" "$image" > "$RUNNER_TEMP/sdk-install.log" || {
+  tail -c 1500 "$RUNNER_TEMP/sdk-install.log"
+  exit 1
+}
+if [[ ! -w /dev/kvm ]]; then
+  if ! command -v setfacl >/dev/null; then sudo apt-get install -y acl; fi
+  sudo setfacl -m "u:$(whoami):rw" /dev/kvm
+fi
 echo no | avdmanager create avd -n orbit -k "$image" -f
 emulator -avd orbit -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" || true' EXIT
-timeout 120 adb wait-for-device
+timeout 120 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
 for i in {1..90}; do
   if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
   sleep 2
@@ -19,6 +25,9 @@ adb shell wm density 240
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb install -r preview/app-debug.apk
+adb shell settings put system accelerometer_rotation 0
+adb shell settings put system user_rotation 1
+sleep 3
 pkg=com.inkframe.studio.motion
 adb shell am start -W -n "$pkg/com.inkframe.studio.SplashActivity"
 mkdir -p proof
@@ -31,4 +40,9 @@ adb shell input tap 947 48
 sleep 5
 adb exec-out screencap -p > proof/rig.png
 adb logcat -d -b crash | tail -80
-adb shell pidof "$pkg"
+adb shell pidof "$pkg" || { adb logcat -d | tail -140; exit 1; }
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+adb shell input tap 840 48
+sleep 4
+adb exec-out screencap -p > proof/exposure.png
