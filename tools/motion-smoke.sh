@@ -11,10 +11,22 @@ if [[ ! -w /dev/kvm ]]; then
   if ! command -v setfacl >/dev/null; then sudo apt-get install -y acl; fi
   sudo setfacl -m "u:$(whoami):rw" /dev/kvm
 fi
-echo no | avdmanager create avd -n orbit -k "$image" -f
+# Recent avdmanager and emulator builds default to different AVD roots on Linux.
+export ANDROID_USER_HOME="$HOME/.android"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+avdmanager create avd --name orbit --package "$image" --device pixel_5 --force --path "$ANDROID_AVD_HOME/orbit.avd" <<< no
+if [[ ! -s "$ANDROID_AVD_HOME/orbit.ini" ]]; then
+  printf 'avd.ini.encoding=UTF-8\npath=%s/orbit.avd\ntarget=android-34\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/orbit.ini"
+fi
+test -s "$ANDROID_AVD_HOME/orbit.avd/config.ini"
+emulator -list-avds | grep -Fx orbit
+adb start-server
 emulator -avd orbit -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" || true' EXIT
+sleep 5
+kill -0 "$pid" || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
 timeout 120 adb wait-for-device || { tail -80 "$RUNNER_TEMP/emulator.log"; exit 1; }
 for i in {1..90}; do
   if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
