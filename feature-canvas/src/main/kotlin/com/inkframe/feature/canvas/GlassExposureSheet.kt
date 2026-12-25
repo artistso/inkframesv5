@@ -35,6 +35,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun GlassExposureSheet(
     state: StudioState,
+    voiceMode: Boolean,
     palette: BetaPalette,
     onSelect: (Int) -> Unit,
     onRender: () -> Unit,
@@ -71,22 +72,29 @@ internal fun GlassExposureSheet(
             val timing = (maxWidth * 0.44f).coerceIn(100.dp, 172.dp)
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("X-SHEET", color = palette.blush, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(if (voiceMode) "LIP SYNC" else "X-SHEET", color = palette.blush, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Text("   $fps fps  ·  ${sheet.totalTicks} ticks", Modifier.weight(1f),
                         color = palette.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     SheetButton("Done", palette, onDismiss)
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                    if (pages > 1) {
+                    if (!voiceMode && pages > 1) {
                         SheetButton("Layers ${page + 1}/$pages  ›", palette) { page = (page + 1) % pages }
                     }
                     SheetAudioControls(audio, palette)
                     if (scene.layers.isNotEmpty()) VoiceControls(state, audio, palette, onRender)
+                    if (voiceMode && pages > 1) {
+                        SheetButton("Layers ${page + 1}/$pages  ›", palette) { page = (page + 1) % pages }
+                    }
                     SheetButton("Set in", palette) { state.setInPointToCurrent(); onRender() }
                     SheetButton("Set out", palette) { state.setOutPointToCurrent(); onRender() }
                     SheetButton("Full range", palette) { state.clearPlaybackRange(); onRender() }
                     Text(" F${range.first + 1}–${range.last + 1}  ·  ${sheet.durationTicks(range)} ticks",
                         color = palette.dim, fontSize = 12.sp)
+                }
+                if (voiceMode) {
+                    Text("Tap a mouth layer, add a voice clip and apply the generated keys.  •  Selected: ${state.activeLayer.name}",
+                        Modifier.padding(vertical = 3.dp), color = palette.blush, fontSize = 12.sp)
                 }
                 Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Frame / tick", Modifier.width(left), color = palette.dim, fontSize = 11.sp, maxLines = 1)

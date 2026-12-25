@@ -24,3 +24,11 @@ This is loudness-based opening and closing. Background music and noise also affe
 ## Device checks
 
 Test short clips, silence, cancellation and out-of-range targets. Verify that a locked arm stays unchanged. After reopening a project compare playback with a PNG sequence, check transparent edges over a contrasting background and verify that painting in the regular canvas still uses the original coordinates.
+
+## InkFrame Motion preview
+
+This preview uses a separate Android package, `com.inkframe.studio.motion`. Find the robot icon labeled **InkFrame Motion**. It has its own recovery file and gallery. Export an .inkframe archive to move work between installations.
+
+The first launch plays **Hello, Orbit**, an editable 24-frame space scene. The original drawings, arm pivots, camera and mouth keys are part of the project. Pause to draw on the Sketch layer, choose Rig for the waving hand or Lip sync for the mouth. Choose New for a blank drawing. Save a copy before replacing the current project.
+
+The compact animation controls also work on ordinary projects. Use CMD to search for the tool names. Zen mode hides the controls. The regular package retains its original start document.

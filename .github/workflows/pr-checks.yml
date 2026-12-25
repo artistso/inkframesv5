@@ -18,3 +18,23 @@ jobs:
     with:
       publish_debug_apk: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'preview/') }}
       comment_on_failure: false
+
+  motion-preview:
+    if: github.head_ref == 'preview/inkframe-character-tools' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: pre-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Inkframe-Tab-S12-Ultra-APK
+          path: preview
+      - name: Run Motion on a clean Android tablet emulator
+        run: bash tools/motion-smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Motion-preview-screens
+          path: proof/*.png
+          retention-days: 7

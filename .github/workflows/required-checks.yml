@@ -19,6 +19,8 @@ jobs:
   pre-push:
     name: test lint assemble
     runs-on: ubuntu-latest
+    env:
+      MOTION_BUILD: ${{ github.event_name == 'pull_request' && github.head_ref == 'preview/inkframe-character-tools' && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@v4
 
@@ -51,6 +53,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$MOTION_BUILD" == "true" ]]; then
+            export INKFRAME_APPLICATION_ID=com.inkframe.studio.motion
+            export INKFRAME_VERSION_NAME=0.5.15-motion.2
+            export INKFRAME_VERSION_CODE=50015
+          fi
           chmod +x ./gradlew
           ./gradlew test :app:lintDebug :app:assembleDebug :core-model:legacyWebTest \
             --stacktrace --console=plain
@@ -71,7 +78,16 @@ jobs:
           BT="${ANDROID_HOME}/build-tools/35.0.0"
           BADGING="$RUNNER_TEMP/debug-badging.txt"
           "$BT/aapt" dump badging "$APK" | tee "$BADGING"
-          grep -F "package: name='com.inkframe.studio'" "$BADGING"
+          expected=com.inkframe.studio
+          if [[ "$MOTION_BUILD" == "true" ]]; then
+            expected=com.inkframe.studio.motion
+            grep -F "versionName='0.5.15-motion.2'" "$BADGING"
+            grep -F "application-label:'InkFrame Motion'" "$BADGING"
+            unzip -p "$APK" assets/Orbit.inkframe > "$RUNNER_TEMP/Orbit.inkframe"
+            unzip -t "$RUNNER_TEMP/Orbit.inkframe"
+          fi
+          grep -F "package: name='$expected'" "$BADGING"
+          echo "APK_PACKAGE=$expected" >> "$GITHUB_ENV"
           if "$BT/aapt" dump xmltree "$APK" AndroidManifest.xml | grep -Fq 'android.permission.INTERNET'; then
             echo 'Debug APK unexpectedly requests INTERNET.' >&2
             exit 1
@@ -110,7 +126,7 @@ jobs:
             echo "### Tab S12 Ultra debug APK"
             echo
             echo "- Artifact: \`Inkframe-Tab-S12-Ultra-APK\`"
-            echo "- Package: \`com.inkframe.studio\`"
+            echo "- Package: \`$APK_PACKAGE\`"
             echo "- SHA-256: \`$SHA\`"
             echo "- ABI: arm64-v8a required; extra debug ABIs allowed"
             echo "- Checks: no INTERNET permission, no packaged web assets"

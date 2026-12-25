@@ -36,15 +36,22 @@ import kotlin.math.roundToInt
 
 /** Keep the underlying canvas visible but block painting while it is transformed. */
 @Composable
-internal fun MotionStudio(state: StudioState, palette: BetaPalette, render: () -> Unit) {
+internal fun MotionStudio(state: StudioState, palette: BetaPalette, entry: AnimationTool, render: () -> Unit) {
     val scene = state.scene
     val frame = state.currentFrame
-    var target by remember(scene.id) { mutableStateOf<String?>(null) }
+    var target by remember(scene.id) { mutableStateOf(entry.initialLayer(scene, state.activeLayerId)) }
     val layer = target?.let { scene.layerById(it) }
     val track = layer?.motion ?: scene.camera
     var left by remember { mutableStateOf(false) }
     var compact by remember { mutableStateOf(false) }
-    var panel by remember(target) { mutableStateOf("Pose") }
+    var panel by remember(target) {
+        mutableStateOf(when {
+            target == null -> "Pose"
+            entry == AnimationTool.JOINTS -> "IK"
+            entry == AnimationTool.MESH -> "Weights"
+            else -> "Pose"
+        })
+    }
     var draft by remember(track, target, frame) { mutableStateOf(track) }
     val pose = draft.sample(scene, frame)
 
@@ -82,16 +89,16 @@ internal fun MotionStudio(state: StudioState, palette: BetaPalette, render: () -
                     }
                     if (!state.isPlaying) {
                         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                            Text(if (target == null) "Camera motion" else "${layer?.name}  ·  $panel",
+                                color = palette.blush, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             MotionRow {
                                 MotionButton("Camera", palette, target == null) { target = null }
                                 scene.layers.asReversed().forEach { part ->
                                     MotionButton(part.name, palette, target == part.id) { target = part.id }
                                 }
                             }
-                            Text(if (layer == null) "Camera  ·  ${track.keys.size} keys" else
-                                "Rig  ·  ${layer.name}  ·  ${track.keys.size} keys",
-                                Modifier.padding(vertical = 8.dp), color = palette.blush, fontWeight = FontWeight.Bold)
                             MotionRow {
+                                Text("${track.keys.size} keys  ", color = palette.dim, fontSize = 12.sp)
                                 if (layer?.locked != true) {
                                     if (track.keys.any { it.frame == frame }) {
                                         MotionButton("Delete key", palette) { change(track.remove(frame)) }

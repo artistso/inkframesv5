@@ -158,6 +158,14 @@ android {
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
 
     sourceSets {
+        // Only side-by-side Motion previews bundle the editable Orbit project and its launcher.
+        if (resolvedApplicationId == "com.inkframe.studio.motion") {
+            getByName("debug") {
+                manifest.srcFile("src/motion/AndroidManifest.xml")
+                res.srcDir("src/motion/res")
+                assets.srcDir("src/motion/assets")
+            }
+        }
         getByName("main") {
             res.srcDir(generatedBrandingResDir)
         }

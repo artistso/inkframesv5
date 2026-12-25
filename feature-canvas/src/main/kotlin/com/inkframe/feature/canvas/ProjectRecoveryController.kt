@@ -26,6 +26,7 @@ internal class ProjectRecoveryController(
     private val onStatus: (String) -> Unit,
     private val onProblem: (String) -> Unit,
 ) {
+    private val app = context.applicationContext
     private val recoveryDirectory = File(context.applicationContext.filesDir, "recovery")
     private val archive = RecoveryArchive(recoveryDirectory)
     private val recoveryFile = archive.current
@@ -86,6 +87,29 @@ internal class ProjectRecoveryController(
     }
 
     private fun restoreIfPresent(view: CanvasView) {
+        if (app.packageName == "com.inkframe.studio.motion" &&
+            !archive.current.exists() && !archive.previous.exists() && !archive.invalid.exists() &&
+            !app.getSharedPreferences("motion", Context.MODE_PRIVATE).getBoolean("opened", false)) {
+            val starter = runCatching { app.assets.open("Orbit.inkframe") }.getOrNull()
+            if (starter != null) {
+                restoreInFlight = true
+                view.loadProjectFrom(starter) { result ->
+                    view.post {
+                        restoreInFlight = false
+                        if (canvas !== view) return@post
+                        result.onSuccess { project ->
+                            onRestored(project)
+                            app.getSharedPreferences("motion", Context.MODE_PRIVATE)
+                                .edit().putBoolean("opened", true).apply()
+                            view.requestRender()
+                        }.onFailure { onProblem("COULD NOT OPEN ORBIT") }
+                        saveAgain = false
+                        schedule()
+                    }
+                }
+                return
+            }
+        }
         val source = archive.readable { file ->
             runCatching {
                 FileInputStream(file).buffered().use { input ->
