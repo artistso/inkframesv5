@@ -14,6 +14,8 @@ uniform vec3 uMotionX;
 uniform vec3 uMotionY;
 uniform vec2 uParallaxOffset;// screen-only UV shift for depth-rail parallax preview
 
+uniform highp int uMesh;
+in vec2 vScreen;
 in vec2 vUv;
 out vec4 fragColor;
 
@@ -29,9 +31,10 @@ vec3 applyBlend(vec3 base, vec3 src, int mode) {
 }
 
 void main() {
-    vec4 below = texture(uBelow, vUv);
+    vec4 below = texture(uBelow, vScreen);
+    if (uMesh == 1) { fragColor = below; return; }
     vec3 target = vec3(vUv - uParallaxOffset, 1.0);
-    vec2 layerUv = vec2(dot(uMotionX, target), dot(uMotionY, target));
+    vec2 layerUv = uMesh == 2 ? vUv : vec2(dot(uMotionX, target), dot(uMotionY, target));
     bool outOfBounds = layerUv.x < 0.0 || layerUv.x > 1.0 || layerUv.y < 0.0 || layerUv.y > 1.0;
     vec4 layer = outOfBounds ? vec4(0.0) : texture(uLayer, layerUv);
     layer.a *= uOpacity;

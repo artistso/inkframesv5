@@ -11,6 +11,7 @@ import com.inkframe.core.model.MotionUv
 internal class FlattenKey {
     enum class Change { NONE, ONE_SURFACE, FULL }
 
+    private var skins = arrayOfNulls<com.inkframe.core.model.MeshSkin>(16)
     private var stamps = LongArray(16)
     private var textures = IntArray(16)
     private var params = FloatArray(16 * PARAMS)
@@ -52,10 +53,13 @@ internal class FlattenKey {
     ) {
         val i = index++
         if (i == stamps.size) {
+            skins = skins.copyOf(i * 2)
             stamps = stamps.copyOf(i * 2)
             textures = textures.copyOf(i * 2)
             params = params.copyOf(i * 2 * PARAMS)
         }
+        if (skins[i] != motion.skin) structureChanged = true
+        skins[i] = motion.skin
         if (i >= storedCount || textures[i] != texture) structureChanged = true
         if (stamps[i] != stamp) {
             changedSurfaces++

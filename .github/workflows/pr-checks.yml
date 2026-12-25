@@ -16,5 +16,5 @@ jobs:
     name: AGENTS.md pre-push checks
     uses: ./.github/workflows/required-checks.yml
     with:
-      publish_debug_apk: false
+      publish_debug_apk: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'preview/') }}
       comment_on_failure: false

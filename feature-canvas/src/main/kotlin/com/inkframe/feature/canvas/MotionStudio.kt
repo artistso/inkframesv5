@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
@@ -42,7 +44,7 @@ internal fun MotionStudio(state: StudioState, palette: BetaPalette, render: () -
     val track = layer?.motion ?: scene.camera
     var left by remember { mutableStateOf(false) }
     var compact by remember { mutableStateOf(false) }
-    var graph by remember { mutableStateOf(false) }
+    var panel by remember(target) { mutableStateOf("Pose") }
     var draft by remember(track, target, frame) { mutableStateOf(track) }
     val pose = draft.sample(scene, frame)
 
@@ -97,7 +99,9 @@ internal fun MotionStudio(state: StudioState, palette: BetaPalette, render: () -
                                         MotionButton("+ Key", palette) { key(pose) }
                                     }
                                 }
-                                track.keys.forEach { k ->
+                            }
+                            LazyRow(Modifier.fillMaxWidth()) {
+                                items(track.keys, key = { it.frame }) { k ->
                                     MotionButton("F${k.frame + 1}", palette, k.frame == frame) { seek(k.frame) }
                                 }
                             }
@@ -105,11 +109,19 @@ internal fun MotionStudio(state: StudioState, palette: BetaPalette, render: () -
                                 Text("Unlock this layer to edit its rig.", color = palette.dim)
                             } else {
                                 MotionRow {
-                                    MotionButton("Pose", palette, !graph) { graph = false }
-                                    MotionButton("Curve", palette, graph) { graph = true }
+                                    MotionButton("Pose", palette, panel == "Pose") { panel = "Pose" }
+                                    MotionButton("Curve", palette, panel == "Curve") { panel = "Curve" }
+                                    if (layer != null) {
+                                        MotionButton("IK", palette, panel == "IK") { panel = "IK" }
+                                        MotionButton("Weights", palette, panel == "Weights") { panel = "Weights" }
+                                    }
                                     MotionButton("Neutral key", palette) { key(MotionKey(frame)) }
                                 }
-                                if (graph) {
+                                if (panel == "IK" && layer != null) {
+                                    JointPanel(state, layer, palette, render)
+                                } else if (panel == "Weights" && layer != null) {
+                                    WeightPanel(draft, state.project.canvas, palette, ::change)
+                                } else if (panel == "Curve") {
                                     CurveGraph(pose, palette)
                                     Text("Controls timing from this key to the next.", color = palette.dim, fontSize = 12.sp)
                                     MotionRow {
@@ -130,6 +142,7 @@ internal fun MotionStudio(state: StudioState, palette: BetaPalette, render: () -
                                         Dial("Depth", pose.depth, 0f..1f, palette, ::finish) { key(pose.copy(depth = it), false) }
                                         Text("Depth offsets pan using each layer’s rail.", color = palette.dim, fontSize = 12.sp)
                                     } else {
+                                        Dial("Mouth", pose.jaw, 0.05f..1f, palette, ::finish) { key(pose.copy(jaw = it), false) }
                                         Text("Layer settings  ·  all frames", color = palette.blush, fontWeight = FontWeight.Bold)
                                         Dial("Pivot X", draft.pivotX, 0f..1f, palette, ::finish) { change(draft.copy(pivotX = it), false) }
                                         Dial("Pivot Y", draft.pivotY, 0f..1f, palette, ::finish) { change(draft.copy(pivotY = it), false) }
@@ -165,12 +178,12 @@ internal fun MotionStudio(state: StudioState, palette: BetaPalette, render: () -
 }
 
 @Composable
-private fun MotionRow(content: @Composable RowScope.() -> Unit) {
+internal fun MotionRow(content: @Composable RowScope.() -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, content = content)
 }
 
 @Composable
-private fun MotionButton(label: String, p: BetaPalette, active: Boolean = false, click: () -> Unit) {
+internal fun MotionButton(label: String, p: BetaPalette, active: Boolean = false, click: () -> Unit) {
     val shape = RoundedCornerShape(13.dp)
     Box(Modifier.padding(2.dp).clip(shape).background(if (active) p.glassStrong else p.glassFill)
         .border(1.dp, if (active) p.blush else p.stroke, shape)
@@ -181,7 +194,7 @@ private fun MotionButton(label: String, p: BetaPalette, active: Boolean = false,
 }
 
 @Composable
-private fun Dial(label: String, value: Float, range: ClosedFloatingPointRange<Float>, p: BetaPalette,
+internal fun Dial(label: String, value: Float, range: ClosedFloatingPointRange<Float>, p: BetaPalette,
                  finish: () -> Unit, update: (Float) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.width(56.dp), fontSize = 13.sp, color = p.dim)

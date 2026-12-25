@@ -406,6 +406,13 @@ class StudioState : ViewModel() {
         return specs
     }
 
+    fun poseJoint(childId: String, tipX: Float, tipY: Float, x: Float, y: Float, flip: Boolean): Boolean {
+        val next = com.inkframe.core.model.JointSolver.pose(scene, project.canvas, childId,
+            currentFrame, tipX, tipY, x, y, flip) ?: return false
+        if (next != scene) undoable("Two-joint IK") { updateScene { next } }
+        return true
+    }
+
     fun showMotion(open: Boolean) {
         motionOpen = open
         stop()

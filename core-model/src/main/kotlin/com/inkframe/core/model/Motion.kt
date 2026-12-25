@@ -14,6 +14,7 @@ data class MotionKey(
     val depth: Float = 0f,
     val out: Float = 0f,
     val into: Float = 1f,
+    val jaw: Float = 1f,
 ) {
     fun progress(t: Float): Float {
         val u = 1f - t
@@ -26,6 +27,7 @@ data class MotionTrack(
     val pivotX: Float = 0.5f,
     val pivotY: Float = 0.5f,
     val parent: String? = null,
+    val weights: WeightGrid? = null,
 ) {
     init { require((1 until keys.size).all { keys[it - 1].frame < keys[it].frame }) }
 
@@ -52,7 +54,7 @@ data class MotionTrack(
         val t = a.progress((ticks[frame] - ticks[a.frame]).toFloat() / (ticks[b.frame] - ticks[a.frame]))
         fun mix(from: Float, to: Float) = from + t * (to - from)
         return MotionKey(frame, mix(a.x, b.x), mix(a.y, b.y), mix(a.scale, b.scale),
-            mix(a.degrees, b.degrees), mix(a.depth, b.depth), a.out, a.into)
+            mix(a.degrees, b.degrees), mix(a.depth, b.depth), a.out, a.into, mix(a.jaw, b.jaw))
     }
 
     fun mirrored(scene: Scene, frames: List<Int>): MotionTrack {
@@ -71,6 +73,7 @@ data class MotionTrack(
 data class MotionUv(
     val xx: Float, val xy: Float, val tx: Float,
     val yx: Float, val yy: Float, val ty: Float,
+    val skin: MeshSkin? = null,
 ) {
     companion object { val Identity = MotionUv(1f, 0f, 0f, 0f, 1f, 0f) }
 }
@@ -89,6 +92,13 @@ object MotionRig {
 
     /** Compose child → ancestors → camera in pixels, then invert and flip the UV y axis. */
     fun uv(scene: Scene, canvas: CanvasSpec, layer: Layer, frame: Int): MotionUv {
+        val rigid = rigidUv(scene, canvas, layer, frame)
+        val weights = layer.motion.weights ?: return rigid
+        val base = rigidUv(scene, canvas, layer.copy(motion = layer.motion.copy(keys = emptyList())), frame)
+        return if (base == rigid) rigid else rigid.copy(skin = MeshSkin(base, weights))
+    }
+
+    private fun rigidUv(scene: Scene, canvas: CanvasSpec, layer: Layer, frame: Int): MotionUv {
         if (scene.camera.keys.isEmpty() && layer.motion.parent == null && layer.motion.keys.isEmpty()) {
             return MotionUv.Identity
         }
@@ -126,7 +136,11 @@ object MotionRig {
         if (!det.isFinite() || det < 1e-20) return MotionUv.Identity
         val u = a / det
         val v = b / det
+        // Mouth aperture is local to this layer and does not stretch attached parts.
+        val jaw = if (layer.motion.keys.isEmpty()) 1f else layer.motion.sample(scene, frame).jaw
+        val anchor = 1.0 - layer.motion.pivotY
         return MotionUv(u.toFloat(), if (v == 0.0) 0f else (-v * h / w).toFloat(), ((v * (h - y) - u * x) / w).toFloat(),
-            (v * w / h).toFloat(), u.toFloat(), (1 - (v * x + u * (h - y)) / h).toFloat())
+            (v * w / h / jaw).toFloat(), (u / jaw).toFloat(),
+            (anchor + (1 - (v * x + u * (h - y)) / h - anchor) / jaw).toFloat())
     }
 }

@@ -39,6 +39,10 @@ class Compositor(context: Context, width: Int, height: Int) {
     private val cBlend = GLES30.glGetUniformLocation(compositeProgram, "uBlend")
     private val cTint = GLES30.glGetUniformLocation(compositeProgram, "uTint")
     private val cTintStrength = GLES30.glGetUniformLocation(compositeProgram, "uTintStrength")
+    private val cMesh = GLES30.glGetUniformLocation(compositeProgram, "uMesh")
+    private val cWeights = GLES30.glGetUniformLocation(compositeProgram, "uWeights[0]")
+    private val cBaseX = GLES30.glGetUniformLocation(compositeProgram, "uBaseX")
+    private val cBaseY = GLES30.glGetUniformLocation(compositeProgram, "uBaseY")
     private val cMotionX = GLES30.glGetUniformLocation(compositeProgram, "uMotionX")
     private val cMotionY = GLES30.glGetUniformLocation(compositeProgram, "uMotionY")
     private val cParallaxOffset = GLES30.glGetUniformLocation(compositeProgram, "uParallaxOffset")
@@ -210,7 +214,21 @@ class Compositor(context: Context, width: Int, height: Int) {
             GLES30.glUniform3f(cMotionY, m.yx, m.yy, m.ty)
             if (cParallaxOffset >= 0) GLES30.glUniform2f(cParallaxOffset, layer.offsetX, layer.offsetY)
 
-            drawQuad(compositeProgram)
+            val skin = m.skin
+            if (skin == null) {
+                GLES30.glUniform1i(cMesh, 0)
+                drawQuad(compositeProgram)
+            } else {
+                // Seed uncovered pixels with the previous composite, then draw the bent grid.
+                GLES30.glUniform1i(cMesh, 1)
+                drawQuad(compositeProgram)
+                val base = skin.base
+                GLES30.glUniform3f(cBaseX, base.xx, base.xy, base.tx)
+                GLES30.glUniform3f(cBaseY, base.yx, base.yy, base.ty)
+                GLES30.glUniform1fv(cWeights, skin.weights.values.size, skin.weights.values, 0)
+                GLES30.glUniform1i(cMesh, 2)
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 12 * 12 * 6)
+            }
 
             // Swap: result becomes the new "below".
             val tmp = below; below = scratch; scratch = tmp
