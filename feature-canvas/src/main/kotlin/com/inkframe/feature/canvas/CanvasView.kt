@@ -99,6 +99,7 @@ class CanvasView(
     var onLockedLayerTouch: (() -> Unit)? = null
     var prepareSave: (Project) -> () -> Project = { project -> { project } }
     @Volatile var eyedropperActive: Boolean = false
+    var eyedropperSpecsProvider: (() -> List<PaintEngine.LayerDrawSpec>)? = null
     @Volatile var fillActive: Boolean = false
     var onFilled: ((Boolean) -> Unit)? = null
     var onStrokeInput: ((String) -> Unit)? = null
@@ -313,7 +314,7 @@ class CanvasView(
         val canvas = toCanvas(vx, vy)
         val px = canvas.x.toInt()
         val py = canvas.y.toInt()
-        val specs = sceneProvider()
+        val specs = eyedropperSpecsProvider?.invoke() ?: sceneProvider()
         renderer.post(
             CanvasRenderer.EngineEvent.Run { engine ->
                 val sampled = engine.sampleColorAt(specs, px, py)

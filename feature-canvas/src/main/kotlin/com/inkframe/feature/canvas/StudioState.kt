@@ -429,6 +429,34 @@ class StudioState : ViewModel() {
         return specs
     }
 
+    /**
+     * Builds the draw-spec list sampled by the Eyedropper tool. When
+     * [InterfacePrefs.eyedropperCurrentLayerOnly] is enabled, samples only the active
+     * layer at full opacity with NORMAL blend so underlying layers and onion-skin ghosts
+     * never pollute the sampled colour; otherwise samples the composited visible stack
+     * (excluding onion-skin ghosts).
+     */
+    fun buildEyedropperSpecs(): List<PaintEngine.LayerDrawSpec> {
+        if (interfacePrefs.eyedropperCurrentLayerOnly) {
+            val layer = activeLayer
+            val cel = previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame) ?: return emptyList()
+            return listOf(PaintEngine.LayerDrawSpec(surfaceId = cel.surfaceId, opacity = 1f, blendOrdinal = 0))
+        }
+        val specs = ArrayList<PaintEngine.LayerDrawSpec>()
+        for (layer in scene.layers) {
+            if (!layer.visible) continue
+            val isActive = layer.id == activeLayerId
+            if (layerViewMode == LayerViewMode.SOLO && !isActive) continue
+            val cel = previews[Target(layer.id, currentFrame)]?.cel ?: layer.celAt(currentFrame) ?: continue
+            specs += PaintEngine.LayerDrawSpec(
+                surfaceId = cel.surfaceId,
+                opacity = layer.opacity,
+                blendOrdinal = layer.blendMode.ordinal,
+            )
+        }
+        return specs
+    }
+
     private fun OnionGhost.toSpec(
         layerOpacity: Float,
         blendOrdinal: Int,
@@ -1017,6 +1045,58 @@ class StudioState : ViewModel() {
         currentFrame = insertionFrame
         playbackTicksRemaining = currentHold
         isPlaying = false
+    }
+
+    private data class TweenSynthesisJob(val fromId: Long?, val toId: Long?, val dstId: Long)
+
+    /**
+     * Tweening / In-between: inserts a new frame between [currentFrame] and the next frame
+     * (wrapping to frame 0 when on the final frame of a multi-frame scene), sliding and fading
+     * each unlocked visible layer's drawings into the new frame. Selects the newly created
+     * in-between frame so tapping again subdivides further for smoother motion.
+     */
+    fun insertInBetweenFrame(): Boolean {
+        if (scene.frameCount < 2) {
+            reportProblem("ADD AT LEAST 2 FRAMES BEFORE CREATING AN IN-BETWEEN")
+            return false
+        }
+        val fromIdx = currentFrame.coerceIn(0, scene.frameCount - 1)
+        val nextIdx = if (fromIdx + 1 < scene.frameCount) fromIdx + 1 else 0
+        val insertAt = (fromIdx + 1).coerceAtMost(scene.frameCount)
+        val jobs = ArrayList<TweenSynthesisJob>()
+
+        undoable("In-Between Frame") {
+            isPlaying = false
+            // Snapshot resolved cels at fromIdx and nextIdx BEFORE shifting frame indices.
+            val perLayerSources = scene.layers.associate { layer ->
+                layer.id to (layer.celAt(fromIdx) to layer.celAt(nextIdx))
+            }
+            updateScene { currentScene ->
+                var inserted = TimelineOps.insertFrames(currentScene, insertAt, 1)
+                inserted = inserted.copy(playbackRange = PlaybackOps.fullRange(inserted.frameCount))
+                val updatedLayers = inserted.layers.map { layer ->
+                    if (layer.locked || !layer.visible) return@map layer
+                    val (celA, celB) = perLayerSources[layer.id] ?: (null to null)
+                    if (celA == null && celB == null) return@map layer
+                    val dstId = surfaceIds.getAndIncrement()
+                    jobs += TweenSynthesisJob(celA?.surfaceId, celB?.surfaceId, dstId)
+                    TimelineOps.setCel(layer, insertAt, Cel(surfaceId = dstId))
+                }
+                inserted.copy(layers = updatedLayers)
+            }
+            currentFrame = insertAt
+            playbackTicksRemaining = currentHold
+            statusMessage = "In-between frame ${insertAt + 1}/${scene.frameCount} (tap again for more)"
+        }
+
+        if (jobs.isNotEmpty()) {
+            postEngineWork?.invoke { eng ->
+                for (job in jobs) {
+                    eng.synthesizeTweenSurface(job.fromId, job.toId, job.dstId, t = 0.5f)
+                }
+            }
+        }
+        return true
     }
 
     fun removeFrame() {

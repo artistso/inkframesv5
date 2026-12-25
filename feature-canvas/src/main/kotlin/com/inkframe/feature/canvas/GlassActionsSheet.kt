@@ -248,6 +248,23 @@ private fun CanvasTabContent(
         state.toggleTraceLayerView()
         onRequestRender()
     }
+    SheetToggleRow(
+        title = "Eyedropper: current layer alone",
+        description = "Sample colours from the active layer alone instead of all layers",
+        checked = state.interfacePrefs.eyedropperCurrentLayerOnly,
+        accent = accent,
+    ) { checked ->
+        state.interfacePrefs = state.interfacePrefs.copy(eyedropperCurrentLayerOnly = checked)
+    }
+    SheetActionRow(
+        title = "In-between frame (Tweening)",
+        subtitle = "Draw a slid-and-faded frame between this frame and the next; tap again for more",
+        accent = accent,
+    ) {
+        if (state.insertInBetweenFrame()) {
+            onRequestRender()
+        }
+    }
     SheetActionRow("Depth Rails (FG / MG / BG)", "Open the three-section rail panel and parallax preview", accent) {
         state.depthRailsOpen = true
         onDismiss()

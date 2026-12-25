@@ -44,6 +44,7 @@ internal enum class ActionIconKind {
     PLAY,
     PAUSE,
     DUPLICATE,
+    TWEEN_INBETWEEN,
     COPY,
     PASTE,
     DELETE,
@@ -348,6 +349,11 @@ internal fun GlassActionVectorIcon(
             ActionIconKind.DUPLICATE -> {
                 drawRoundRect(soft, pt(5f, 5f), Size(w * 10f / 24f, h * 10f / 24f), CornerRadius(w * 1.8f / 24f), style = stroke)
                 drawRoundRect(tint, pt(9f, 9f), Size(w * 10f / 24f, h * 10f / 24f), CornerRadius(w * 1.8f / 24f), style = stroke)
+            }
+            ActionIconKind.TWEEN_INBETWEEN -> {
+                drawRoundRect(soft, pt(3.2f, 7f), Size(w * 5f / 24f, h * 10f / 24f), CornerRadius(w * 1.4f / 24f), style = stroke)
+                drawRoundRect(soft, pt(15.8f, 7f), Size(w * 5f / 24f, h * 10f / 24f), CornerRadius(w * 1.4f / 24f), style = stroke)
+                drawRoundRect(tint, pt(9.2f, 5.5f), Size(w * 5.6f / 24f, h * 13f / 24f), CornerRadius(w * 1.6f / 24f), style = stroke)
             }
             ActionIconKind.COPY -> {
                 drawRoundRect(tint, pt(7.5f, 4.5f), Size(w * 11f / 24f, h * 13f / 24f), CornerRadius(w * 1.6f / 24f), style = stroke)

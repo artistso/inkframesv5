@@ -63,4 +63,25 @@ class CelPixelTransformTest {
         val rotated = CelPixelTransform.transformBottomUpRgba(src, 8, 8, rotationRad = PI.toFloat())
         assertEquals(255, getAlphaTopDown(rotated, 8, 8, topX = 6, topY = 6))
     }
+
+    @Test
+    fun tweenSlidesAndCrossFadesDrawingsBetweenCentroids() {
+        val frameA = emptyRgba(10, 10)
+        val frameB = emptyRgba(10, 10)
+        // Dot at (2, 4) in red on frame A; dot at (6, 4) in blue on frame B -> midpoint is (4, 4)
+        setTopDownPixel(frameA, 10, 10, topX = 2, topY = 4, r = 255, g = 0, b = 0, a = 255)
+        setTopDownPixel(frameB, 10, 10, topX = 6, topY = 4, r = 0, g = 0, b = 255, a = 255)
+
+        val mid = CelPixelTransform.tweenSlideAndFadeBottomUpRgba(frameA, frameB, 10, 10, t = 0.5f)
+        // Both slid dots meet at (4, 4) with full combined alpha and 50/50 purple colour!
+        assertEquals(255, getAlphaTopDown(mid, 10, 10, topX = 4, topY = 4))
+        assertEquals(0, getAlphaTopDown(mid, 10, 10, topX = 2, topY = 4))
+        assertEquals(0, getAlphaTopDown(mid, 10, 10, topX = 6, topY = 4))
+        val glRow = 10 - 1 - 4
+        val off = (glRow * 10 + 4) * 4
+        val r = mid.get(off).toInt() and 0xFF
+        val b = mid.get(off + 2).toInt() and 0xFF
+        assertEquals(128.0, r.toDouble(), 2.0)
+        assertEquals(128.0, b.toDouble(), 2.0)
+    }
 }
