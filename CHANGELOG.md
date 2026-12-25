@@ -6,6 +6,12 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Added — Animation tools
+
+- The canvas now has direct controls for playback, Motion, X-sheet, Rig, Weights, Lip sync and New.
+- Edit holds and exposure timing, pose linked layers, paint mesh influence and generate editable mouth keys from audio volume.
+- The separate InkFrame Motion debug preview opens an editable 24-frame animation on first use. It keeps its own gallery and recovery archive.
+
 ### Fixed — Canvas and timeline
 - Resizing a zoomed or rotated view keeps the same artwork point centred.
 - Frame drops cancel outside the destination radius.

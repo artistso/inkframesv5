@@ -1,5 +1,7 @@
 package com.inkframe.engine.gl
 
+import com.inkframe.core.model.MotionUv
+
 import android.content.Context
 import android.opengl.GLES30
 import com.inkframe.core.common.IntRect
@@ -37,6 +39,12 @@ class Compositor(context: Context, width: Int, height: Int) {
     private val cBlend = GLES30.glGetUniformLocation(compositeProgram, "uBlend")
     private val cTint = GLES30.glGetUniformLocation(compositeProgram, "uTint")
     private val cTintStrength = GLES30.glGetUniformLocation(compositeProgram, "uTintStrength")
+    private val cMesh = GLES30.glGetUniformLocation(compositeProgram, "uMesh")
+    private val cWeights = GLES30.glGetUniformLocation(compositeProgram, "uWeights[0]")
+    private val cBaseX = GLES30.glGetUniformLocation(compositeProgram, "uBaseX")
+    private val cBaseY = GLES30.glGetUniformLocation(compositeProgram, "uBaseY")
+    private val cMotionX = GLES30.glGetUniformLocation(compositeProgram, "uMotionX")
+    private val cMotionY = GLES30.glGetUniformLocation(compositeProgram, "uMotionY")
     private val cParallaxOffset = GLES30.glGetUniformLocation(compositeProgram, "uParallaxOffset")
 
     private val pCanvas = GLES30.glGetUniformLocation(presentProgram, "uCanvas")
@@ -104,6 +112,7 @@ class Compositor(context: Context, width: Int, height: Int) {
         val tintStrength: Float = 0f,
         val offsetX: Float = 0f,
         val offsetY: Float = 0f,
+        val motion: MotionUv = MotionUv.Identity,
     )
 
     /**
@@ -141,27 +150,29 @@ class Compositor(context: Context, width: Int, height: Int) {
             singleVisible.blendOrdinal == 0 &&
             singleVisible.tintStrength <= 0.001f &&
             singleVisible.offsetX == 0f &&
-            singleVisible.offsetY == 0f
+            singleVisible.offsetY == 0f && singleVisible.motion == MotionUv.Identity
         ) {
             // Skip an extra full-canvas clear + composite shader pass when presenting one opaque normal layer.
             return singleVisible.surface
         }
 
+        var untransformed = true
         flattenKey.begin()
         for (i in layers.indices) {
             val l = layers[i]
             if (l.opacity <= 0.001f) continue
+            if (l.motion != MotionUv.Identity || l.offsetX != 0f || l.offsetY != 0f) untransformed = false
             flattenKey.add(
                 l.surface.textureId, l.surface.contentStamp, l.opacity, l.blendOrdinal,
                 l.tintR, l.tintG, l.tintB, l.tintStrength,
-                l.offsetX, l.offsetY,
+                l.offsetX, l.offsetY, l.motion,
             )
         }
         val change = flattenKey.end()
         val previous = lastResult
         if (change == FlattenKey.Change.NONE && previous != null) return previous
         val scissor = damage.takeIf {
-            change == FlattenKey.Change.ONE_SURFACE && previous != null &&
+            untransformed && change == FlattenKey.Change.ONE_SURFACE && previous != null &&
                 damagedSurface != null &&
                 flattenKey.changedTexture == damagedSurface.textureId &&
                 flattenKey.changedPreviousStamp == damageSinceStamp
@@ -198,9 +209,26 @@ class Compositor(context: Context, width: Int, height: Int) {
             GLES30.glUniform1i(cBlend, layer.blendOrdinal)
             GLES30.glUniform3f(cTint, layer.tintR, layer.tintG, layer.tintB)
             GLES30.glUniform1f(cTintStrength, layer.tintStrength)
+            val m = layer.motion
+            GLES30.glUniform3f(cMotionX, m.xx, m.xy, m.tx)
+            GLES30.glUniform3f(cMotionY, m.yx, m.yy, m.ty)
             if (cParallaxOffset >= 0) GLES30.glUniform2f(cParallaxOffset, layer.offsetX, layer.offsetY)
 
-            drawQuad(compositeProgram)
+            val skin = m.skin
+            if (skin == null) {
+                GLES30.glUniform1i(cMesh, 0)
+                drawQuad(compositeProgram)
+            } else {
+                // Seed uncovered pixels with the previous composite, then draw the bent grid.
+                GLES30.glUniform1i(cMesh, 1)
+                drawQuad(compositeProgram)
+                val base = skin.base
+                GLES30.glUniform3f(cBaseX, base.xx, base.xy, base.tx)
+                GLES30.glUniform3f(cBaseY, base.yx, base.yy, base.ty)
+                GLES30.glUniform1fv(cWeights, skin.weights.values.size, skin.weights.values, 0)
+                GLES30.glUniform1i(cMesh, 2)
+                GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 12 * 12 * 6)
+            }
 
             // Swap: result becomes the new "below".
             val tmp = below; below = scratch; scratch = tmp

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -95,6 +96,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     var canvasView by remember { mutableStateOf<CanvasView?>(null) }
     var openNode by rememberSaveable { mutableStateOf<BetaNode?>(null) }
     var showAllRings by rememberSaveable { mutableStateOf(true) }
+    var animationTool by rememberSaveable(state.project.id) { mutableStateOf(AnimationTool.CAMERA) }
+    var showExposureSheet by rememberSaveable(state.project.id) { mutableStateOf(false) }
     var timelineOpen by rememberSaveable { mutableStateOf(false) }
     var depthRailsOffset by remember { mutableStateOf(Offset.Zero) }
     var theme by rememberSaveable {
@@ -140,6 +143,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             shouldRestore = state::claimRecoveryRestore,
             onRestored = { loaded ->
                 state.replaceProject(loaded)
+                if (loaded.id == "inkframe-orbit-v1" && context.packageName == "com.inkframe.studio.motion") {
+                    state.scene.layerById("orbit-sketch")?.let { state.activeLayerId = it.id }
+                    if (state.scene.frameCount > 1) state.togglePlay()
+                }
                 canvasView?.requestRender()
             },
             onStatus = { message -> state.statusMessage = message },
@@ -330,6 +337,26 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
 
     fun togglePlayback() {
         state.togglePlay()
+        canvasView?.requestRender()
+    }
+
+    fun openAnimation(tool: AnimationTool) {
+        openNode = null
+        timelineOpen = false
+        state.depthRailsOpen = false
+        state.stop()
+        animationTool = tool
+        when (tool) {
+            AnimationTool.NEW -> state.showProjectCreator = true
+            AnimationTool.SHEET, AnimationTool.VOICE -> {
+                if (tool == AnimationTool.VOICE) {
+                    tool.initialLayer(state.scene, state.activeLayerId)?.let { state.activeLayerId = it }
+                    state.refreshRenderSnapshot()
+                }
+                showExposureSheet = true
+            }
+            else -> state.showMotion(true)
+        }
         canvasView?.requestRender()
     }
 
@@ -554,7 +581,8 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         // Centered, aspect-accurate stage with generous horizon space & zero top banner clutter
         val documentAspect = state.project.canvas.aspectRatio
         val canvasWidthLimit = maxWidth * if (state.zenMode) 0.90f else 0.70f
-        val canvasHeightLimit = maxHeight * if (state.zenMode) 0.88f else 0.74f
+        val canvasHeightLimit = if (state.zenMode) maxHeight * 0.88f
+            else minOf(maxHeight * 0.74f, (maxHeight - 126.dp).coerceAtLeast(165.dp))
         val baseCanvasWidth = minOf(canvasWidthLimit, canvasHeightLimit * documentAspect)
         val baseCanvasHeight = baseCanvasWidth / documentAspect
         val canvasWidth = (baseCanvasWidth + stageWidthDeltaDp.dp).coerceIn(220.dp, maxWidth * 0.92f)
@@ -562,7 +590,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         val frameWidth = canvasWidth + 28.dp
         val frameHeight = canvasHeight + 28.dp
         val frameLeft = (maxWidth - frameWidth) / 2
-        val frameTop = ((maxHeight - frameHeight) / 2).coerceAtLeast(18.dp)
+        val frameTop = ((maxHeight - frameHeight) / 2).coerceAtLeast(
+            if (state.zenMode) 18.dp else minOf(76.dp, (maxHeight - frameHeight - 20.dp).coerceAtLeast(18.dp)),
+        )
 
         ClosedBetaStage(
             state = state,
@@ -958,6 +988,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "rail", label = "TIMELINE", icon = ActionIconKind.TIMELINE_RAIL, selected = timelineOpen) {
                         timelineOpen = !timelineOpen
                     },
+                    BetaAction(id = "xsheet", label = "X-SHEET", icon = ActionIconKind.HOLD_CLOCK) {
+                        openAnimation(AnimationTool.SHEET)
+                    },
                     BetaAction(
                         id = "depth_rails",
                         label = "RAILS",
@@ -1000,6 +1033,9 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "twos", label = "TWOS", icon = ActionIconKind.TWOS) {
                         state.applyAllHolds(2)
                         canvasView?.requestRender()
+                    },
+                    BetaAction(id = "motion", label = "MOTION", icon = ActionIconKind.TWEEN_INBETWEEN) {
+                        openAnimation(AnimationTool.CAMERA)
                     },
                     BetaAction(id = "pingpong", label = "PING-PONG", icon = ActionIconKind.PING_PONG) {
                         state.pingPongScene()
@@ -1507,6 +1543,20 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                 )
             }
 
+            if (openNode == null && !timelineOpen && !state.stageTransformActive && !state.celTransformActive) {
+                val narrow = maxWidth < 920.dp
+                val reserved = if (narrow) 185.dp else 380.dp
+                AnimationShortcuts(
+                    playing = state.isPlaying,
+                    compact = narrow,
+                    modifier = Modifier.align(if (narrow) Alignment.TopEnd else Alignment.TopCenter)
+                        .offset(x = if (narrow) (-10).dp else 0.dp, y = 8.dp)
+                        .widthIn(max = (maxWidth - reserved).coerceAtLeast(140.dp)),
+                    onPlay = ::togglePlayback,
+                    onTool = ::openAnimation,
+                )
+            }
+
             if (state.popupPaletteOpen) {
                 PopupPaletteOverlay(
                     anchorPx = Offset(state.popupPaletteAnchorX, state.popupPaletteAnchorY),
@@ -1573,6 +1623,11 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
     if (state.showCommandPalette) {
         val commandItems = remember(state.brush, theme, state.layerViewMode, state.mirrorViewEnabled, state.interfacePrefs) {
             buildList {
+                AnimationTool.entries.forEach { tool ->
+                    add(CommandPaletteItem("animate_${tool.name}", tool.label, "Animation", tool.search) {
+                        openAnimation(tool)
+                    })
+                }
                 // Brushes & Tools
                 DefaultBrushes.all.forEach { b ->
                     add(
@@ -1781,6 +1836,17 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
         )
     }
 
+    if (showExposureSheet) {
+        GlassExposureSheet(
+            state = state,
+            voiceMode = animationTool == AnimationTool.VOICE,
+            palette = palette,
+            onSelect = navigate::select,
+            onRender = { canvasView?.requestRender() },
+            onDismiss = { showExposureSheet = false },
+        )
+    }
+
     if (state.showOnionSettings) {
         GlassOnionSkinDialog(
             palette = palette,
@@ -1862,6 +1928,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             },
             onDismiss = { showGallery = false },
         )
+    }
+
+    if (state.motionOpen) {
+        MotionStudio(state, palette, animationTool) { canvasView?.requestRender() }
     }
 
     if (showAbout) {

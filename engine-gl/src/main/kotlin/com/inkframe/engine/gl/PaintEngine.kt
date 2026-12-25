@@ -1,5 +1,7 @@
 package com.inkframe.engine.gl
 
+import com.inkframe.core.model.MotionUv
+
 import android.content.Context
 import com.inkframe.core.common.DirtyRegion
 import com.inkframe.core.common.FloodFill
@@ -692,6 +694,7 @@ class PaintEngine(
         /** Screen-only UV shift for depth-rail parallax preview. Zero for exports and normal view. */
         val offsetX: Float = 0f,
         val offsetY: Float = 0f,
+        val motion: MotionUv = MotionUv.Identity,
     )
 
     /**
@@ -762,7 +765,7 @@ class PaintEngine(
                 Compositor.LayerDraw(
                     surf, spec.opacity, spec.blendOrdinal,
                     spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
-                    spec.offsetX, spec.offsetY,
+                    spec.offsetX, spec.offsetY, spec.motion,
                 ),
             )
         }
@@ -785,6 +788,7 @@ class PaintEngine(
             Compositor.LayerDraw(
                 getOrCreateSurface(spec.surfaceId), spec.opacity, spec.blendOrdinal,
                 spec.tintR, spec.tintG, spec.tintB, spec.tintStrength,
+                motion = spec.motion,
             )
         }
         val flat = compositor.flatten(draws)

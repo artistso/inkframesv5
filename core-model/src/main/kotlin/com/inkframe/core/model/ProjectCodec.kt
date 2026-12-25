@@ -61,6 +61,7 @@ object ProjectCodec {
         "playbackStart" to JsonValue.of(s.playbackRange.first),
         "playbackEnd" to JsonValue.of(s.playbackRange.last),
         "loop" to JsonValue.of(s.loop),
+        "camera" to encodeMotion(s.camera),
         "layers" to JsonValue.arr(s.layers.map { encodeLayer(it) }),
     )
 
@@ -73,10 +74,44 @@ object ProjectCodec {
         "blendMode" to JsonValue.of(l.blendMode.name),
         "holdPrevious" to JsonValue.of(l.holdPrevious),
         "depthGroup" to JsonValue.of(l.depthGroup.name),
+        "motion" to encodeMotion(l.motion),
         "cels" to JsonValue.arr(
             l.cels.entries.sortedBy { it.key }.map { (frame, cel) -> encodeCel(frame, cel) },
         ),
     )
+
+    private fun encodeMotion(track: MotionTrack) = JsonValue.obj(
+        "parent" to JsonValue.of(track.parent.orEmpty()),
+        "weights" to JsonValue.arr(track.weights?.values?.map { JsonValue.of(it) }.orEmpty()),
+        "pivotX" to JsonValue.of(track.pivotX),
+        "pivotY" to JsonValue.of(track.pivotY),
+        "keys" to JsonValue.arr(track.keys.map { k ->
+            JsonValue.obj(
+                "frame" to JsonValue.of(k.frame), "x" to JsonValue.of(k.x), "y" to JsonValue.of(k.y),
+                "scale" to JsonValue.of(k.scale), "degrees" to JsonValue.of(k.degrees),
+                "jaw" to JsonValue.of(k.jaw), "depth" to JsonValue.of(k.depth), "out" to JsonValue.of(k.out), "into" to JsonValue.of(k.into),
+            )
+        }),
+    )
+
+    private fun decodeMotion(v: JsonValue?, count: Int): MotionTrack {
+        if (v == null || v == JsonValue.Null) return MotionTrack()
+        fun JsonValue.value(name: String, fallback: Float, min: Float = 0f, max: Float = 1f): Float =
+            (optional(name) as? JsonValue.Num)?.value?.toFloat()?.takeIf { it.isFinite() }
+                ?.coerceIn(min, max) ?: fallback
+        val keys = (v.optional("keys") as? JsonValue.Arr)?.items.orEmpty().mapNotNull { item ->
+            val frame = (item.optional("frame") as? JsonValue.Num)?.value?.toInt() ?: return@mapNotNull null
+            if (frame !in 0 until count) return@mapNotNull null
+            MotionKey(frame, item.value("x", 0f, -1f), item.value("y", 0f, -1f),
+                item.value("scale", 1f, 0.25f, 4f), item.value("degrees", 0f, -360f, 360f),
+                item.value("depth", 0f), item.value("out", 0f), item.value("into", 1f),
+                item.value("jaw", 1f, 0.05f, 1f))
+        }.associateBy { it.frame }.values.sortedBy { it.frame }
+        return MotionTrack(keys, v.value("pivotX", 0.5f), v.value("pivotY", 0.5f),
+            v.optional("parent")?.asString()?.takeIf { it.isNotBlank() },
+            (v.optional("weights") as? JsonValue.Arr)?.items?.takeIf { it.size == WeightGrid.COUNT }
+                ?.let { items -> WeightGrid.decode(items.map { (it as? JsonValue.Num)?.value?.toFloat() ?: Float.NaN }) })
+    }
 
     private fun encodeCel(frame: Int, cel: Cel): JsonValue = JsonValue.obj(
         "frame" to JsonValue.of(frame),
@@ -140,18 +175,24 @@ object ProjectCodec {
             (rawHolds.getOrNull(index) ?: Scene.MIN_HOLD)
                 .coerceIn(Scene.MIN_HOLD, Scene.MAX_HOLD)
         }
-        return Scene(
+        val scene = Scene(
             id = v["id"].asString(),
             name = v["name"].asString(),
             frameCount = frameCount,
-            layers = v["layers"].asArr().items.map { decodeLayer(it) },
+            layers = v["layers"].asArr().items.map { decodeLayer(it, frameCount) },
+            camera = decodeMotion(v.optional("camera"), frameCount),
             playbackRange = start..end,
             loop = v.optional("loop")?.asBool() ?: true,
             holds = holds,
         )
+        return scene.copy(layers = scene.layers.map { layer ->
+            if (MotionRig.canParent(scene, layer.id, layer.motion.parent)) layer
+            else layer.copy(motion = layer.motion.copy(parent = null))
+        })
     }
 
-    private fun decodeLayer(v: JsonValue): Layer = Layer(
+    private fun decodeLayer(v: JsonValue, count: Int): Layer = Layer(
+        motion = decodeMotion(v.optional("motion"), count),
         id = v["id"].asString(),
         name = v["name"].asString(),
         opacity = v.optional("opacity")?.asFloat() ?: 1f,
