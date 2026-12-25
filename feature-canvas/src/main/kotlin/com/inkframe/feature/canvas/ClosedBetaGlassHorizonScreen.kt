@@ -667,7 +667,10 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             onArtworkChanged = state::markArtworkModified,
         )
 
-        if (!state.zenMode) {
+        val selecting = canvasView?.lasso
+        if (selecting != null) {
+            LassoBar(state, selecting, palette, Modifier.align(Alignment.TopCenter).offset(y = 8.dp).zIndex(9f))
+        } else if (!state.zenMode) {
             if (!compact) ClosedBetaTitle(
                 palette = palette,
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -735,7 +738,7 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
             )
         }
 
-        if (!state.zenMode) {
+        if (!state.zenMode && selecting == null) {
             ClosedBetaNode(
                 node = BetaNode.TOOLS,
                 palette = palette,
@@ -948,6 +951,13 @@ fun ClosedBetaGlassHorizonScreen(state: StudioState = viewModel()) {
                     BetaAction(id = "pick", label = "PICK", glyph = "PK", selected = state.eyedropperActive) {
                         state.fillActive = false
                         state.eyedropperActive = !state.eyedropperActive
+                    },
+                    BetaAction("lasso", "LASSO", "◌") {
+                        openNode = null
+                        resizing = false
+                        val view = canvasView
+                        if (view == null) state.statusMessage = "Canvas not ready"
+                        else view.beginLasso(state, with(density) { 24.dp.toPx() })
                     },
                     branch("flip", "↔", listOf(
                         BetaAction("flip_x", "FLIP X", "↔") { flipDrawing(true) },

@@ -191,6 +191,12 @@ internal fun ClosedBetaStage(
                 )
             }
         }
+        // While selecting, capture above the still-visible frame markers so an edge
+        // handle cannot accidentally change the frame or begin a reorder.
+        host?.lasso?.let { tool ->
+            LassoOverlay(host, tool, Modifier.fillMaxSize().testTag("lasso-workspace")
+                .pointerInteropFilter { event -> host.handleCanvasMotionEvent(event) })
+        }
     }
 }
 

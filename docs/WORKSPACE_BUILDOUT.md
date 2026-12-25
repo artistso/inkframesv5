@@ -2,7 +2,7 @@
 
 InkFrame for Android is a native Kotlin / Jetpack Compose / OpenGL ES application. The historical web app is retained only as a Glass Horizon reference and is not packaged or executed by Android.
 
-Workspace uses `com.inkframe.studio.workspace`. The signed starting point for this pass was 0.5.14 (80013) at `df50780f01d8d98f19e6bbfee5b89c1e8f2a50f7`. The table describes the current source. Device acceptance and APK identity are separate checks.
+Workspace uses `com.inkframe.studio.workspace`. The signed starting point for this pass was 0.6.0 (80014) at `5b5e21c47d882cd5de1477faf22eaac126317e54`. The table describes the current source. Device acceptance and APK identity are separate checks.
 
 ## Creative workflow matrix
 
@@ -10,7 +10,8 @@ Workspace uses `com.inkframe.studio.workspace`. The signed starting point for th
 | --- | --- | --- |
 | Gallery → New, Studio → Rename | Six starters, custom size, FPS, paper, frame count and undoable project title. | Change dimensions after saving and check the first mark in portrait and landscape. |
 | Tools → Brush → Lab | Six drawing tools. Tune size, pressure, opacity, hardness, flow, spacing, smoothing and build-up. Save, apply, delete or exchange named settings through the system picker. Current settings can also be exported. | `InkBrushFileTest` covers the bounded 64 KiB, single-profile format. Compatible legacy size, opacity, minimum size and stabilization values convert onto a native brush. Check round trips with device providers. |
-| Color → Mix and Select | RGB sliders, hex, 12 pinned colors, recents, eyedropper and fill. Select → Flip mirrors an authored cel about the document centre with pixel Undo/Redo. | No freeform selection or perspective transform. Test stylus pressure, barrel eraser, palm lift order and rapid endpoints on hardware. |
+| Color → Mix and Select | RGB sliders, hex, 12 pinned colors, recents, eyedropper and fill. Select → Flip mirrors an authored cel about the document centre with pixel Undo/Redo. | Test stylus pressure, barrel eraser, palm lift order and rapid endpoints on hardware. |
+| Select → Lasso | Trace on a visible, unlocked, authored cel. Drag inside to move, or drag each corner independently for perspective. Two fingers navigate. Reset restores the initial shape. Cancel or Back leaves pixels and history alone. Apply commits one pixel edit. Actions → Undo or Redo reverses or restores it. | The preview uses nearest-neighbor sampling of the original pixels. A hold without its own cel must be copied and pasted first. Keep the corners uncrossed and ink on paper. Large documents require memory for the original, preview and Undo. Check handle reach and pen input on a tablet. |
 | Layers → Stack or Image | Reorder, lock, show, rename, blend and adjust opacity. Import PNG, JPEG or WebP to a new top layer on the current frame. Center at native size or shrink to fit. Document Undo removes the imported layer. | Imports accept up to 32 MiB and sample large sources. One raster per import. Check JPEG orientation, transparency, memory and real Android bitmap decoding with `WorkspaceStillTest`. |
 | Frames → Cels and Timing | Add, copy, confirmed cut, paste, duplicate and delete. Set FPS, hold, loop, playback range and cycles. Actions → History handles structural Undo/Redo separately from strokes and flips. | Verify display and touch on both narrow and wide screens. A held drawing must be copied and pasted before flipping on an unauthored frame. |
 | Frames → Timing → Studio | Onion skin and cyan Ghost Trail, with depth, falloff, layer scope and optional playback. Trail replaces past onion ghosts. Preview layers stay outside saves and exports. | `GhostTrailTest` checks repeated exposures, range wrapping and artwork isolation. Confirm playback performance on long multilayer projects. |
@@ -22,6 +23,8 @@ Workspace uses `com.inkframe.studio.workspace`. The signed starting point for th
 ## Regression fixture
 
 Use 512 × 512, 8 fps, frame 19 of 121 with a two-tick hold. Exercise both paper shapes at Fit, 4× and 6×. Check an edge pin, resize, release beyond a preview, reorder and undo, then scrub to frame 121. With transparent artwork, compare the trail during playback to a PNG still. The host GLES replay exercised these interactions with synthetic input and a host bitmap adapter. It also checked mirror Undo/Redo and rejected a staged image when its frame changed. Hardware, the Android system picker and install or upgrade behavior still require separate checks.
+
+For lasso testing, use an asymmetric drawing with some translucent pixels on frame 19. In Circle and Rectangle, move the selection and drag all four corners at 6× after panning and rotating. Try a crossed corner and an interrupted drag. Check that preview and Cancel leave the saved archive, PNG still and history unchanged. Apply once, undo and redo, then save and reopen. The synthetic host replay checks those pixel paths with Mesa GLES and host adapters for input and PNG. Device touch dispatch, the system picker and hardware speed require a device run.
 
 ## Verification gates
 

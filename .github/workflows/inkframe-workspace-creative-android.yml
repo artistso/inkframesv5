@@ -2,7 +2,7 @@ name: InkFrame Workspace creative smoke test
 
 on:
   push:
-    branches: ['qa/inkframe-creative-studio-20261224']
+    branches: ['qa/inkframe-selection-perspective-20261225']
   workflow_dispatch:
 
 permissions:

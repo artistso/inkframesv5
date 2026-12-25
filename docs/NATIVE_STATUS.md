@@ -43,7 +43,7 @@ The active Kotlin runtime currently includes these bounded parity slices:
 - stylus tilt and orientation dynamics in `StrokeProcessor` and `CanvasView`;
 - persistent named Brush Lab presets (`BrushPresetCodec`) and persisted Circular Canvas mode with a round paper mask and an edge-aware frame orbit.
 
-The Workspace editor adds named .inkbrush exchange, a saved color palette, image layers, reversible cel flips, cut, PNG stills, Ghost Trail, multi-level radial commands and two autosave generations. Primary controls and detached shortcuts keep normalized positions. See the [workflow matrix](WORKSPACE_BUILDOUT.md) for entry points, file limits and the remaining device checks. Physical tablet acceptance remains open.
+The Workspace editor adds named .inkbrush exchange, a saved color palette, image layers, reversible cel flips, cut, freehand selection with move and four-corner perspective, PNG stills, Ghost Trail, multi-level radial commands and two autosave generations. Primary controls and detached shortcuts keep normalized positions. See the [workflow matrix](WORKSPACE_BUILDOUT.md) for entry points, file limits and the remaining device checks. Physical tablet acceptance remains open.
 
 ## Web reference boundary
 

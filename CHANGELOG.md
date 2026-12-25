@@ -6,6 +6,11 @@ semantic versioning once it reaches a public release.
 
 ## [Unreleased]
 
+### Workspace selection
+
+- Trace ink with Select → Lasso. Move it or drag four corners to change perspective while keeping two-finger canvas navigation.
+- Preview without changing saved or exported pixels. Cancel discards the preview. Apply commits one reversible pixel edit.
+
 ### Workspace creative tools
 
 - Save and share named Brush Lab presets as .inkbrush files. Mix RGB or hex colors and pin favorites.

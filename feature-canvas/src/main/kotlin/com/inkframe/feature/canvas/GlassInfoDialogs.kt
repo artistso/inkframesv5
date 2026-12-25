@@ -127,6 +127,11 @@ internal fun GlassQuickHelpDialog(
             palette = palette,
         )
         InfoBlock(
+            heading = "LASSO & PERSPECTIVE",
+            body = "Show and unlock an authored cel. Choose Select → Lasso and trace around the ink. Drag inside to move, or pull any corner for perspective. Two fingers still pan and zoom. Keep the drawing on the paper. Reset returns to the original shape. Cancel keeps the original pixels. Apply commits one pixel edit. Use Actions → Undo to reverse it.",
+            palette = palette,
+        )
+        InfoBlock(
             heading = "HISTORY",
             body = "Open History for document Undo/Redo (frames, holds, layers and cels). Stroke and flip Undo use the pixel history. New pixel changes discard document redo. History belongs to the open project session.",
             palette = palette,

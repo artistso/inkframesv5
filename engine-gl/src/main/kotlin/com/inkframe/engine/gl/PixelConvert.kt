@@ -36,8 +36,11 @@ object PixelConvert {
      * RGBA8 direct buffer (ready for `glTexSubImage2D`). Used when restoring surfaces
      * after GL-context loss.
      */
-    fun argbTopDownToRgbaBottomUp(argb: IntArray, width: Int, height: Int): ByteBuffer {
-        val buffer = ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+    fun argbTopDownToRgbaBottomUp(
+        argb: IntArray, width: Int, height: Int, reuse: ByteBuffer? = null,
+    ): ByteBuffer {
+        val buffer = reuse ?: ByteBuffer.allocateDirect(width * height * 4).order(ByteOrder.nativeOrder())
+        buffer.clear()
         for (y in 0 until height) {
             // GL row 0 is the bottom; emit source rows in reverse.
             val srcRow = height - 1 - y

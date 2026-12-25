@@ -4,6 +4,9 @@ import android.content.Context
 import android.opengl.GLES30
 import com.inkframe.core.model.Project
 import java.io.InputStream
+import com.inkframe.core.common.LassoPixels
+import com.inkframe.core.common.Vec2
+import com.inkframe.core.common.WarpQuad
 import com.inkframe.core.common.DirtyRegion
 import com.inkframe.core.common.FloodFill
 import com.inkframe.core.common.IntRect
@@ -257,6 +260,71 @@ class PaintEngine(
         return true
     }
 
+    // Separate from surfaces, backup, archive and export. One original capture per lasso.
+    private class Selection(
+        val token: Any, val id: Long, val source: GlSurface, val before: ByteBuffer,
+        val pixels: LassoPixels, val out: IntArray, val after: ByteBuffer, val preview: GlSurface,
+    ) {
+        var displayed: WarpQuad? = null
+    }
+    private var selection: Selection? = null
+
+    fun beginLasso(token: Any, id: Long, polygon: List<Vec2>, circular: Boolean): WarpQuad {
+        check(!isStroking && selection == null) { "Finish the current edit first" }
+        val source = checkNotNull(surfaces[id]) { "Choose a drawing on the current frame" }
+        val w = canvasWidth
+        val h = canvasHeight
+        val available = Runtime.getRuntime().run { maxMemory() - totalMemory() + freeMemory() }
+        check(28L * w * h <= available) { "Insufficient memory to transform this cel" }
+        val before = source.readPixels(0, 0, w, h)
+        check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "Cannot read drawing" }
+        val argb = IntArray(w * h)
+        PixelConvert.rgbaBottomUpToArgbTopDown(before, w, h, argb)
+        before.rewind()
+        val pixels = LassoPixels(w, h, argb, polygon, circular)
+        selection = Selection(token, id, source, before, pixels, IntArray(w * h),
+            ByteBuffer.allocateDirect(before.capacity()).order(before.order()), GlSurface(w, h))
+        return pixels.home
+    }
+
+    fun previewLasso(token: Any, quad: WarpQuad): Boolean {
+        val s = checkNotNull(selection?.takeIf { it.token === token }) { "Selection expired" }
+        s.displayed = null
+        if (!s.pixels.render(quad, s.out)) return false
+        PixelConvert.argbTopDownToRgbaBottomUp(s.out, canvasWidth, canvasHeight, s.after)
+        s.preview.writePixels(0, 0, canvasWidth, canvasHeight, s.after)
+        check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "Cannot preview this transform" }
+        s.displayed = quad
+        return true
+    }
+
+    fun discardLasso(token: Any) {
+        val active = selection ?: return
+        if (active.token !== token) return
+        selection = null
+        active.preview.release()
+    }
+
+    fun applyLasso(token: Any, quad: WarpQuad): Boolean {
+        val s = checkNotNull(selection?.takeIf { it.token === token }) { "Selection expired" }
+        try {
+            if (s.displayed == null) return false
+            check(!isStroking && s.displayed == quad && surfaces[s.id] === s.source) { "Drawing changed" }
+            val rect = IntRect(0, 0, canvasWidth, canvasHeight)
+            val live = s.source.readPixels(0, 0, rect.w, rect.h)
+            check(GLES30.glGetError() == GLES30.GL_NO_ERROR && live == s.before) { "Drawing changed" }
+            val command = StrokeCommand(StrokeSnapshot(s.id, rect, s.before, s.after),
+                restore = ::restorePixels, label = "Transform selection")
+            s.source.writePixels(0, 0, rect.w, rect.h, s.after)
+            check(GLES30.glGetError() == GLES30.GL_NO_ERROR) { "Could not apply transform" }
+            undoStack.pushAlreadyApplied(command)
+            onHistoryChanged?.invoke()
+            return true
+        } finally {
+            discardLasso(token)
+        }
+    }
+
     /** Mirror actual pixels about the document centre. Keep the original until upload
      * succeeds and use the same pixel Undo stack as the brush and flood fill. */
     fun flipCel(surfaceId: Long, horizontal: Boolean): Boolean {
@@ -402,6 +470,7 @@ class PaintEngine(
             throw failure
         }
 
+        selection?.let { discardLasso(it.token) }
         val previous = surfaces
         val oldCompositor = preparedCompositor
         surfaces = images
@@ -441,6 +510,9 @@ class PaintEngine(
         val tintStrength: Float = 0f,
     )
 
+    internal fun displaySurface(id: Long): GlSurface =
+        selection?.takeIf { it.id == id && it.displayed != null }?.preview ?: getOrCreateSurface(id)
+
     /**
      * Flattens the given spec list (resolving/creating surfaces) and presents it under
      * the viewport transform described by [invCoeffs] (packed inverse view→canvas affine
@@ -476,7 +548,7 @@ class PaintEngine(
             val surf = if (spec.surfaceId == strokeCelId && previewSurface != null) {
                 previewSurface
             } else {
-                getOrCreateSurface(spec.surfaceId)
+                displaySurface(spec.surfaceId)
             }
             Compositor.LayerDraw(
                 surf, spec.opacity, spec.blendOrdinal,
@@ -601,6 +673,7 @@ class PaintEngine(
     val hasNoSurfaces: Boolean get() = surfaces.isEmpty()
 
     fun release() {
+        selection?.let { discardLasso(it.token) }
         surfaces.values.forEach { it.release() }
         surfaces.clear()
         strokeScratch?.release(); strokeScratch = null

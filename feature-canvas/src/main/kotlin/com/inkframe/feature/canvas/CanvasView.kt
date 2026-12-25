@@ -98,6 +98,7 @@ class CanvasView(
     @Volatile private var documentVersion = 0L
 
     internal fun beginOpen(): ArchiveHandoff {
+        lasso?.cancel()
         cancelOpen()
         return ArchiveHandoff(archiveOwner()).also { opening = it }
     }
@@ -125,6 +126,7 @@ class CanvasView(
     }
 
     fun onPause() {
+        lasso?.cancel()
         cancelOpen()
         renderer.backupSurfaces()
         glThread?.flushAndPause()
@@ -154,6 +156,7 @@ class CanvasView(
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        lasso?.cancel()
         cancelOpen()
         renderer.backupSurfaces()
         glThread?.shutdown(flushBackup = true)
@@ -218,6 +221,38 @@ class CanvasView(
             if (engine.redo()) post { onArtworkChanged?.invoke() }
         })
         requestRender()
+    }
+
+    private val selection = mutableStateOf<LassoTool?>(null)
+    internal val lasso get() = selection.value
+
+    internal fun beginLasso(state: StudioState, radius: Float) {
+        if (lasso != null || state.isBusy || mode != Mode.IDLE || pendingFinger != null) {
+            state.statusMessage = "Finish the current edit first"
+            return
+        }
+        val target = LassoTarget.capture(state) ?: return
+        cancelOpen()
+        val project = target.project
+        val epoch = renderer.contextEpoch
+        val version = documentVersion
+        state.statusMessage = null
+        selection.value = LassoTool(this, target.surface, project.canvas.widthPx, project.canvas.heightPx,
+            project.canvas.isCircular, radius, ownsCel = {
+                version == documentVersion && epoch == renderer.contextEpoch && target.current(state)
+            }, status = { state.statusMessage = it })
+    }
+
+    internal fun closeLasso(tool: LassoTool) {
+        if (selection.value === tool) {
+            selection.value = null
+            contact.reset()
+            multiFingerTap.reset()
+            mode = Mode.IDLE
+            navStart = null
+            navIdA = -1
+            navIdB = -1
+        }
     }
 
     internal fun flipCel(id: Long, horizontal: Boolean, onStatus: (String) -> Unit) {
@@ -644,6 +679,7 @@ class CanvasView(
 
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
+            lasso?.abortDrag()
             // A new stream can follow an interrupted one with no delivered CANCEL.
             if (mode == Mode.DRAW) cancelActiveStroke(StrokeCancellation.SYSTEM)
             contact.reset()
@@ -677,6 +713,7 @@ class CanvasView(
         when (val decision = contact.route(action, owner, event.actionIndex, event.flags)) {
             StrokeContact.Action.IGNORE -> return true
             StrokeContact.Action.CANCEL -> {
+                lasso?.abortDrag()
                 cancelActiveStroke(StrokeCancellation.SYSTEM)
                 multiFingerTap.reset()
                 requestRender()
@@ -684,6 +721,13 @@ class CanvasView(
             }
             StrokeContact.Action.SAMPLE, StrokeContact.Action.COMMIT -> {
                 val lift = decision == StrokeContact.Action.COMMIT
+                lasso?.let { tool ->
+                    for (i in 0 until event.historySize) {
+                        tool.sample(toCanvas(event.getHistoricalX(owner, i), event.getHistoricalY(owner, i)), false)
+                    }
+                    tool.sample(toCanvas(event.getX(owner), event.getY(owner)), lift)
+                    return true
+                }
                 val x = event.getX(owner)
                 val y = event.getY(owner)
                 val pos = toCanvas(x, y)
@@ -699,7 +743,9 @@ class CanvasView(
                 requestRender()
                 return true
             }
-            StrokeContact.Action.YIELD_TO_TOUCH -> cancelActiveStroke(StrokeCancellation.NAVIGATION)
+            StrokeContact.Action.YIELD_TO_TOUCH -> {
+                lasso?.abortDrag() ?: cancelActiveStroke(StrokeCancellation.NAVIGATION)
+            }
             StrokeContact.Action.TOUCH -> Unit
         }
 
@@ -732,7 +778,11 @@ class CanvasView(
                     event.eventTime,
                 )
                 mode = Mode.IDLE
-                if (onPaper(cPos)) {
+                val selecting = lasso
+                if (selecting != null) {
+                    contact.begin(event.getPointerId(0), toolType)
+                    selecting.down(cPos, onPaper(cPos))
+                } else if (onPaper(cPos)) {
                     if (workspace != null && toolType == MotionEvent.TOOL_TYPE_FINGER) {
                         pendingFinger = sample(0)
                     } else startContact(sample(0), event.getPointerId(0), toolType)
@@ -781,7 +831,8 @@ class CanvasView(
             MotionEvent.ACTION_UP -> {
                 if (mode == Mode.CONTINUE_PAN) updateNavigation(event)
                 navStart = null
-                when (multiFingerTap.onAllPointersUp(event.eventTime)) {
+                if (lasso != null) multiFingerTap.reset()
+                else when (multiFingerTap.onAllPointersUp(event.eventTime)) {
                     MultiFingerTapDetector.TapAction.UNDO -> undo()
                     MultiFingerTapDetector.TapAction.REDO -> redo()
                     MultiFingerTapDetector.TapAction.NONE -> Unit
